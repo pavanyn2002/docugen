@@ -2,6 +2,28 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.3.2 — 2026-11-29
+
+### Fixed
+
+Found by running the published package on paperless-ngx, where 1.3.1 reported
+113 endpoints with wrong paths and this release reports 202.
+
+- **Django: patterns written inside `include([...])`.** A list of patterns
+  given in place of a module name is now read as a group: every row inside it,
+  and a router spread into it (`*router.urls`), takes the enclosing path as its
+  prefix. Before, those routes lost the prefix (`/documents` instead of
+  `/api/documents`) and the first row of each list was dropped.
+- **Django REST Framework and Django models: bases with a type parameter.**
+  `ModelViewSet[Tag]` and `Base[T]` are read as `ModelViewSet` and `Base`.
+  Before, the base was reported as unknown and the standard routes or the
+  inherited columns were missing.
+- **Django: files with CRLF line endings.** A router added to `urlpatterns`
+  is placed by the same offsets the row reader uses, so a Windows checkout no
+  longer mounts it under a neighbouring prefix.
+- A view target that spans several lines is kept on one line in its gap
+  message, so it can no longer break a table row in `api.md`.
+
 ## 1.3.1 — 2026-11-28
 
 ### Changed

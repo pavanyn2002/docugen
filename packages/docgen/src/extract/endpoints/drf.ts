@@ -187,7 +187,12 @@ function scanClasses(file: string, source: string): ReadonlyMap<string, PyClass>
       file,
       name,
       line: lineOf(source, match.index),
-      bases: splitArguments(match[2] ?? '').filter((base) => !/^\w+\s*=/.test(base)),
+      bases: splitArguments(match[2] ?? '')
+        .filter((base) => !/^\w+\s*=/.test(base))
+        // `ModelViewSet[Document]` is `ModelViewSet` with a type parameter for
+        // the checker (django-stubs, PEP 560). It changes nothing at runtime,
+        // and read literally it is a base nobody has heard of.
+        .map((base) => base.replace(/\s*\[[\s\S]*\]\s*$/, '')),
       methods: [...body.matchAll(/^(?: {4}|\t)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*\(/gm)].map(
         (entry) => entry[1] as string,
       ),
