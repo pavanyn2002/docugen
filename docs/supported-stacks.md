@@ -124,3 +124,27 @@ readers were written.
 A sample application is smaller and more conventional than a production
 codebase. Expect more gaps on a large repository, and read them: each one is a
 specific place where the code does something the reader could not prove.
+
+### Measured on large repositories
+
+Release 1.4.0 was checked on eleven production codebases. For each, the
+extracted counts were compared with the framework declarations found by
+searching the source, and every gap kind was sampled to decide whether it was
+a fair report or a reader bug. The bugs found are fixed in 1.4.0.
+
+| Repository | Stack | Files | Endpoints 1.3.2 → 1.4.0 | Tables 1.3.2 → 1.4.0 | Notes |
+|---|---|---|---|---|---|
+| getsentry/sentry | Django, DRF | 23,400 | 1,068 → 1,186 | 313 → 313 | Views whose verbs could not be read: 540 → 226, mostly catch-all views that accept any method |
+| mastodon/mastodon | Rails, Express | 10,100 | 783 → 783 | 123 of 123 | 3 false duplicate warnings for `constraints:` routes removed |
+| bitwarden/server | ASP.NET Core, EF Core | 8,800 | 748 → 748 | 60 → 72 | Columns 56 → 780; singular table names from `ToTable(nameof(...))` |
+| calcom/cal.com | Next.js, NestJS, Prisma | 7,700 | 320 → 262 | 101 → 103 | NestJS `/v2/...` prefixes restored; 58 app-store files no longer listed as endpoints; Prisma views |
+| photoprism/photoprism | Gin, GORM, SQL | 6,900 | 168 → 187 | 229 → 229 | Swagger operations matched 2 → 143 of 150; GORM relations 0 → 25; 528 MySQL columns read |
+| polarsource/polar | FastAPI, SQLAlchemy | 6,800 | 563 → 593 | 119 → 124 | Customer-portal and backoffice prefixes; five core tables were missing |
+| directus/directus | Express, Knex | 4,800 | 298 → 298 | 19 → 19 | 31 invented Vercel and 3 test-file endpoints removed; 23 `SEARCH` and 11 template-path routes added |
+| koel/koel | Laravel | 3,200 | 217 → 217 | 39 → 39 | `albums`/`artists` keep their `id`; `playlist_user` renamed correctly |
+| dubinc/dub | Next.js, Prisma (18 files) | 2,400 | 256 → 304 | 40 of 40 | Relations 26 → 110 across schema files |
+| netbox-community/netbox | Django, DRF | 2,300 | 104 → 945 | 268 → 143 | Custom DRF router expanded; 135 django-tables2 and GraphQL classes no longer listed as tables |
+| macrozheng/mall | Spring Boot, MySQL dump | 700 | 246 of 246 | 76 of 76 | Columns 2 → 669 |
+
+Extraction took between 2 seconds (mall) and 95 seconds (Sentry), with a peak
+of about 2.4 GB of memory on Sentry under Node's default heap limit.

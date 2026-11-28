@@ -2,30 +2,114 @@
 
 All notable changes to Docugen are documented here.
 
-## Unreleased
+## 1.4.0 — 2026-11-29
+
+Found by running 1.3.2 on eleven large public repositories, one or more per
+supported stack, and checking every count against the source: getsentry/sentry
+(23k files), mastodon/mastodon, calcom/cal.com (113 workspaces),
+netbox-community/netbox, polarsource/polar, bitwarden/server,
+photoprism/photoprism, koel/koel, dubinc/dub, directus/directus and
+macrozheng/mall. [Supported stacks](docs/supported-stacks.md#measured-on-large-repositories)
+has the before and after numbers.
+
+### Changed
+
+- **Output contract.** Endpoints may now have the method `SEARCH`, and carry
+  `requestConstrained: true` when a request condition gates them. Schema
+  entries may have kind `view` from Prisma. Each ASP.NET project using
+  `Microsoft.NET.Sdk.Web` is its own workspace. Consumers that enumerate
+  methods, entry kinds or workspaces should expect these values.
+- **New gap kinds:** `drf-custom-router`, `efcore-entity-no-columns`,
+  `go-route-path-helper`, `go-route-method-unresolved`,
+  `go-route-method-unlisted`, `laravel-migration-conditional`,
+  `laravel-migration-column-unknown`, `route-handler-reexport-unresolved`,
+  `route-path-unresolved` and `vercel-functions-unconfirmed`.
 
 ### Fixed
 
-Found by running 1.3.2 on three large repositories: getsentry/sentry (23k
-files), calcom/cal.com (113 workspaces) and mastodon/mastodon.
+**Python, Django and FastAPI**
 
-- **Python: imports wrapped in parentheses.** `from x import (` followed by
-  one name per line — the layout Black and Ruff produce — bound no names, so
-  every view imported that way had undetermined verbs. On Sentry, endpoints
-  recorded as `ALL` fell from 540 to 226; most of the rest are catch-all and
-  function views that really do accept every method.
-- **Django and DRF: names re-exported by a package.** A view or base class
-  imported from a package whose `__init__.py` only re-exports it is now
-  followed to the module that defines it.
-- **NestJS: `@Controller({ path })`.** The options-object form, and arrays
-  of paths, now set the route prefix. Before, it was dropped without a gap:
-  every cal.com v2 endpoint lost its `/v2/...` prefix and 42 were listed as `/`.
-- **Prisma: `view` blocks.** These are now listed with kind `view` instead of
-  being skipped without a gap.
-- **Duplicate-endpoint warnings for gated routes.** Routes gated by a Rails
-  `constraints:` (option, block or `with_options`) and NestJS controllers
-  that declare an API `version` are no longer reported as competing, unless an
-  ungated route comes before them in the same file.
+- **Imports wrapped in parentheses.** `from x import (` followed by one name
+  per line, the layout Black and Ruff produce, bound no names. On Sentry the
+  endpoints recorded as `ALL` fell from 540 to 226. Most of the rest are
+  catch-all and function views that really do accept every method.
+- **Class headers that span lines** are read. Polar's `orders`, `products`,
+  `checkouts`, `checkout_links` and `oauth2_authorization_codes` tables were
+  missing.
+- **Names re-exported by a package.** A view or base class imported from a
+  package whose `__init__.py` only re-exports it is followed to its module.
+- **DRF router subclasses.** `NetBoxRouter(DefaultRouter)` is expanded like
+  DRF's own router, and a urlconf that only assigns `router.urls` is read even
+  when it never names Django. netbox endpoints went from 104 to 945.
+- **Classes listed as tables by name alone.** A base named like `BaseTable` was
+  taken for a SQLAlchemy declarative base, and a base was matched to any class
+  with its name. netbox listed 135 django-tables2 and GraphQL classes as tables.
+  The `Base` convention now applies only to unresolved bases in files that
+  mention SQLAlchemy, and an imported base resolves only through that import.
+- **FastAPI routers from a custom class or factory** (`BackofficeRouter()`)
+  are read, take their own `prefix=`, and are found in files that never import
+  fastapi. Call-style registration `router.get("/x")(handler)` is recorded.
+
+**JavaScript and TypeScript**
+
+- **NestJS `@Controller({ path })`.** The options-object form, and arrays of
+  paths, set the route prefix. Every cal.com v2 endpoint lost its `/v2/...`
+  prefix and 42 were listed as `/`.
+- **Next.js re-exported handlers.** `export * from`, `export { handler as GET }`,
+  `export { POST } from` and `export const { POST } = serve(...)` are
+  recognised. dub went from 256 to 304 handlers.
+- **Vercel functions** are read only with Vercel evidence (`vercel.json`,
+  `.vercel/`, a `vercel` or `@vercel/*` dependency). Any `api/` directory was
+  taken for one: directus got 31 invented endpoints, and cal.com 58 from its
+  app store.
+- **Express:** `router.search()` is recorded, template-literal and constant
+  paths are evaluated (a path that cannot be is reported as a gap), and test
+  files are no longer read.
+- **Prisma:** relations to models declared in another file of a multi-file
+  schema (dub: 26 to 110 relations), `@default(now())` (was `now(`),
+  `@@index(field)` without brackets, a trailing comment on an attribute line,
+  and `view` blocks.
+
+**Go**
+
+- **Package router variables declared by type** (`var APIv1 *gin.RouterGroup`)
+  and assigned elsewhere are followed, and string constants and one-argument
+  path helpers resolve. On PhotoPrism 165 routes gained `/api/v1` and swagger
+  operations matched went from 2 of 150 to 143.
+- **Gin and Echo `Match`**, and verb-named functions on non-router packages.
+- **GORM `-:migration`** fields are kept; they are only skipped by migrations.
+  PhotoPrism relations went from 0 to 25.
+
+**C# and SQL**
+
+- **EF Core entities inheriting a same-named class**
+  (`class Cipher : Core.Vault.Entities.Cipher`) were read as an inheritance
+  cycle. bitwarden had 54 of 60 tables with no columns and 12 dropped without a
+  gap; it now has 72 tables with 780 columns.
+- **EF Core** `ToTable(nameof(X))`, and configuration made through a builder
+  variable (`var e = builder.Entity<X>(); e.ToTable(...)`).
+- **ASP.NET minimal APIs:** overloaded registrars are told apart by argument
+  count, and expression-bodied helpers that return their group are followed
+  (16 bitwarden route-group gaps to 0).
+- **MySQL DDL:** backtick-quoted columns, `KEY` and `INDEX` lines, `CHARACTER
+  SET` and `COMMENT` clauses. mall had 2 columns across 76 tables, and now has
+  669.
+
+**Ruby and PHP**
+
+- **Laravel migrations:** only one branch of an `if`/`else` is applied, and
+  `$table->rename()` renames the table. koel's `albums` and `artists` had
+  lost their `id` columns.
+
+**Everything else**
+
+- **Duplicate-endpoint warnings** no longer fire for routes gated by a Rails
+  `constraints:` or a NestJS API `version`.
+- **AI mode** no longer sends a tool configuration such as
+  `.storybook/main.ts` as the application entrypoint.
+- **Symbol graph:** two declarations with the same qualified name (dub passes
+  `{ onSuccess() {} }` to two hooks in one component) aborted `index`,
+  `bootstrap` and `document`. Later ones now get a position-suffixed id.
 
 ## 1.3.2 — 2026-11-29
 

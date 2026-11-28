@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 1.3.2
-evidence_fingerprint: sha256:3ac344c631cd697b0cae15c9d2f55569175150f744fc7e339708836d474a146f
+engine_version: 1.4.0
+evidence_fingerprint: sha256:01ff5c8fbc2fdf1e2120edd1d642f51d2c9432103981322e404f5f5a5bb64dd7
 confidence: verified
 ---
 
@@ -19,7 +19,7 @@ confidence: verified
 
 | Language | Source files |
 | --- | --- |
-| TypeScript | 282 |
+| TypeScript | 284 |
 
 ## Declared language and runtime versions (1)
 
