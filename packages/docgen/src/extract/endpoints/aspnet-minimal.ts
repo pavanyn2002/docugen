@@ -481,9 +481,20 @@ class Evaluation {
     // Nothing that was passed is a route builder: this is some other method of the same name.
     if (!actual.some((value) => value?.kind === 'router')) return undefined;
 
+    // Overloads share a name; the argument count tells them apart. bitwarden's
+    // `WithPamDefaults(this group)` forwards to `WithPamDefaults(this group, policy, flag)`.
+    const accepts = (fn: CSharpFunction): boolean => {
+      const required = fn.parameters.filter((parameter) => parameter.optional !== true && parameter.variadic !== true).length;
+      const variadic = fn.parameters.some((parameter) => parameter.variadic === true);
+      return actual.length >= required && (variadic || actual.length <= fn.parameters.length);
+    };
     const candidates = nearest(
       this.registrars.filter(
-        (fn) => fn.name === call.name && !isCarterModule(fn) && (receiver === undefined || fn.parameters[0]?.isThis === true),
+        (fn) =>
+          fn.name === call.name &&
+          !isCarterModule(fn) &&
+          (receiver === undefined || fn.parameters[0]?.isThis === true) &&
+          accepts(fn),
       ),
       source.file,
     );
@@ -514,10 +525,20 @@ class Evaluation {
     // What the registrar hands back decides what a chained convention covers:
     // `orders.MapOrdersApi().RequireAuthorization()` protects the returned
     // group, not the builder it was called on.
+    const body = targetModel.source.flat.slice(target.bodyStart, target.bodyEnd);
+    // `return group;`, and also `return group.RequireX();` or an expression body
+    // `=> group.WithDefaults(...)`: a chain of conventions on the bound builder
+    // hands that same builder back. A chain that maps (`MapGroup`, `MapGet`)
+    // returns something else, so it is not followed.
+    const returnedExpressions = [
+      ...[...body.matchAll(/\breturn\s+([^;]+);/g)].map((match) => match[1] as string),
+      ...(body.startsWith('=>') ? [body.slice(2)] : []),
+    ];
     const returned = new Set(
-      [...targetModel.source.flat.slice(target.bodyStart, target.bodyEnd).matchAll(/\breturn\s+([A-Za-z_]\w*)\s*;/g)].map(
-        (match) => match[1] as string,
-      ),
+      returnedExpressions.flatMap((expression) => {
+        const root = /^\s*([A-Za-z_]\w*)\s*(?:\.|$)/.exec(expression)?.[1];
+        return root === undefined || /\.\s*Map\w*\s*[<(]/.test(expression) ? [] : [root];
+      }),
     );
     return returned.size === 1 ? bound.get([...returned][0] as string) : undefined;
   }

@@ -25,6 +25,10 @@ export interface CSharpParameter {
   readonly type: string;
   readonly isThis: boolean;
   readonly isRouter: boolean;
+  /** Declared with a default value, so a call may leave it out. */
+  readonly optional?: boolean;
+  /** A `params` array, which takes any number of trailing arguments. */
+  readonly variadic?: boolean;
 }
 
 export interface CSharpFunction {
@@ -131,7 +135,8 @@ function bodyAfter(flat: string, from: number): { start: number; end: number } |
 function readParameters(flat: string, from: number, to: number): readonly CSharpParameter[] {
   const parameters: CSharpParameter[] = [];
   for (const [start, end] of topLevelRanges(flat, from, to)) {
-    const text = flat.slice(start, end).replace(/=[\s\S]*$/, '').trim();
+    const raw = flat.slice(start, end);
+    const text = raw.replace(/=[\s\S]*$/, '').trim();
     const shape = /^((?:(?:this|ref|out|in|params|scoped)\s+)*)([\s\S]+?)\s+([A-Za-z_@]\w*)$/.exec(text);
     if (shape === null) continue;
     const type = simpleTypeName(shape[2] as string);
@@ -140,6 +145,8 @@ function readParameters(flat: string, from: number, to: number): readonly CSharp
       type,
       isThis: /\bthis\b/.test(shape[1] as string),
       isRouter: ROUTER_TYPES.has(type),
+      ...(/=/.test(raw) ? { optional: true } : {}),
+      ...(/\bparams\b/.test(shape[1] as string) ? { variadic: true } : {}),
     });
   }
   return parameters;
