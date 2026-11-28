@@ -126,3 +126,31 @@ describe('EF ToTable names', () => {
     expect(result.gaps.map((gap) => gap.kind)).not.toContain('efcore-name-unresolved');
   });
 });
+
+describe('EF entity builders held in a variable', () => {
+  it('reads statements made on the variable an Entity<T>() call is assigned to', () => {
+    // bitwarden's DatabaseContext: `var eCipher = builder.Entity<Cipher>();` and,
+    // statements later, `eCipher.ToTable(nameof(Cipher));`. Only the declaration
+    // was read, so these tables kept their plural DbSet names.
+    const result = analyse({
+      'Models.cs':
+        'public class Cipher\n{\n    public Guid Id { get; set; }\n    public string Data { get; set; }\n}\n' +
+        'public class Folder\n{\n    public Guid Id { get; set; }\n}\n',
+      'DatabaseContext.cs':
+        'public class DatabaseContext : DbContext\n{\n' +
+        '    public DbSet<Cipher> Ciphers { get; set; }\n' +
+        '    public DbSet<Folder> Folders { get; set; }\n' +
+        '    protected override void OnModelCreating(ModelBuilder builder)\n    {\n' +
+        '        var eCipher = builder.Entity<Cipher>();\n' +
+        '        var eFolder = builder.Entity<Folder>();\n' +
+        '        eCipher.Property(c => c.Id).ValueGeneratedNever();\n' +
+        '        eCipher.HasIndex(c => c.Data).IsUnique();\n' +
+        '        eCipher.ToTable(nameof(Cipher));\n' +
+        '        eFolder.ToTable("Folder");\n' +
+        '        eFolder = null;\n' +
+        '    }\n}\n',
+    });
+    expect(result.entries.map((entry) => entry.name).sort()).toEqual(['Cipher', 'Folder']);
+    expect(table(result, 'Cipher')?.indexes).toEqual([{ fields: ['Data'], unique: true }]);
+  });
+});

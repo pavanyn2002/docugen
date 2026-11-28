@@ -166,10 +166,18 @@ export function scanConfigScopes(source: CSharpSource): readonly EfConfigScope[]
   let match: RegExpExecArray | null;
   while ((match = ENTITY_CALL.exec(source.masked)) !== null) {
     const end = statementEnd(source.masked, match.index);
+    const statements = [...splitStatements(source, match.index, end)];
+    // `var eCipher = builder.Entity<Cipher>();` then `eCipher.ToTable(...)`,
+    // `eCipher.HasIndex(...)` as separate statements: bitwarden's DbContext
+    // configures every entity this way, and those statements were never read.
+    const variable = /(?:\bvar|\bEntityTypeBuilder\s*<[^<>]*>)\s+([A-Za-z_]\w*)\s*=\s*[\w.]*$/.exec(
+      source.masked.slice(Math.max(0, match.index - 120), match.index),
+    )?.[1];
+    if (variable !== undefined) statements.push(...variableStatements(source, variable, end));
     scopes.push({
       entity: simpleTypeName(match[1] as string),
       file: source.file,
-      statements: splitStatements(source, match.index, end),
+      statements,
     });
     ENTITY_CALL.lastIndex = end;
   }
@@ -187,6 +195,40 @@ export function scanConfigScopes(source: CSharpSource): readonly EfConfigScope[]
     }
   }
   return scopes;
+}
+
+/**
+ * Statements after `from` that start with `variable.`, up to the end of the
+ * enclosing block. A reassignment of the variable ends the search.
+ */
+function variableStatements(source: CSharpSource, variable: string, from: number): readonly EfStatement[] {
+  const found: EfStatement[] = [];
+  const masked = source.masked;
+  let depth = 0;
+  let statementStart = true;
+  for (let i = from + 1; i < masked.length; i += 1) {
+    const char = masked[i] as string;
+    if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth < 0) break;
+    }
+    if (char === ';' || char === '{' || char === '}') {
+      statementStart = true;
+      continue;
+    }
+    if (!statementStart || /\s/.test(char)) continue;
+    statementStart = false;
+    if (!masked.startsWith(variable, i) || /\w/.test(masked[i + variable.length] ?? '')) continue;
+    const rest = masked.slice(i + variable.length);
+    if (/^\s*=(?!=)/.test(rest)) break;
+    if (!/^\s*\./.test(rest)) continue;
+    const end = statementEnd(masked, i);
+    found.push(...splitStatements(source, i, end));
+    i = end;
+    statementStart = true;
+  }
+  return found;
 }
 
 /** Offset of the `;` that ends the statement starting at `from`, brackets balanced. */
