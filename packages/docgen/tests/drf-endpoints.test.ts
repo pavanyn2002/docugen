@@ -274,3 +274,143 @@ describe('a generic view that overrides one verb', () => {
     expect(labelsOf(result)).toEqual(['GET /api/orders', 'POST /api/orders']);
   });
 });
+
+describe('patterns written inside include([...])', () => {
+  const views = [
+    'from rest_framework import viewsets',
+    'from rest_framework.decorators import api_view',
+    'class ProductViewSet(viewsets.ReadOnlyModelViewSet):',
+    '    queryset = None',
+    '',
+    "@api_view(['GET'])",
+    'def health(request):',
+    '    pass',
+    '',
+    "@api_view(['POST'])",
+    'def login(request):',
+    '    pass',
+  ].join('\n');
+
+  const urls = [
+    'from django.urls import include, path, re_path',
+    'from django.views.generic import RedirectView',
+    'from rest_framework.routers import DefaultRouter',
+    'from . import views',
+    'router = DefaultRouter()',
+    "router.register(r'products', views.ProductViewSet)",
+    'urlpatterns = [',
+    '    re_path(',
+    '        r"^api/",',
+    '        include(',
+    '            [',
+    '                re_path(',
+    '                    "^auth/",',
+    '                    include(',
+    '                        (',
+    '                            [path("login/", views.login, name="login")],',
+    '                            "rest_framework",',
+    '                        ),',
+    '                        namespace="rest_framework",',
+    '                    ),',
+    '                ),',
+    '                path("health/", views.health),',
+    '                *router.urls,',
+    '            ],',
+    '        ),',
+    '    ),',
+    '    path("ping/", views.health),',
+    '    re_path(',
+    '        "^go/",',
+    '        RedirectView.as_view(',
+    '            url="api/health/",',
+    '        ),',
+    '    ),',
+    ']',
+  ].join('\n');
+
+  it('puts every nested row and the router under the paths that enclose it', async () => {
+    const root = await makeRepo({ 'shop/urls.py': urls, 'shop/views.py': views });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+
+    expect(labelsOf(result)).toEqual([
+      'ALL /go',
+      'GET /api/health',
+      'GET /api/products',
+      'GET /api/products/<pk>',
+      'GET /ping',
+      'POST /api/auth/login',
+    ]);
+  });
+
+  // A Windows checkout: the router must not drift into the list before it.
+  it('reads the same routes from a file with CRLF line endings', async () => {
+    const crlf = urls
+      .replace('                path("health/", views.health),', '                path("health/", include([path("live/", views.health)])),')
+      .split('\n')
+      .join('\r\n');
+    const root = await makeRepo({ 'shop/urls.py': crlf, 'shop/views.py': views });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+
+    expect(labelsOf(result)).toEqual([
+      'ALL /go',
+      'GET /api/health/live',
+      'GET /api/products',
+      'GET /api/products/<pk>',
+      'GET /ping',
+      'POST /api/auth/login',
+    ]);
+  });
+
+  it('keeps a target that spans lines on one line in its gap', async () => {
+    const root = await makeRepo({ 'shop/urls.py': urls, 'shop/views.py': views });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+
+    const messages = result.gaps.map((gap) => gap.message);
+    expect(messages.some((message) => message.includes('RedirectView'))).toBe(true);
+    expect(messages.every((message) => !message.includes('\n'))).toBe(true);
+  });
+});
+
+describe('a base class written with a type parameter', () => {
+  // django-stubs style: `ModelViewSet[Product]` is ModelViewSet to the runtime.
+  it('reads the base under the subscript', async () => {
+    const root = await makeRepo({
+      'shop/urls.py': URLS_WITH_ROUTER,
+      'shop/views.py': [
+        'from typing import Any',
+        'from rest_framework.generics import GenericAPIView',
+        'from rest_framework.viewsets import ModelViewSet',
+        'class ProductViewSet(GenericAPIView[Any], ModelViewSet[Product]):',
+        '    queryset = None',
+      ].join('\n'),
+    });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+
+    expect(labelsOf(result)).toEqual([
+      'DELETE /api/products/<pk>',
+      'GET /api/products',
+      'GET /api/products/<pk>',
+      'PATCH /api/products/<pk>',
+      'POST /api/products',
+      'PUT /api/products/<pk>',
+    ]);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('drf-viewset-base-unresolved');
+  });
+
+  it('reads a nested type parameter and a repository base the same way', async () => {
+    const root = await makeRepo({
+      'shop/urls.py': URLS_WITH_ROUTER,
+      'shop/views.py': [
+        'from rest_framework import viewsets',
+        'class Base(viewsets.ReadOnlyModelViewSet[dict[str, Any]]):',
+        '    queryset = None',
+        '',
+        'class ProductViewSet(Base[Product]):',
+        '    queryset = None',
+      ].join('\n'),
+    });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+
+    expect(labelsOf(result)).toEqual(['GET /api/products', 'GET /api/products/<pk>']);
+  });
+});

@@ -294,3 +294,21 @@ describe('SQLModel', () => {
     ]);
   });
 });
+
+describe('a model base written with a type parameter', () => {
+  it('inherits the columns of an abstract base named as Base[T]', async () => {
+    const root = await makeRepo({
+      'shop/models.py':
+        'from django.db import models\n\n' +
+        'class Owned(models.Model):\n' +
+        '    owner = models.CharField(max_length=40)\n\n' +
+        '    class Meta:\n' +
+        '        abstract = True\n\n' +
+        'class Tag(Owned[str]):\n' +
+        '    name = models.CharField(max_length=40)\n',
+    });
+    const result = await pythonModelsProvider.run({ root, exclude: [] });
+
+    expect(fieldNames(table(result.entries, 'shop_tag'))).toEqual(expect.arrayContaining(['owner', 'name']));
+  });
+});

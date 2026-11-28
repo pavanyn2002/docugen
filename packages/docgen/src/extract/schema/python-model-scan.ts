@@ -133,7 +133,10 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
       file,
       className: header[2] as string,
       startLine,
-      bases: headerArgs.filter((arg) => !/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(arg)),
+      bases: headerArgs
+        .filter((arg) => !/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(arg))
+        // A type parameter on a base (`Base[T]`) is for the type checker only.
+        .map((arg) => arg.replace(/\s*\[[\s\S]*\]\s*$/, '')),
       declaresTable: headerArgs.some((arg) => /^table\s*=\s*True$/.test(arg)),
       attributes,
       ...(tableName === undefined ? {} : { tableName }),

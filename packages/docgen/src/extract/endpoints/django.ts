@@ -65,6 +65,9 @@ const URL_ENTRY = /\b(path|re_path|url)\s*\(\s*(?:r?)(["'])([^"']*)\2\s*,\s*([^,
 /** `include('app.urls')` or `include(other)` inside the second argument. */
 const INCLUDE_CALL = /^\s*include\s*\(\s*(?:(["'])([^"']*)\1|([\w.]+))/;
 
+/** `include([` or `include(([`: a list of patterns written where a module would be named. */
+const INLINE_INCLUDE = /^\s*include\s*\(\s*\(?\s*\[/;
+
 const VIEW_METHODS: ReadonlySet<string> = new Set([
   'get',
   'post',
@@ -80,11 +83,23 @@ interface UrlRow {
   readonly target: string;
   readonly line: number;
   readonly isRegex: boolean;
+  /** Path segments of the inline `include([...])` lists this row sits in. */
+  readonly inlinePrefix: string;
+  /** The row is itself an inline `include([...])`; its children carry the routes. */
+  readonly isInlineInclude: boolean;
+}
+
+/** The bracketed list of one inline `include([...])`, by offset. */
+interface InlineInclude {
+  readonly start: number;
+  readonly end: number;
+  readonly segment: string;
 }
 
 interface UrlFile {
   readonly file: string;
   readonly rows: readonly UrlRow[];
+  readonly inlineIncludes: readonly InlineInclude[];
   readonly imports: ReadonlyMap<string, string>;
 }
 
@@ -104,21 +119,70 @@ export function normaliseDjangoPath(rawPath: string, isRegex: boolean): string {
 }
 
 export function analyseUrlFile(file: string, rawContents: string): UrlFile {
-  const contents = stripPythonComments(rawContents);
+  // The same text `PythonIndex` reads, so an offset means the same place in both.
+  const contents = stripPythonComments(rawContents.replace(/\r\n/g, '\n'));
   const rows: UrlRow[] = [];
+  const inlineIncludes: InlineInclude[] = [];
 
   URL_ENTRY.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = URL_ENTRY.exec(contents)) !== null) {
+    const isRegex = match[1] !== 'path';
+    const rawPath = match[3] as string;
+    const rawTarget = match[4] as string;
+    const inlinePrefix = inlinePrefixAt(inlineIncludes, match.index);
+
+    // `path('api/', include([path(...), ...]))`: the list is written in place,
+    // so its rows are scanned next and take this row's path as their prefix.
+    const inline = INLINE_INCLUDE.exec(rawTarget);
+    if (inline !== null) {
+      const start = match.index + match[0].length - rawTarget.length + inline[0].length - 1;
+      inlineIncludes.push({
+        start,
+        end: closingBracket(contents, start),
+        segment: joinPath(inlinePrefix, normaliseDjangoPath(rawPath, isRegex)),
+      });
+      URL_ENTRY.lastIndex = start + 1;
+    }
+
     rows.push({
-      rawPath: match[3] as string,
-      target: trimUnbalanced((match[4] as string).trim()),
+      rawPath,
+      // One line, so a target that spans lines cannot break a table row.
+      target: trimUnbalanced(rawTarget.trim()).replace(/\s+/g, ' '),
       line: lineOf(contents, match.index),
-      isRegex: match[1] !== 'path',
+      isRegex,
+      inlinePrefix,
+      isInlineInclude: inline !== null,
     });
   }
 
-  return { file, rows, imports: readPythonImports(contents) };
+  return { file, rows, inlineIncludes, imports: readPythonImports(contents) };
+}
+
+/** The joined path of every inline include list that contains `offset`. */
+function inlinePrefixAt(includes: readonly InlineInclude[], offset: number): string {
+  // Lists nest, and the innermost one already holds its ancestors' segments.
+  const enclosing = includes.filter((item) => offset > item.start && offset < item.end);
+  return enclosing[enclosing.length - 1]?.segment ?? '';
+}
+
+/** Offset of the `]` that closes the `[` at `open`; the end of text if it never closes. */
+function closingBracket(text: string, open: number): number {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let index = open; index < text.length; index += 1) {
+    const char = text[index] as string;
+    if (quote !== undefined) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === '[') depth += 1;
+    else if (char === ']') {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return text.length;
 }
 
 /**
@@ -261,7 +325,9 @@ export async function extractDjangoEndpoints(args: {
     if (urlFile === undefined) return;
 
     for (const row of urlFile.rows) {
-      const segment = normaliseDjangoPath(row.rawPath, row.isRegex);
+      // Its routes are the rows written inside it, which follow in this loop.
+      if (row.isInlineInclude) continue;
+      const segment = joinPath(row.inlinePrefix, normaliseDjangoPath(row.rawPath, row.isRegex));
 
       // `include(router.urls)` names a DRF router, not a urlconf module.
       const routerName = routerNameOfInclude(row.target);
@@ -326,7 +392,7 @@ export async function extractDjangoEndpoints(args: {
 
     // `urlpatterns = router.urls` / `urlpatterns += router.urls`.
     for (const assigned of routersAssignedToUrlpatterns(index.strippedSource(file) ?? '')) {
-      emitRouter(file, assigned.name, prefix);
+      emitRouter(file, assigned.name, joinPath(prefix, inlinePrefixAt(urlFile.inlineIncludes, assigned.index)));
     }
   };
 
