@@ -11,3 +11,4 @@ packages/docgen/tests/fixtures/*/.gitattributes
 
 # Stray Windows env-var directory
 %SystemDrive%/
+/.claude/worktrees/
