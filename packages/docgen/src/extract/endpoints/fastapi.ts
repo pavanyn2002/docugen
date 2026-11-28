@@ -51,12 +51,22 @@ interface Registration {
   readonly routePath: string;
   readonly line: number;
   readonly handler?: string;
+  /** `router.get("/x")(handler)`: only trusted on a router declared in the file. */
+  readonly callStyle?: boolean;
 }
 
 interface RouterDecl {
   /** '' for a FastAPI app, or the router's own `prefix=` argument. */
   readonly ownPrefix: string;
   readonly isApp: boolean;
+  /**
+   * The class instantiated, when it is neither `FastAPI` nor `APIRouter` and so
+   * has to be shown to be an APIRouter before the router is believed:
+   * `BackofficeRouter` in `router = BackofficeRouter()`.
+   */
+  readonly customClass?: string;
+  /** `get_api_router_class(Route)()`: `customClass` is a factory, not a class. */
+  readonly fromFactory?: boolean;
 }
 
 interface Include {
@@ -76,11 +86,44 @@ interface FileAnalysis {
   readonly imports: ReadonlyMap<string, string>;
 }
 
-/** `X = APIRouter(prefix="/items")` / `X = FastAPI()`. */
-const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*(FastAPI|APIRouter)[ \t]*\(([\s\S]*?)\)/gm;
+/**
+ * `X = APIRouter(prefix="/items")` / `X = FastAPI()` / `X = BackofficeRouter()`,
+ * or `X = factory(...)()`. Only the opening bracket is matched; the arguments
+ * are read to their balancing bracket, since they hold calls of their own.
+ */
+const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*((?:\w+\.)*(\w+))[ \t]*\(/gm;
+
+/** A class name that reads as a router: `APIRouter`, `BackofficeRouter`. */
+const ROUTER_CLASS_NAME = /^\w+Router$/;
 
 /** `@router.get("/x", ...)` — the decorator that declares a route. */
 const DECORATOR = /^[ \t]*@(\w+)\.(\w+)[ \t]*\(\s*(["'])([^"']*)\3/gm;
+
+/** `router.get("/x")(handler)` — the decorator applied by hand. */
+const CALL_ROUTE = /^[ \t]*(\w+)\.(\w+)[ \t]*\(/gm;
+
+const FASTAPI_IMPORT = /\bfrom\s+fastapi\b|\bimport\s+fastapi\b/;
+
+/** Index just past the bracket that closes the one opening at `open - 1`. */
+function closeOf(text: string, open: number): number | undefined {
+  let depth = 1;
+  let quote: string | undefined;
+  for (let cursor = open; cursor < text.length; cursor += 1) {
+    const char = text[cursor] as string;
+    if (quote !== undefined) {
+      if (char === '\\') cursor += 1;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') {
+      depth -= 1;
+      if (depth === 0) return cursor + 1;
+    }
+  }
+  return undefined;
+}
 
 /** `app.include_router(items.router, prefix="/api")`. */
 const INCLUDE = /(\w+)\.include_router\s*\(\s*([\w.]+)([\s\S]*?)\)/gm;
@@ -99,11 +142,41 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
   let match: RegExpExecArray | null;
   while ((match = ROUTER_DECL.exec(contents)) !== null) {
     const variable = match[1] as string;
-    const kind = match[2] as string;
-    routers.set(variable, {
-      ownPrefix: kind === 'APIRouter' ? prefixArg(match[3] as string) : '',
-      isApp: kind === 'FastAPI',
-    });
+    const callee = match[2] as string;
+    const kind = match[3] as string;
+    const argsStart = match.index + match[0].length;
+    const argsEnd = closeOf(contents, argsStart);
+    if (argsEnd === undefined) continue;
+    let argumentText = contents.slice(argsStart, argsEnd - 1);
+
+    // `get_api_router_class(Route)()`: a factory returning a router class,
+    // instantiated on the spot (Polar's checkout-link app).
+    const second = /^[ \t]*\(/.exec(contents.slice(argsEnd));
+    if (second !== null) {
+      const secondStart = argsEnd + second[0].length;
+      const secondEnd = closeOf(contents, secondStart);
+      if (secondEnd === undefined) continue;
+      argumentText = contents.slice(secondStart, secondEnd - 1);
+      routers.set(variable, {
+        ownPrefix: prefixArg(argumentText),
+        isApp: false,
+        customClass: callee,
+        fromFactory: true,
+      });
+      continue;
+    }
+
+    if (kind === 'FastAPI') {
+      routers.set(variable, { ownPrefix: '', isApp: true });
+    } else if (ROUTER_CLASS_NAME.test(kind)) {
+      // Every router kind serves its own `prefix=`; a custom subclass is
+      // still an APIRouter and takes the same arguments.
+      routers.set(variable, {
+        ownPrefix: prefixArg(argumentText),
+        isApp: false,
+        ...(kind === 'APIRouter' ? {} : { customClass: callee }),
+      });
+    }
   }
 
   const registrations: Registration[] = [];
@@ -124,6 +197,30 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       routePath: match[4] as string,
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
+    });
+  }
+
+  // `app.get("/robots.txt", include_in_schema=False)(robots_txt)` registers the
+  // route exactly as the decorator would (Polar's checkout-link app). Only read
+  // on a router declared in this file: `cache.get("key")(arg)` is not a route.
+  CALL_ROUTE.lastIndex = 0;
+  while ((match = CALL_ROUTE.exec(contents)) !== null) {
+    const variable = match[1] as string;
+    const verb = (match[2] as string).toLowerCase();
+    if (!HTTP_METHODS.has(verb) || !routers.has(variable)) continue;
+    const argsStart = match.index + match[0].length;
+    const routePath = /^\s*(["'])([^"']*)\1/.exec(contents.slice(argsStart));
+    const argsEnd = closeOf(contents, argsStart);
+    if (routePath === null || argsEnd === undefined) continue;
+    const applied = /^[ \t]*\(\s*([\w.]+)\s*\)/.exec(contents.slice(argsEnd));
+    if (applied === null) continue;
+    registrations.push({
+      variable,
+      method: verb.toUpperCase() as HttpMethod,
+      routePath: routePath[2] as string,
+      line: lineOf(contents, match.index),
+      handler: applied[1] as string,
+      callStyle: true,
     });
   }
 
@@ -155,6 +252,7 @@ export async function extractFastApiEndpoints(args: {
 
   const fileSet = new Set(files);
   const analyses = new Map<string, FileAnalysis>();
+  const routerClasses = new RouterClassResolver(args.root, fileSet);
 
   for (const relative of files) {
     let contents: string;
@@ -163,9 +261,17 @@ export async function extractFastApiEndpoints(args: {
     } catch {
       continue;
     }
-    if (!/\bfrom\s+fastapi\b|\bimport\s+fastapi\b/.test(contents)) continue;
+    // A route file need not import fastapi itself: Polar's endpoint modules
+    // import `APIRouter` from `polar.routing` and the backoffice ones build
+    // `BackofficeRouter()`, and its root `polar/api.py` only includes them.
+    // Such files are admitted on a router declaration or an include, and then
+    // kept only if the router is shown to be an APIRouter (below), so Django's
+    // `router = DefaultRouter()` does not make a FastAPI app of a DRF project.
+    const importsFastApi = FASTAPI_IMPORT.test(contents);
+    if (!importsFastApi && !/\w+Router\s*\(|\.include_router\s*\(/.test(contents)) continue;
 
-    const analysis = analyseFastApiFile(relative, contents);
+    const raw = analyseFastApiFile(relative, contents);
+    const analysis = await confirmRouters(raw, importsFastApi, routerClasses);
     if (analysis.routers.size === 0 && analysis.registrations.length === 0) continue;
     analyses.set(relative, analysis);
   }
@@ -301,6 +407,150 @@ export async function extractFastApiEndpoints(args: {
   }
 
   return { found: true, entries, gaps };
+}
+
+/**
+ * Keep the routers of a file that are shown to be FastAPI routers, and the
+ * routes and includes that hang off them.
+ *
+ * `FastAPI` and `APIRouter` are taken at their word. Any other `*Router` class
+ * is followed to its definition: Polar's `BackofficeRouter` is
+ * `get_api_router_class(TransactionalAPIRoute)`, a factory defined in a module
+ * that imports `APIRouter` from fastapi, whereas DRF's `DefaultRouter` and
+ * Sentry's `SiloRouter` lead elsewhere and are not FastAPI routers at all.
+ */
+async function confirmRouters(
+  analysis: FileAnalysis,
+  importsFastApi: boolean,
+  resolver: RouterClassResolver,
+): Promise<FileAnalysis> {
+  const routers = new Map<string, RouterDecl>();
+  for (const [variable, decl] of analysis.routers) {
+    if (decl.customClass === undefined) {
+      routers.set(variable, decl);
+      continue;
+    }
+    const verdict = await resolver.verdict(analysis.file, decl.customClass);
+    // A class from a package outside the repository cannot be followed; in a
+    // file that imports fastapi a `*Router` is still most likely an APIRouter
+    // subclass (fastapi-utils' `InferringRouter`), as before this check. A
+    // factory call proves nothing by its name, so it needs a positive answer.
+    const accepted =
+      verdict === true || (verdict === undefined && importsFastApi && decl.fromFactory !== true);
+    if (accepted) routers.set(variable, decl);
+  }
+
+  // A file that imports fastapi keeps every decorated route, as it always has:
+  // a router this check cannot confirm is still more likely real than not.
+  // Elsewhere only routes on a confirmed router are believed.
+  const registrations = analysis.registrations.filter(
+    (registration) =>
+      routers.has(registration.variable) || (importsFastApi && registration.callStyle !== true),
+  );
+  const includes = analysis.includes.filter(
+    (include) => routers.has(include.receiver) || importsFastApi,
+  );
+  return { ...analysis, routers, registrations, includes };
+}
+
+/**
+ * Whether a name in a file denotes an APIRouter class (or a factory of one):
+ * true when shown, false when it is shown to be something else, undefined when
+ * the trail leaves the repository or cannot be read.
+ */
+class RouterClassResolver {
+  private readonly sources = new Map<string, string | undefined>();
+
+  constructor(
+    private readonly root: string,
+    private readonly files: ReadonlySet<string>,
+  ) {}
+
+  async verdict(file: string, name: string, depth = 0): Promise<boolean | undefined> {
+    const last = name.split('.').pop() as string;
+    if (last === 'APIRouter') return true;
+    if (depth > 8) return undefined;
+    const source = await this.source(file);
+    if (source === undefined) return undefined;
+    const imports = readPythonImports(source);
+
+    // `routing.BackofficeRouter`: follow the module named by the head.
+    if (name.includes('.')) {
+      const [head, ...rest] = name.split('.');
+      const specifier = imports.get(head as string);
+      if (specifier === undefined) return undefined;
+      const moduleSpec = [specifier, ...rest.slice(0, -1)].join('.');
+      return this.followModule(file, moduleSpec, last, depth);
+    }
+
+    const imported = imports.get(name);
+    if (imported !== undefined) {
+      // `from ..routing import X` is `..routing.X`: the module is everything
+      // before the last segment, leading dots included.
+      const [, dots = '', dotted = ''] = /^(\.*)(.*)$/.exec(imported) ?? [];
+      const segments = dotted.split('.');
+      const importedName = segments.pop() as string;
+      return this.followModule(file, `${dots}${segments.join('.')}`, importedName, depth);
+    }
+
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const classHeader = new RegExp(`^class[ \\t]+${escaped}[ \\t]*\\(([^)]*)\\)[ \\t]*:`, 'm').exec(source);
+    if (classHeader !== null) {
+      const bases = (classHeader[1] as string)
+        .split(',')
+        .map((base) => base.trim().replace(/\[[\s\S]*$/, ''))
+        .filter((base) => /^[\w.]+$/.test(base));
+      let verdict: boolean | undefined = false;
+      for (const base of bases) {
+        const answer = await this.verdict(file, base, depth + 1);
+        if (answer === true) return true;
+        if (answer === undefined) verdict = undefined;
+      }
+      return verdict;
+    }
+
+    // `BackofficeRouter = get_api_router_class(TransactionalAPIRoute)` or a
+    // plain alias: the answer is whatever the right-hand side names.
+    const assigned = new RegExp(`^${escaped}[ \\t]*(?::[^=\\n]+)?=[ \\t]*([\\w.]+)`, 'm').exec(source);
+    if (assigned?.[1] !== undefined && assigned[1] !== name) {
+      return this.verdict(file, assigned[1], depth + 1);
+    }
+
+    // A factory function: believed when its module imports APIRouter from
+    // fastapi, which is what it builds the class from.
+    if (new RegExp(`^(?:async[ \\t]+)?def[ \\t]+${escaped}\\b`, 'm').test(source)) {
+      return [...imports.values()].some((specifier) => /^fastapi(?:\.\w+)*\.APIRouter$/.test(specifier));
+    }
+    return undefined;
+  }
+
+  private async followModule(
+    file: string,
+    moduleSpec: string,
+    name: string,
+    depth: number,
+  ): Promise<boolean | undefined> {
+    const resolved = resolvePythonModule(file, moduleSpec, this.files);
+    if (resolved === undefined) {
+      // Out of the repository: only fastapi itself (or a package built on it,
+      // like `fastapi_utils`) is known to export routers.
+      return /^fastapi\w*(?:\.|$)/.test(moduleSpec) ? true : undefined;
+    }
+    return this.verdict(resolved, name, depth + 1);
+  }
+
+  private async source(file: string): Promise<string | undefined> {
+    if (!this.sources.has(file)) {
+      let contents: string | undefined;
+      try {
+        contents = stripPythonComments(await fs.readFile(path.join(this.root, file), 'utf8'));
+      } catch {
+        contents = undefined;
+      }
+      this.sources.set(file, contents);
+    }
+    return this.sources.get(file);
+  }
 }
 
 /** `.routers.items` -> `.routers`, so a module import can be resolved. */
