@@ -194,7 +194,9 @@ describe('framework endpoint boundary declarations', () => {
       nestedAlias.use('/', unknown); nestedAlias.use('', unknown);
       express.Router().get('/inline', handler);
     `);
-    expect(analysis.registrations.map(registration => registration.path)).toEqual(['/param', '/typed', '/alias']);
+    expect(analysis.registrations.flatMap(registration => registration.path ?? [])).toEqual(['/param', '/typed', '/alias']);
+    // `get(dynamic, handler)` is kept for static evaluation rather than read as a path.
+    expect(analysis.registrations.flatMap(registration => registration.pathExpression?.getText() ?? [])).toEqual(['dynamic']);
     expect(analysis.registrations.find(registration => registration.path === '/typed')).toMatchObject({ middleware: ['guard()', 'validate()', 'validate()', 'validate()'], requestShape: { name: 'Dto', kind: 'validator-argument' } });
     expect(analysis.mounts).toEqual(expect.arrayContaining([
       expect.objectContaining({ symbol: 'unknown', prefix: '/' }),

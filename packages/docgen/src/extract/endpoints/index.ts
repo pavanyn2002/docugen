@@ -62,8 +62,9 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     if (vercel.found) {
       detected.push('vercel');
       entries.push(...withOwnership(vercel.entries, 'vercel', workspaces));
-      gaps.push(...vercel.gaps);
     }
+    // Unconfirmed function directories are reported even when none are documented.
+    gaps.push(...vercel.gaps);
 
     const nest = await extractNestEndpoints({ root: context.root, exclude });
     if (nest.found) {

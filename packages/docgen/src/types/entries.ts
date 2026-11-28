@@ -52,6 +52,8 @@ export type HttpMethod =
   | 'DELETE'
   | 'HEAD'
   | 'OPTIONS'
+  /** Express's `router.search()`, the WebDAV SEARCH verb. */
+  | 'SEARCH'
   /** Registered via app.all() or equivalent. */
   | 'ALL';
 

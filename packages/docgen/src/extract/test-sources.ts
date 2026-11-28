@@ -24,3 +24,24 @@ export const JVM_TEST_GLOBS: readonly string[] = Object.freeze([
   '**/*Test.kt',
   '**/*Tests.kt',
 ]);
+
+/**
+ * JavaScript and TypeScript test code, read by every JS route reader: Express,
+ * Fastify, Koa and Hono. directus' `*.test.ts` files build throwaway Express
+ * routers that were documented as three endpoints nobody ships.
+ */
+export const JS_TEST_SOURCE_GLOBS: readonly string[] = Object.freeze([
+  '**/*.test.*',
+  '**/*.spec.*',
+  '**/__tests__/**',
+  '**/__mocks__/**',
+  '**/__fixtures__/**',
+  '**/fixtures/**',
+  '**/mocks/**',
+  '**/test/**',
+  '**/tests/**',
+  '**/e2e/**',
+  '**/cypress/**',
+  '**/playwright/**',
+  '**/*.d.ts',
+]);
