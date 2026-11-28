@@ -32,9 +32,32 @@ export const prismaProvider: SchemaProvider = {
     const entries: SchemaEntry[] = [];
     const gaps: Gap[] = [];
 
+    const contents = new Map<string, string>();
     for (const relative of files) {
-      const contents = await fs.readFile(path.join(context.root, relative), 'utf8');
-      const parsed = parsePrismaSchema(relative, contents);
+      contents.set(relative, await fs.readFile(path.join(context.root, relative), 'utf8'));
+    }
+
+    // A multi-file schema (`prismaSchemaFolder`, GA in Prisma 6.6) splits one
+    // schema across many files, and a field routinely names a model declared
+    // in a sibling file. Collecting names per file read dub's
+    // `project Project` (link.prisma -> workspace.prisma) as a column typed
+    // `Project` and lost 84 of its 110 relations, so the names are pooled per
+    // schema before any file is parsed.
+    const groups = schemaGroups(files, contents);
+    const namesByGroup = new Map<string, Set<string>>();
+    for (const relative of files) {
+      const group = groups.get(relative) as string;
+      const names = namesByGroup.get(group) ?? new Set<string>();
+      for (const name of declaredModelNames(contents.get(relative) as string)) names.add(name);
+      namesByGroup.set(group, names);
+    }
+
+    for (const relative of files) {
+      const parsed = parsePrismaSchema(
+        relative,
+        contents.get(relative) as string,
+        namesByGroup.get(groups.get(relative) as string),
+      );
       entries.push(...parsed.entries);
       gaps.push(...parsed.gaps);
     }
@@ -43,6 +66,56 @@ export const prismaProvider: SchemaProvider = {
   },
 };
 
+const DATASOURCE_START = /^\s*datasource\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/m;
+
+/**
+ * Assign each file to the schema it belongs to.
+ *
+ * A multi-file schema has one `datasource` block, and every other file of it
+ * lives in that file's directory or below. So a file belongs to the deepest
+ * directory at or above it that holds a datasource file; a file with none
+ * above it (a fragment, or a schema checked in without its datasource) is
+ * grouped with the other files in its own directory. Grouping by schema, not
+ * by repo, keeps two unrelated schemas in one monorepo from lending each other
+ * model names.
+ */
+function schemaGroups(
+  files: readonly string[],
+  contents: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const roots = new Set(
+    files
+      .filter((file) => DATASOURCE_START.test(contents.get(file) as string))
+      .map((file) => path.posix.dirname(file)),
+  );
+
+  const groups = new Map<string, string>();
+  for (const file of files) {
+    let dir = path.posix.dirname(file);
+    let root: string | undefined;
+    for (;;) {
+      if (roots.has(dir)) {
+        root = dir;
+        break;
+      }
+      const parent = path.posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    groups.set(file, root ?? path.posix.dirname(file));
+  }
+  return groups;
+}
+
+function declaredModelNames(contents: string): readonly string[] {
+  const names: string[] = [];
+  for (const line of contents.split(/\r?\n/)) {
+    const match = MODEL_START.exec(line);
+    if (match?.[2] !== undefined) names.push(match[2]);
+  }
+  return names;
+}
+
 // `view` blocks (Prisma's views preview feature) share the model grammar and are
 // read the same way, recorded with kind 'view' so they are not mistaken for tables.
 const MODEL_START = /^\s*(model|view)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/;
@@ -50,9 +123,16 @@ const ENUM_START = /^\s*enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/;
 const FIELD_LINE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(\[\])?(\?)?\s*(.*)$/;
 const BLOCK_ATTRIBUTE = /^\s*@@([a-zA-Z]+)\s*\((.*)\)\s*$/;
 
+/**
+ * Parse one `.prisma` file.
+ *
+ * `schemaModelNames` carries the model and view names declared elsewhere in the
+ * same multi-file schema; a single-file caller can omit it.
+ */
 export function parsePrismaSchema(
   file: string,
   contents: string,
+  schemaModelNames: ReadonlySet<string> = new Set(),
 ): { entries: readonly SchemaEntry[]; gaps: readonly Gap[] } {
   const lines = contents.split(/\r?\n/);
   const entries: SchemaEntry[] = [];
@@ -60,11 +140,7 @@ export function parsePrismaSchema(
 
   // Enums and models are both block types; knowing the model names lets a
   // field's type be classified as a relation rather than a scalar.
-  const modelNames = new Set<string>();
-  for (const line of lines) {
-    const match = MODEL_START.exec(line);
-    if (match?.[2] !== undefined) modelNames.add(match[2]);
-  }
+  const modelNames = new Set<string>([...schemaModelNames, ...declaredModelNames(contents)]);
 
   let index = 0;
   while (index < lines.length) {
@@ -91,7 +167,10 @@ export function parsePrismaSchema(
 
     index += 1;
     while (index < lines.length && !/^\s*\}/.test(lines[index] as string)) {
-      const body = lines[index] as string;
+      // A trailing `// note` would otherwise defeat the anchored attribute
+      // match: dub's `@@index([projectId, ..., createdAt(sort: Desc)]) // most
+      // getLinksForWorkspace queries` was dropped whole.
+      const body = stripLineComment(lines[index] as string);
       const trimmed = body.trim();
       index += 1;
 
@@ -132,7 +211,7 @@ export function parsePrismaSchema(
         continue;
       }
 
-      const defaultValue = /@default\(([^)]*)\)/.exec(attributes)?.[1];
+      const defaultValue = attributeArgument(attributes, 'default');
       fields.push({
         name,
         type: `${baseType}${isList ? '[]' : ''}`,
@@ -206,12 +285,81 @@ function stripQuotes(value: string): string | undefined {
   return match?.[1];
 }
 
-/** `[email, name]` or `fields: [a, b]` -> ['email','name'] */
+/**
+ * Drop a `//` comment, ignoring `//` inside a string such as
+ * `@default("https://...")`.
+ */
+function stripLineComment(line: string): string {
+  let quote: string | undefined;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index] as string;
+    if (quote !== undefined) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '/' && line[index + 1] === '/') {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+/**
+ * The argument text of a field attribute, matched to its balanced closing
+ * parenthesis. A `[^)]*` match stopped at the first `)`, so dub's 32
+ * `@default(now())` columns were documented with a default of `now(`.
+ */
+function attributeArgument(attributes: string, name: string): string | undefined {
+  const marker = `@${name}(`;
+  const start = attributes.indexOf(marker);
+  if (start < 0) return undefined;
+
+  const open = start + marker.length;
+  let depth = 1;
+  let quote: string | undefined;
+  for (let index = open; index < attributes.length; index += 1) {
+    const char = attributes[index] as string;
+    if (quote !== undefined) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '(') {
+      depth += 1;
+    } else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return attributes.slice(open, index);
+    }
+  }
+  // Unbalanced: keep what is there rather than dropping the default.
+  return attributes.slice(open);
+}
+
+/**
+ * `[email, name]`, `fields: [a, b]` or a bare `projectId` -> the field names.
+ *
+ * Prisma accepts a single field without brackets, and dub writes eleven of its
+ * indexes that way (`@@index(projectId)`, `@@index(expiresAt(sort: Asc))`);
+ * requiring brackets dropped every one. A field's own arguments
+ * (`createdAt(sort: Desc)`) are not part of its name.
+ */
 function parseBracketList(argument: string): readonly string[] {
   const inner = /\[([^\]]*)\]/.exec(argument)?.[1];
-  if (inner === undefined) return [];
+  if (inner === undefined) {
+    const bare = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:[(,]|$)/.exec(argument)?.[1];
+    return bare === undefined ? [] : [bare];
+  }
   return inner
     .split(',')
-    .map((part) => part.trim().replace(/^["']|["']$/g, ''))
+    .map(fieldName)
     .filter((part) => part.length > 0);
+}
+
+function fieldName(part: string): string {
+  return part
+    .trim()
+    .replace(/\(.*$/, '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
 }

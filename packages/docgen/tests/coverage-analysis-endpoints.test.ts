@@ -289,7 +289,7 @@ describe('framework endpoint boundary declarations', () => {
   });
 
   it('recognizes Next handler exports and ignores private and special route files', async () => {
-    expect(exportedHandlerMethods(parseSourceFile('route.ts', `function GET() {} export default function() {} export class Other {} export const { GET } = handler; export const PUT = handler, unknown = 1; export function POST() {}`))).toEqual([{ method: 'POST', line: 1 }, { method: 'PUT', line: 1 }]);
+    expect(exportedHandlerMethods(parseSourceFile('route.ts', `function GET() {} export default function() {} export class Other {} export const { GET } = handler; export const PUT = handler, unknown = 1; export function POST() {}`))).toEqual([{ method: 'GET', line: 1 }, { method: 'POST', line: 1 }, { method: 'PUT', line: 1 }]);
     const root = await repository({ 'app/route.ts': 'export const GET = handler;', 'app/_internal/route.ts': 'export function POST() {}', 'app/empty/route.ts': 'export default function() {}', 'pages/api/_ignored.ts': '', 'pages/api/index.ts': '' });
     const result = await extractNextApiEndpoints({ root, exclude: [], workspaces: [] });
     expect(result.entries.map(entry => `${entry.method} ${entry.path}`)).toEqual(['GET /', 'ALL /api']);
