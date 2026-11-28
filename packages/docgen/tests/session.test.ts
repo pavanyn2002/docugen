@@ -37,6 +37,9 @@ afterEach(async () => {
 });
 
 describe('common agent session lifecycle', () => {
+  // Runs session start, index, impact, sync, handoff and the gate against a real
+  // Git repository: about 1s alone, but it overran the 5s default on a shared
+  // macOS runner while the rest of the suite ran beside it.
   it('indexes, reports impact, synchronizes docs, writes a handoff, and passes the gate', async () => {
     const root = await makeGitRepo();
     const started = captureLogger();
@@ -57,5 +60,5 @@ describe('common agent session lifecycle', () => {
     await runSessionEndCommand({ cwd: root, base: 'HEAD', json: true, logger: ended.logger });
     expect(JSON.parse(ended.stdout.join(''))).toMatchObject({ operation: 'session-end', check: { ok: true } });
     await expect(fs.stat(path.join(root, 'docs', 'handoffs', 'tester-handoff.md'))).resolves.toBeDefined();
-  });
+  }, 30_000);
 });
