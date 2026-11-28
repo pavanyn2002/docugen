@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1101,18 +1102,27 @@ export async function main(argv: readonly string[]): Promise<number> {
 }
 
 /**
- * True when this module is the process entrypoint. Compared as resolved
- * filesystem paths rather than URL strings, because a naive URL comparison
- * mismatches on Windows drive letters and separators.
+ * True when `invoked` (process.argv[1]) runs `modulePath`. Compared as real
+ * filesystem paths rather than URL strings: a naive URL comparison mismatches
+ * on Windows drive letters and separators, and npm installs the binary as a
+ * symlink (`node_modules/.bin/docgen`) on Linux and macOS. Node keeps that
+ * link in argv[1] but loads the module by its real path, so comparing
+ * unresolved paths made `npx @pavanyn/docugen` exit 0 having done nothing.
  */
-function isEntrypoint(): boolean {
-  const invoked = process.argv[1];
+export function isEntrypoint(invoked: string | undefined, modulePath: string): boolean {
   if (invoked === undefined) return false;
-  return path.resolve(invoked) === path.resolve(fileURLToPath(import.meta.url));
+  const real = (file: string): string => {
+    try {
+      return fs.realpathSync(file);
+    } catch {
+      return path.resolve(file);
+    }
+  };
+  return real(invoked) === real(modulePath);
 }
 
 // Only self-execute when invoked as the binary, so tests can import buildCli().
-if (isEntrypoint()) {
+if (isEntrypoint(process.argv[1], fileURLToPath(import.meta.url))) {
   main(process.argv).then(
     (code) => {
       process.exitCode = code;

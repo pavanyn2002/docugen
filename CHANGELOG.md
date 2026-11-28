@@ -27,6 +27,13 @@ has the before and after numbers.
 
 ### Fixed
 
+- **`npx @pavanyn/docugen` did nothing on Linux and macOS.** npm installs the
+  binary as a symlink; the CLI compared that link with its own real path,
+  decided it was being imported rather than run, and exited 0 without output.
+  It now compares real paths, and CI asserts the packed binary prints its
+  version instead of only checking the exit code. Running `dist/cli.js`
+  directly, as from a clone, was not affected.
+
 **Python, Django and FastAPI**
 
 - **Imports wrapped in parentheses.** `from x import (` followed by one name
