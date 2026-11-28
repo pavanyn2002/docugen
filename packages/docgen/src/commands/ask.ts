@@ -1,6 +1,6 @@
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
-import { loadCards } from '../infer/store.js';
+import { loadQuestionCards } from '../narrate/questions.js';
 import { loadAnswers } from '../questions/store.js';
 import { buildQueue, currentGitEmail, lastAuthorOf } from '../questions/queue.js';
 import type { Question } from '../questions/queue.js';
@@ -35,7 +35,7 @@ export async function runAskCommand(options: AskCommandOptions): Promise<void> {
     ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
   });
 
-  const cards = await loadCards(config.root);
+  const cards = await loadQuestionCards(config.root);
   const answers = await loadAnswers(config.root);
 
   if (cards.size === 0) {
@@ -53,7 +53,8 @@ export async function runAskCommand(options: AskCommandOptions): Promise<void> {
   for (const card of cardList) {
     const answered = new Set((answers.get(card.surfaceId)?.answers ?? []).map((a) => a.questionId));
     if (card.body.unknowns.every((unknown) => answered.has(unknown.id))) continue;
-    const file = card.body.summary.evidence[0].file;
+    const file = card.body.summary.evidence[0]?.file;
+    if (file === undefined) continue;
     const email = await lastAuthorOf(config.root, file);
     if (email !== undefined) owners.set(card.surfaceId, { email, file });
   }

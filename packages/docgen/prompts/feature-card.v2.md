@@ -49,8 +49,11 @@ Return only a JSON object, with no prose or markdown fence:
 - `userVisibleBehaviour` contains only observable behaviour.
 - `states` contains only states implemented in the excerpts.
 - `edgeCases` contains only handled conditions visible in the excerpts.
-- `unknowns` contains every question the evidence cannot answer. Use stable ids
+- `unknowns` contains the questions the evidence cannot answer. Use stable ids
   and end options with a choice that lets the developer reject the premise.
+- Limits: at most 12 entries in each of `userVisibleBehaviour`, `states` and
+  `edgeCases`, and at most 10 `unknowns`. Put the most important first; when
+  there are more, keep the ones a tester or new developer most needs.
 
 An empty list is better than an invented entry. A short card with honest
 unknowns is a successful result.

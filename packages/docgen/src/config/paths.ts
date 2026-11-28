@@ -11,6 +11,12 @@
 /** Inferred feature cards, one YAML file per surface. */
 export const CARDS_DIR = 'docs/.cards';
 
+/** Model-written documentation units behind the guide, one YAML file per unit. */
+export const NARRATIVE_DIR = 'docs/.narrative';
+
+/** The stored review of hand-written documentation, behind `docgen audit-docs`. */
+export const NARRATIVE_AUDIT_FILE = `${NARRATIVE_DIR}/audit.json`;
+
 /** Recorded developer answers. Human-authored ground truth, never regenerated. */
 export const ANSWERS_DIR = 'docs/.answers';
 

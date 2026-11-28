@@ -9,7 +9,8 @@ import type { Extractor, ExtractorContext } from '../types.js';
 import { inapplicable, skip } from '../types.js';
 import { ALWAYS_EXCLUDE } from '../../config/schema.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
-import { isCredentialLikeLiteral, isSecretLikeName } from '../../privacy/redact.js';
+import { isSecretLikeName } from '../../privacy/redact.js';
+import { isPlainlyBenignDefault } from '../../privacy/benign.js';
 
 /**
  * Environment variables and feature flags.
@@ -158,7 +159,7 @@ export const configExtractor: Extractor<ConfigEntry> = {
         ...(scoped ? { workspace } : {}),
         reads: readSites,
         declarations: declarationSites,
-        ...(defaultValue === undefined || secretLike || isCredentialLikeLiteral(defaultValue)
+        ...(defaultValue === undefined || secretLike || !isPlainlyBenignDefault(name, defaultValue)
           ? {}
           : { defaultValue }),
         isSecretLike: secretLike,
@@ -247,7 +248,9 @@ export function collectEnvReads(
       !defaults.has(name)
     ) {
       const value = parent.right.getText(source).slice(0, 60);
-      if (!isSecretLikeName(name) && !isCredentialLikeLiteral(value)) defaults.set(name, value);
+      // Kept only when plainly harmless by shape; see privacy/benign.ts for why
+      // recognising secrets is the wrong question to ask of a default.
+      if (isPlainlyBenignDefault(name, value)) defaults.set(name, value);
     }
   });
 }

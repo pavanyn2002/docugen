@@ -2,7 +2,7 @@ import process from 'node:process';
 import * as readline from 'node:readline/promises';
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
-import { loadCards } from '../infer/store.js';
+import { loadQuestionCards } from '../narrate/questions.js';
 import { loadAnswers } from '../questions/store.js';
 import { currentGitEmail } from '../questions/queue.js';
 import { buildPending } from '../requirements/pending.js';
@@ -47,7 +47,7 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<v
     ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
   });
 
-  const cards = [...(await loadCards(config.root)).values()];
+  const cards = [...(await loadQuestionCards(config.root)).values()];
   const answers = await loadAnswers(config.root);
   const requirements = await loadRequirements(config.root);
   const pending = buildPending({ cards, answers, requirements });

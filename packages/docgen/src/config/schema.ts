@@ -92,14 +92,14 @@ export const docgenConfigSchema = z
     /** Additional exclusions — vendored code, generated clients, legacy dirs. */
     exclude: globList.default([]),
 
-    extractors: extractorToggles.default({}),
+    extractors: extractorToggles.prefault({}),
 
     diagrams: z
       .object({
         maxNodes: z.number().int().positive().default(DEFAULT_MAX_DIAGRAM_NODES),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     surfaces: z
       .object({
@@ -114,7 +114,7 @@ export const docgenConfigSchema = z
         apiBasePaths: z.array(z.string().min(1)).readonly().default([]),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     openapi: z
       .object({
@@ -132,7 +132,7 @@ export const docgenConfigSchema = z
         path: z.string().min(1).optional(),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     /** Append `docs/generated/** linguist-generated=true` to .gitattributes (SPEC 6.2). */
     gitattributes: z.boolean().default(true),
@@ -160,7 +160,7 @@ export const docgenConfigSchema = z
         include: globList.default([...DEFAULT_TEST_GLOBS]),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     /** Deterministic CI policies. All are opt-in so fleet rollout can be staged safely. */
     governance: z
@@ -173,12 +173,12 @@ export const docgenConfigSchema = z
             requirementsRequireTests: z.boolean().default(false),
           })
           .strict()
-          .default({}),
+          .prefault({}),
         /** Minimum feature criticality governed by the verification policy. */
         criticalityAtLeast: z.enum(['high', 'critical']).default('critical'),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     privacy: z
       .object({
@@ -192,7 +192,7 @@ export const docgenConfigSchema = z
         allowedModels: z.array(z.string().min(1)).min(1).readonly().optional(),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     /**
      * Phase 1 inference. Every setting here costs money when `docgen bootstrap`
@@ -217,7 +217,30 @@ export const docgenConfigSchema = z
         timeoutMs: z.number().int().positive().default(180_000),
       })
       .strict()
-      .default({}),
+      .prefault({}),
+
+    /**
+     * The AI documentation mode (`docgen document`). It reuses the backend,
+     * model and timeout from `infer`; these settings bound what it sends and
+     * how much it may spend without being asked.
+     */
+    document: z
+      .object({
+        /** Re-check every generated statement with a second model pass. */
+        verify: z.boolean().default(true),
+        maxFilesPerUnit: z.number().int().positive().max(100).default(14),
+        maxBytesPerFile: z.number().int().positive().default(20_000),
+        maxBytesPerUnit: z.number().int().positive().default(110_000),
+        /** Endpoint groups, in size order, that get a step-by-step flow. */
+        maxFlows: z.number().int().nonnegative().max(30).default(5),
+        /**
+         * A run estimated above this many input tokens stops and asks for
+         * `--yes`, so a large repository cannot be billed by accident.
+         */
+        confirmAboveTokens: z.number().int().positive().default(400_000),
+      })
+      .strict()
+      .prefault({}),
   })
   .strict();
 

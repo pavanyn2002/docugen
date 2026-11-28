@@ -3,7 +3,7 @@ import type { ConfigEntry, ConfigResult } from '../../types/entries.js';
 import type { StackReport } from '../../detect/stack.js';
 import { renderGaps, renderInapplicable, renderProvenance } from '../common.js';
 import { code, renderFrontMatter, note, section, sourceLink, table } from '../markdown.js';
-import { isCredentialLikeLiteral, isSecretLikeName } from '../../privacy/redact.js';
+import { isPlainlyBenignDefault } from '../../privacy/benign.js';
 import { workspaceLabel } from '../../detect/ownership.js';
 
 /**
@@ -61,8 +61,7 @@ export function renderConfigPage(args: {
     {
       header: 'Default',
       render: (entry: ConfigEntry) =>
-        entry.defaultValue === undefined || entry.isSecretLike || isSecretLikeName(entry.name) ||
-        isCredentialLikeLiteral(entry.defaultValue)
+        entry.defaultValue === undefined || entry.isSecretLike || !isPlainlyBenignDefault(entry.name, entry.defaultValue)
           ? '—'
           : code(entry.defaultValue),
     },

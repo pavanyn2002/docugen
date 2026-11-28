@@ -15,6 +15,7 @@ import { renderJobsPage } from './pages/jobs.js';
 import { renderReadme } from './pages/readme.js';
 import { renderRoutesPage } from './pages/routes.js';
 import { renderSchemaPage } from './pages/schema.js';
+import { renderTechStackPage, TECH_STACK_FILE } from './pages/tech-stack.js';
 import { renderErd, renderIntegrations, renderModules, renderSitemap } from './diagrams.js';
 import { chunkSurfaces } from '../surface/chunk.js';
 import { REQUIREMENTS_DIR } from '../config/paths.js';
@@ -116,6 +117,13 @@ export function renderAll(
     files.push({
       path: `${outDir}/config.md`,
       contents: renderConfigPage({ result: config, stack, context, outDir }),
+    });
+  }
+
+  if (run.inventory !== undefined) {
+    files.push({
+      path: `${outDir}/${TECH_STACK_FILE}`,
+      contents: renderTechStackPage({ inventory: run.inventory, context, outDir }),
     });
   }
 

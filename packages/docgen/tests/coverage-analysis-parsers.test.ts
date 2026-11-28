@@ -352,9 +352,9 @@ describe('manifest format boundaries', () => {
     ['composer.json', '{"require":{"laravel/framework":"*"},"require-dev":{"phpunit/phpunit":"*"}}', ['laravel/framework', 'phpunit/phpunit']],
     ['composer.json', '{"require":null,"require-dev":7}', []],
     ['pom.xml', '<artifactId>spring-web</artifactId>\n<artifactId>spring-web</artifactId>', ['spring-web']],
-    ['build.gradle.kts', 'implementation("org.springframework:spring-web:6.0")', ['org.springframework:spring-web']],
+    ['build.gradle.kts', 'implementation("org.springframework:spring-web:6.0")', ['org.springframework:spring-web', 'spring-web']],
     ['Pipfile', '[packages]\n"fastapi" = "*"\n# ignored', ['fastapi']],
-    ['pyproject.toml', 'dependencies = [\n "fastapi>=1",\n "django[all]>=5"\n]', ['dependencies', 'fastapi', 'django']],
+    ['pyproject.toml', '[project]' + String.fromCharCode(10) + 'dependencies = [\n "fastapi>=1",\n "django[all]>=5"\n]', ['fastapi', 'django']],
     ['requirements.txt', '# ignored\n-r nested.txt\n[extra]\n', []],
     ['unknown.json', '{}', []],
   ] as const)('reads %s safely', (file, contents, expected) => {

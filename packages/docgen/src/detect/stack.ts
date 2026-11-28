@@ -3,8 +3,8 @@ import path from 'node:path';
 import type { ExtractorId, SourceRef } from '../types/core.js';
 import { DocgenError, describeUnknownError } from '../util/errors.js';
 import { toPosix } from '../util/paths.js';
-import { TECH_SIGNATURES } from './signatures.js';
-import type { TechCategory } from './signatures.js';
+import { SIGNATURE_ECOSYSTEM, TECH_SIGNATURES } from './signatures.js';
+import type { Ecosystem, TechCategory } from './signatures.js';
 import { findWorkspaces, readIfPresent } from './workspaces.js';
 import type { Workspace } from './workspaces.js';
 import { compareStrings } from '../util/sort.js';
@@ -70,13 +70,29 @@ export function parseManifestDependencies(fileName: string, contents: string): r
   }
 
   if (fileName === 'pyproject.toml' || fileName === 'Pipfile') {
-    // Dependency lines in either TOML layout, without a full TOML parser.
+    // Dependency lines in either TOML layout, without a full TOML parser. Only
+    // tables that hold dependencies are read: a `[project.scripts]` entry
+    // `rq = "worker:main"` or a `[tool.x]` key named `flask` is not a package.
     const names = new Set<string>();
+    let section = '';
     for (const line of contents.split(/\r?\n/)) {
-      const quoted = /^\s*["']?([A-Za-z0-9_.-]+)["']?\s*=/.exec(line);
-      if (quoted?.[1] !== undefined) names.add(quoted[1]);
-      const listed = /^\s*["']([A-Za-z0-9_.-]+)\s*[[<>=!~]/.exec(line);
-      if (listed?.[1] !== undefined) names.add(listed[1]);
+      const header = /^\s*\[+\s*([^\]]+?)\s*\]+/.exec(line);
+      if (header?.[1] !== undefined) {
+        section = header[1];
+        continue;
+      }
+      if (PYTHON_KEYED_DEPENDENCY_TABLE.test(section)) {
+        const keyed = /^\s*["']?([A-Za-z0-9_.-]+)["']?\s*=/.exec(line);
+        if (keyed?.[1] !== undefined && keyed[1] !== 'python') names.add(keyed[1]);
+      }
+      if (PYTHON_LISTED_DEPENDENCY_TABLE.test(section)) {
+        // `"fastapi[standard]>=0.115"`, `"flask",` and `"flask"]`, wherever in the line.
+        for (const listed of line.matchAll(/["']([A-Za-z0-9_.-]+)\s*(?:[[<>=!~;,\]"']|$)/g)) {
+          const after = line.slice((listed.index ?? 0) + listed[0].length - 1);
+          // A quoted word followed by `=` is a key, not a requirement string.
+          if (listed[1] !== undefined && !/^["']\s*=/.test(after)) names.add(listed[1]);
+        }
+      }
     }
     return [...names];
   }
@@ -116,16 +132,30 @@ export function parseManifestDependencies(fileName: string, contents: string): r
       if (match[1] !== undefined) names.add(match[1]);
     }
     for (const match of contents.matchAll(/["']([a-z0-9.]+:[a-z0-9.-]+)(?::[^"']*)?["']/gi)) {
-      if (match[1] !== undefined) names.add(match[1]);
+      if (match[1] === undefined) continue;
+      names.add(match[1]);
+      // Gradle writes `group:artifact`; Maven signatures name the artifact alone.
+      const artifact = match[1].split(':')[1];
+      if (artifact !== undefined) names.add(artifact);
     }
     return [...names];
   }
 
   if (fileName === 'Cargo.toml') {
-    return contents
-      .split(/\r?\n/)
-      .map((line) => /^\s*([A-Za-z0-9_-]+)\s*=/.exec(line)?.[1])
-      .filter((name): name is string => name !== undefined);
+    // Only dependency tables: `[features]` routinely has keys such as `flask = []`.
+    const names: string[] = [];
+    let inDependencies = false;
+    for (const line of contents.split(/\r?\n/)) {
+      const header = /^\s*\[+\s*([^\]]+?)\s*\]+/.exec(line);
+      if (header?.[1] !== undefined) {
+        inDependencies = /(?:^|\.)(?:dev-|build-)?dependencies$/.test(header[1]);
+        continue;
+      }
+      if (!inDependencies) continue;
+      const name = /^\s*([A-Za-z0-9_-]+)\s*=/.exec(line)?.[1];
+      if (name !== undefined) names.push(name);
+    }
+    return names;
   }
 
   return [];
@@ -153,12 +183,17 @@ export async function detectStack(args: {
       const contents = await readIfPresent(path.join(args.root, relative));
       if (contents === undefined) continue;
 
-      const dependencies = new Set(parseManifestDependencies(manifest, contents));
+      const dependencies = new Set(parseManifestDependencies(manifest, contents).map(normalizeDependencyName));
       if (dependencies.size === 0) continue;
 
+      const ecosystem = MANIFEST_ECOSYSTEM[manifest];
       for (const signature of TECH_SIGNATURES) {
         if (signature.dependencies === undefined) continue;
-        if (!signature.dependencies.some((name) => dependencies.has(name))) continue;
+        // A package named `flask` on npm, or `express` on RubyGems, is not the
+        // framework. A name only proves a technology in its own ecosystem.
+        const expected = SIGNATURE_ECOSYSTEM[signature.id];
+        if (expected !== undefined && ecosystem !== undefined && expected !== ecosystem) continue;
+        if (!signature.dependencies.some((name) => dependencies.has(normalizeDependencyName(name)))) continue;
 
         record(found, {
           id: signature.id,
@@ -190,6 +225,9 @@ export async function detectStack(args: {
         (signature.files ?? []).some((pattern) => matchesGlobish(match, pattern)),
       );
       if (hit === undefined) continue;
+      // Already proven by a manifest: a second row for the same technology,
+      // pointing at a config file, says nothing new.
+      if ([...found.values()].some((tech) => tech.id === signature.id)) continue;
 
       record(found, {
         id: signature.id,
@@ -222,6 +260,41 @@ export async function detectStack(args: {
       (tech) => tech.covers.length === 0 && UNSUPPORTED_IS_A_GAP.has(tech.category),
     ),
   };
+}
+
+/** pyproject / Pipfile tables whose keys are package names. */
+const PYTHON_KEYED_DEPENDENCY_TABLE =
+  /^(?:packages|dev-packages|tool\.poetry\.(?:dev-)?dependencies|tool\.poetry\.group\.[^.]+\.dependencies)$/;
+
+/** pyproject tables whose values are lists of requirement strings. */
+const PYTHON_LISTED_DEPENDENCY_TABLE =
+  /^(?:project|project\.optional-dependencies|dependency-groups|build-system|tool\.uv|tool\.pdm\.dev-dependencies|tool\.hatch\.envs\..+)$/;
+
+const MANIFEST_ECOSYSTEM: Readonly<Record<string, Ecosystem>> = Object.freeze({
+  'package.json': 'npm',
+  'requirements.txt': 'python',
+  'pyproject.toml': 'python',
+  Pipfile: 'python',
+  'go.mod': 'go',
+  Gemfile: 'ruby',
+  'composer.json': 'php',
+  'pom.xml': 'jvm',
+  'build.gradle': 'jvm',
+  'build.gradle.kts': 'jvm',
+  'Cargo.toml': 'rust',
+});
+
+/**
+ * The form in which dependency names are compared.
+ *
+ * Package indexes do not treat names as case-sensitive, and PyPI additionally
+ * treats `-`, `_` and `.` as the same character (PEP 503): `Flask`,
+ * `flask` and `Flask_SQLAlchemy` / `flask-sqlalchemy` are one package each.
+ * Matching exactly made a repo that pins `Flask==3.0.0` look like it used no
+ * web framework at all.
+ */
+export function normalizeDependencyName(name: string): string {
+  return name.toLowerCase().replace(/[-_.]+/g, '-');
 }
 
 /** Categories whose absence from the output is a coverage gap worth reporting. */

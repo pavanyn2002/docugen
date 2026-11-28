@@ -80,10 +80,12 @@ describe('command surface', () => {
     expect(names).toEqual([
       'answer',
       'ask',
+      'audit-docs',
       'bootstrap',
       'change',
       'check',
       'doctor',
+      'document',
       'explain',
       'extract',
       'feature',

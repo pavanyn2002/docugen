@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { DocgenError } from './errors.js';
 
 /** Reject invalid human data without discarding entries or coercing values. */
-export function parseHumanRecord<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: unknown, file: string, kind: 'answers' | 'requirements'): T {
+export function parseHumanRecord<T>(schema: z.ZodType<T>, value: unknown, file: string, kind: 'answers' | 'requirements'): T {
   const result = schema.safeParse(value);
   if (!result.success) {
     throw new DocgenError({

@@ -203,6 +203,25 @@ describe('parsing model output', () => {
     expect(parsed.ok).toBe(true);
   });
 
+  // A busy surface raises more questions than the card holds. Rejecting the
+  // whole card for that dropped every valid claim on the surfaces that matter most.
+  it('keeps the first ten questions when the model returns more', () => {
+    const unknowns = Array.from({ length: 13 }, (_, index) => ({
+      id: `question-${index}`,
+      question: `Question ${index}?`,
+      why: 'Not visible in the excerpts.',
+      options: ['Yes', 'No'],
+    }));
+    const parsed = parseCardBody(JSON.stringify({ ...VALID_CARD, unknowns }));
+
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.body.unknowns.map((unknown) => unknown.id)).toEqual(
+        unknowns.slice(0, 10).map((unknown) => unknown.id),
+      );
+    }
+  });
+
   it('is not confused by braces inside string values', () => {
     const json = '{"a":"} not the end {","b":1}';
     expect(extractJsonObject(`prefix ${json} suffix`)).toBe(json);

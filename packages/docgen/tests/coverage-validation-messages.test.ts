@@ -19,7 +19,7 @@ describe('human-owned record validation diagnostics', () => {
     }));
     await expect(loadPlanRecords(root)).rejects.toMatchObject({
       code: 'plan-record-invalid',
-      message: expect.stringMatching(/must be lowercase kebab-case.*Expected string, received number/),
+      message: expect.stringMatching(/must be lowercase kebab-case.*expected string, received number/i),
       file: 'docs/.plans/home.json',
     });
   });

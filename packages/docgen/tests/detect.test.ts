@@ -132,12 +132,33 @@ describe('stack detection', () => {
   // This is the whole point: an unsupported stack must be named, because an
   // empty section is otherwise indistinguishable from a clean repo.
   it('reports a detected technology it cannot document', async () => {
-    const report = await detect(path.join(FIXTURES, 'monorepo'));
-    const flask = report.unsupported.find((tech) => tech.id === 'flask');
+    const report = await detect(await makeRepo({ 'backend/requirements.txt': 'tornado>=6.0\n' }));
+    const tornado = report.unsupported.find((tech) => tech.id === 'python-web-other');
 
-    expect(flask).toBeDefined();
-    expect(flask?.unsupportedNote).toContain('not extracted');
-    expect(flask?.evidence.file).toBe('backend/requirements.txt');
+    expect(tornado).toBeDefined();
+    expect(tornado?.unsupportedNote).toContain('not extracted');
+    expect(tornado?.evidence.file).toBe('backend/requirements.txt');
+  });
+
+  // PyPI names are case-insensitive and treat - _ . alike (PEP 503). Matching
+  // them exactly made `Flask==3.0.0` look like no web framework at all.
+  it('matches dependency names the way the package index does', async () => {
+    const report = await detect(
+      await makeRepo({ 'requirements.txt': 'Flask==3.0.0\nFlask_SQLAlchemy==3.1.1\nDjango==5.0\n' }),
+    );
+    const ids = report.technologies.map((tech) => tech.id);
+
+    expect(ids).toEqual(expect.arrayContaining(['flask', 'sqlalchemy', 'django']));
+    expect(report.unsupported).toEqual([]);
+  });
+
+  it.each([
+    ['package.json', '{"dependencies":{"@tanstack/react-router":"1"}}', 'tanstack-router'],
+    ['package.json', '{"dependencies":{"@hapi/hapi":"21"}}', 'hapi'],
+    ['Cargo.toml', '[dependencies]\naxum = "0.7"\n', 'rust-web'],
+  ])('names %s technology it has no reader for (%s)', async (manifest, contents, id) => {
+    const report = await detect(await makeRepo({ [manifest]: contents }));
+    expect(report.unsupported.map((tech) => tech.id)).toContain(id);
   });
 
   // FastAPI moved from unsupported to supported. The distinction is the point
@@ -152,7 +173,7 @@ describe('stack detection', () => {
     const report = await detect(path.join(FIXTURES, 'unsupported-stack'));
 
     expect(report.technologies.map((tech) => tech.id)).toContain('rails');
-    expect(report.unsupported.map((tech) => tech.id)).toContain('rails');
+    expect(report.unsupported.map((tech) => tech.id)).toContain('sinatra');
   });
 
   // "docgen cannot document PostgreSQL" is a meaningless warning that would
@@ -174,27 +195,63 @@ describe('stack detection', () => {
   // The jobs extractor reads JavaScript queue libraries only, so a Celery repo
   // produced an empty Background jobs page that read as "nothing runs in the
   // background here" — with nothing anywhere saying otherwise.
-  it('reports a Python job runner it cannot document', async () => {
+  it('reports a job runner it cannot document', async () => {
     const root = await makeRepo({
-      'requirements.txt': 'celery>=5.3\nfastapi>=0.115\n',
+      'requirements.txt': 'dramatiq>=1.17\ncelery>=5.3\nfastapi>=0.115\n',
     });
     const report = await detect(root);
-    const celery = report.unsupported.find((tech) => tech.id === 'celery');
+    const dramatiq = report.unsupported.find((tech) => tech.id === 'dramatiq');
 
-    expect(celery).toBeDefined();
-    expect(celery?.unsupportedNote).toContain('not extracted');
+    expect(dramatiq).toBeDefined();
+    expect(dramatiq?.unsupportedNote).toContain('not extracted');
+    expect(report.unsupported.map((tech) => tech.id)).not.toContain('celery');
   });
 
-  // Django is covered, which makes silence about DRF worse rather than better:
-  // the reader has every reason to trust the endpoint list is complete.
-  it('reports Django REST Framework as a gap even though Django is covered', async () => {
+  // DRF router endpoints are derived from the registered ViewSets, so the
+  // framework is no longer a coverage gap.
+  it('treats Django REST Framework as covered alongside Django', async () => {
     const root = await makeRepo({
       'requirements.txt': 'Django>=5.0\ndjangorestframework>=3.15\n',
     });
     const report = await detect(root);
 
-    expect(report.unsupported.map((tech) => tech.id)).toContain('drf');
+    expect(report.unsupported.map((tech) => tech.id)).not.toContain('drf');
+    expect(report.technologies.find((tech) => tech.id === 'drf')?.covers).toContain('endpoints');
     expect(report.technologies.find((tech) => tech.id === 'django')?.covers).toContain('endpoints');
+  });
+
+  // Package names are unique per registry only. An npm package called `flask`
+  // or a Cargo feature called `flask` is not the Python framework.
+  it.each([
+    ['package.json', '{"dependencies":{"flask":"1","rq":"1","django":"1","sinatra":"1"}}'],
+    ['Gemfile', "gem 'express'\ngem 'celery'\n"],
+    ['Cargo.toml', '[package]\nname = "x"\n\n[features]\nflask = []\nhono = []\n'],
+    ['pyproject.toml', '[project]\nname = "x"\n\n[project.scripts]\nrq = "x:rq"\n\n[tool.x]\nflask = true\nexpress = 1\n'],
+  ])('does not detect a framework from another ecosystem or a non-dependency key in %s', async (manifest, contents) => {
+    const report = await detect(await makeRepo({ [manifest]: contents }));
+    const frameworks = report.technologies.filter((tech) => tech.category !== 'language');
+    expect(frameworks.map((tech) => tech.id)).toEqual([]);
+  });
+
+  it('reads pyproject dependencies in list and Poetry form', async () => {
+    const listed = await detect(
+      await makeRepo({ 'pyproject.toml': '[project]\nname = "x"\ndependencies = ["flask", "SQLAlchemy>=2"]\n' }),
+    );
+    const poetry = await detect(
+      await makeRepo({ 'pyproject.toml': '[tool.poetry.dependencies]\npython = "^3.12"\ndjango = "^5.0"\n' }),
+    );
+
+    expect(listed.technologies.map((tech) => tech.id)).toEqual(expect.arrayContaining(['flask', 'sqlalchemy']));
+    expect(poetry.technologies.map((tech) => tech.id)).toContain('django');
+  });
+
+  it('detects Spring Boot from a Gradle build', async () => {
+    const report = await detect(
+      await makeRepo({
+        'build.gradle': "dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n",
+      }),
+    );
+    expect(report.technologies.find((tech) => tech.id === 'spring-boot')?.covers).toContain('endpoints');
   });
 
   it('marks a supported technology with the extractors that cover it', async () => {

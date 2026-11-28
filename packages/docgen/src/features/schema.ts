@@ -32,7 +32,7 @@ export const featureRecordSchema = z
         nodes: z.array(z.string().min(1)).readonly().default([]),
       })
       .strict()
-      .default({}),
+      .prefault({}),
     recordedBy: z.string().min(1),
     recordedAt: z.string().datetime({ offset: true }),
   })

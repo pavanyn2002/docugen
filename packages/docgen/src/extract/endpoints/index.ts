@@ -10,6 +10,15 @@ import { extractNextApiEndpoints } from './next-api.js';
 import { extractNestEndpoints } from './nest.js';
 import { extractFastApiEndpoints } from './fastapi.js';
 import { extractDjangoEndpoints } from './django.js';
+import { extractFlaskEndpoints } from './flask.js';
+import { extractSpringEndpoints } from './spring.js';
+import { extractGoEndpoints } from './go-http.js';
+import { extractFastifyEndpoints } from './fastify.js';
+import { extractKoaEndpoints } from './koa.js';
+import { extractHonoEndpoints } from './hono.js';
+import { extractRailsEndpoints } from './rails.js';
+import { extractLaravelEndpoints } from './laravel.js';
+import { extractAspNetEndpoints } from './aspnet.js';
 import { crossCheckAgainstSpec } from './openapi.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
@@ -79,6 +88,30 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...expressGaps);
     }
 
+    for (const [kind, extractJs] of [
+      ['fastify', extractFastifyEndpoints],
+      ['koa', extractKoaEndpoints],
+      ['hono', extractHonoEndpoints],
+    ] as const) {
+      const result = await extractJs({ root: context.root, exclude });
+      if (!result.found) continue;
+      detected.push(kind);
+      entries.push(...withOwnership(result.entries, kind, workspaces));
+      gaps.push(...result.gaps);
+    }
+
+    for (const [kind, extractOther] of [
+      ['rails', extractRailsEndpoints],
+      ['laravel', extractLaravelEndpoints],
+      ['aspnet', extractAspNetEndpoints],
+    ] as const) {
+      const result = await extractOther({ root: context.root, exclude });
+      if (!result.found) continue;
+      detected.push(kind);
+      entries.push(...withOwnership(result.entries, kind, workspaces));
+      gaps.push(...result.gaps);
+    }
+
     const fastapi = await extractFastApiEndpoints({ root: context.root, exclude });
     if (fastapi.found) {
       detected.push('fastapi');
@@ -93,6 +126,27 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...django.gaps);
     }
 
+    const flask = await extractFlaskEndpoints({ root: context.root, exclude });
+    if (flask.found) {
+      detected.push('flask');
+      entries.push(...withOwnership(flask.entries, 'flask', workspaces));
+      gaps.push(...flask.gaps);
+    }
+
+    const spring = await extractSpringEndpoints({ root: context.root, exclude });
+    if (spring.found) {
+      detected.push('spring');
+      entries.push(...withOwnership(spring.entries, 'spring', workspaces));
+      gaps.push(...spring.gaps);
+    }
+
+    const go = await extractGoEndpoints({ root: context.root, exclude });
+    if (go.found) {
+      detected.push(...go.frameworks);
+      entries.push(...withOwnership(go.entries, 'go', workspaces));
+      gaps.push(...go.gaps);
+    }
+
     if (detected.length === 0) {
       return inapplicable<EndpointEntry>(
         'endpoints',
@@ -100,8 +154,9 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
           skip(
             'endpoints',
             'no-endpoint-source-detected',
-            'No Express router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, or ' +
-              'Django urlconf was found.',
+            'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
+              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
+              'route file, or ASP.NET controller or minimal API was found.',
           ),
         ],
         Date.now() - startedAt,
@@ -213,7 +268,9 @@ function withOwnership(
       ...entry,
       ...(workspaces.length > 1 ? { workspace } : {}),
       application: applicationScope(workspace, kind, workspace || '.'),
-      finalPathResolved: true,
+      // A provider that could not establish where a router is mounted says so;
+      // overwriting that would make an orphan route look resolved.
+      finalPathResolved: entry.finalPathResolved ?? true,
     };
   });
 }

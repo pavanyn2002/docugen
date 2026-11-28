@@ -52,7 +52,7 @@ export const graphNodeSchema = z
     kind: z.enum(GRAPH_NODE_KINDS),
     label: z.string(),
     provenance: provenanceSchema,
-    properties: z.record(propertyValueSchema).optional(),
+    properties: z.record(z.string(), propertyValueSchema).optional(),
   })
   .strict();
 
@@ -63,7 +63,7 @@ export const graphEdgeSchema = z
     from: z.string().min(1),
     to: z.string().min(1),
     provenance: provenanceSchema,
-    properties: z.record(propertyValueSchema).optional(),
+    properties: z.record(z.string(), propertyValueSchema).optional(),
   })
   .strict();
 

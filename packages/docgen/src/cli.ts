@@ -7,6 +7,10 @@ import { colors, configureColors, resolveColorEnabled } from './util/colors.js';
 import { runExtractCommand } from './commands/extract.js';
 import { runReportCommand } from './commands/report.js';
 import { runBootstrapCommand } from './commands/bootstrap.js';
+import { runDocumentCommand } from './commands/document.js';
+import { runAuditDocsCommand } from './commands/audit-docs.js';
+import { parsePageList } from './narrate/plan.js';
+import type { GuidePageId } from './narrate/types.js';
 import { runAskCommand } from './commands/ask.js';
 import { runAnswerCommand } from './commands/answer.js';
 import { runInitCommand } from './commands/init.js';
@@ -644,6 +648,68 @@ export function buildCli(): Command {
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });
     });
+
+  program
+    .command('document')
+    .description('AI mode: write the guide (overview, architecture, descriptions) with an LLM — this one costs money')
+    .option('--only <pages>', 'comma-separated guide pages, e.g. overview,api,data-model', parsePageList)
+    .option('--limit <n>', 'only write the first N units that need writing', (value: string) => Number(value))
+    .option('--force', 'rewrite every unit, even unchanged ones', false)
+    .option('--no-verify', 'skip the second pass that re-checks every statement (halves the cost)')
+    .option('--yes', 'proceed even when the estimate exceeds document.confirmAboveTokens', false)
+    .option('--dry-run', 'show the plan and its estimated cost without calling a model', false)
+    .action(
+      async (commandOptions: {
+        only?: readonly GuidePageId[];
+        limit?: number;
+        force?: boolean;
+        verify?: boolean;
+        yes?: boolean;
+        dryRun?: boolean;
+      }) => {
+        const globals = program.opts<GlobalOptions>();
+        await runDocumentCommand({
+          ...repositoryContext(globals),
+          ...(commandOptions.only === undefined ? {} : { pages: commandOptions.only }),
+          ...(commandOptions.limit === undefined ? {} : { limit: commandOptions.limit }),
+          force: commandOptions.force === true,
+          noVerify: commandOptions.verify === false,
+          yes: commandOptions.yes === true,
+          dryRun: commandOptions.dryRun === true,
+          logger: createLogger({ level: resolveLogLevel(globals) }),
+        });
+      },
+    );
+
+  program
+    .command('audit-docs')
+    .description('check hand-written documentation against the code and list what no longer holds — the model pass costs money')
+    .option('--paths <globs>', 'comma-separated globs of documents to audit, replacing the defaults', (value: string) =>
+      value.split(',').map((item) => item.trim()).filter((item) => item.length > 0))
+    .option('--limit <n>', 'send at most N documents to the model', (value: string) => Number(value))
+    .option('--no-model', 'repository checks only: no model is called and nothing leaves the machine')
+    .option('--yes', 'proceed even when the estimate exceeds document.confirmAboveTokens', false)
+    .option('--dry-run', 'show what would be sent and its estimated size without calling a model', false)
+    .action(
+      async (commandOptions: {
+        paths?: readonly string[];
+        limit?: number;
+        model?: boolean;
+        yes?: boolean;
+        dryRun?: boolean;
+      }) => {
+        const globals = program.opts<GlobalOptions>();
+        await runAuditDocsCommand({
+          ...repositoryContext(globals),
+          ...(commandOptions.paths === undefined ? {} : { paths: commandOptions.paths }),
+          ...(commandOptions.limit === undefined ? {} : { limit: commandOptions.limit }),
+          noModel: commandOptions.model === false,
+          yes: commandOptions.yes === true,
+          dryRun: commandOptions.dryRun === true,
+          logger: createLogger({ level: resolveLogLevel(globals) }),
+        });
+      },
+    );
 
   program
     .command('ask')
