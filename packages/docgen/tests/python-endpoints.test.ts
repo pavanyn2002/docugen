@@ -90,6 +90,28 @@ describe('python source helpers', () => {
     expect(readPythonImports('import app.urls').get('app')).toBe('app.urls');
   });
 
+  it('reads parenthesised and continued imports that span lines', () => {
+    // Black and Ruff wrap any long import this way; reading only the first line
+    // bound nothing, so every view imported by name had undetermined verbs.
+    const imports = readPythonImports(`from .endpoints.debug_files import (
+    AssociateDSymFilesEndpoint,  # comment
+    DebugFilesEndpoint as Files,
+)
+from sentry.issues.endpoints import (ActionableItemsEndpoint,
+                                     GroupEndpoint)
+from app.views import first, \\
+    second
+from single import one  # trailing
+`);
+    expect(imports.get('AssociateDSymFilesEndpoint')).toBe('.endpoints.debug_files.AssociateDSymFilesEndpoint');
+    expect(imports.get('Files')).toBe('.endpoints.debug_files.DebugFilesEndpoint');
+    expect(imports.get('ActionableItemsEndpoint')).toBe('sentry.issues.endpoints.ActionableItemsEndpoint');
+    expect(imports.get('GroupEndpoint')).toBe('sentry.issues.endpoints.GroupEndpoint');
+    expect(imports.get('second')).toBe('app.views.second');
+    expect(imports.get('one')).toBe('single.one');
+    expect([...imports.keys()]).not.toContain('');
+  });
+
   it('resolves a relative import to a scanned file', () => {
     const files = new Set(['app/routers/items.py', 'app/main.py', 'blog/views.py']);
     expect(resolvePythonModule('app/main.py', '.routers.items', files)).toBe('app/routers/items.py');

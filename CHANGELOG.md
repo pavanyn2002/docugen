@@ -2,6 +2,31 @@
 
 All notable changes to Docugen are documented here.
 
+## Unreleased
+
+### Fixed
+
+Found by running 1.3.2 on three large repositories: getsentry/sentry (23k
+files), calcom/cal.com (113 workspaces) and mastodon/mastodon.
+
+- **Python: imports wrapped in parentheses.** `from x import (` followed by
+  one name per line — the layout Black and Ruff produce — bound no names, so
+  every view imported that way had undetermined verbs. On Sentry, endpoints
+  recorded as `ALL` fell from 540 to 226; most of the rest are catch-all and
+  function views that really do accept every method.
+- **Django and DRF: names re-exported by a package.** A view or base class
+  imported from a package whose `__init__.py` only re-exports it is now
+  followed to the module that defines it.
+- **NestJS: `@Controller({ path })`.** The options-object form, and arrays
+  of paths, now set the route prefix. Before, it was dropped without a gap:
+  every cal.com v2 endpoint lost its `/v2/...` prefix and 42 were listed as `/`.
+- **Prisma: `view` blocks.** These are now listed with kind `view` instead of
+  being skipped without a gap.
+- **Duplicate-endpoint warnings for gated routes.** Routes gated by a Rails
+  `constraints:` (option, block or `with_options`) and NestJS controllers
+  that declare an API `version` are no longer reported as competing, unless an
+  ungated route comes before them in the same file.
+
 ## 1.3.2 — 2026-11-29
 
 ### Fixed

@@ -62,6 +62,11 @@ export interface EndpointEntry extends EntryBase {
   readonly application?: string;
   /** False when a router's final mounted URL could not be established. */
   readonly finalPathResolved?: boolean;
+  /**
+   * True when a request condition gates the route: a Rails `constraints:`, or a
+   * NestJS API `version`. Such routes do not compete with others on the same path.
+   */
+  readonly requestConstrained?: boolean;
   readonly method: HttpMethod;
   /** Full mounted path, with router prefixes resolved where statically knowable. */
   readonly path: string;

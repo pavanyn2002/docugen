@@ -43,7 +43,9 @@ export const prismaProvider: SchemaProvider = {
   },
 };
 
-const MODEL_START = /^\s*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/;
+// `view` blocks (Prisma's views preview feature) share the model grammar and are
+// read the same way, recorded with kind 'view' so they are not mistaken for tables.
+const MODEL_START = /^\s*(model|view)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/;
 const ENUM_START = /^\s*enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/;
 const FIELD_LINE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(\[\])?(\?)?\s*(.*)$/;
 const BLOCK_ATTRIBUTE = /^\s*@@([a-zA-Z]+)\s*\((.*)\)\s*$/;
@@ -61,7 +63,7 @@ export function parsePrismaSchema(
   const modelNames = new Set<string>();
   for (const line of lines) {
     const match = MODEL_START.exec(line);
-    if (match?.[1] !== undefined) modelNames.add(match[1]);
+    if (match?.[2] !== undefined) modelNames.add(match[2]);
   }
 
   let index = 0;
@@ -79,7 +81,8 @@ export function parsePrismaSchema(
       continue;
     }
 
-    const modelName = modelMatch[1] as string;
+    const blockKind = modelMatch[1] === 'view' ? 'view' : 'table';
+    const modelName = modelMatch[2] as string;
     const startLine = index + 1;
     const fields: SchemaField[] = [];
     const relations: SchemaRelation[] = [];
@@ -145,7 +148,7 @@ export function parsePrismaSchema(
       gaps.push({
         extractor: 'schema',
         kind: 'empty-model',
-        message: `Prisma model '${modelName}' declares no readable fields.`,
+        message: `Prisma ${blockKind === 'view' ? 'view' : 'model'} '${modelName}' declares no readable fields.`,
         source: { file, line: startLine },
       });
     }
@@ -156,7 +159,7 @@ export function parsePrismaSchema(
       extractionMethod: 'schema',
       certainty: 'high',
       name: tableName,
-      kind: 'table',
+      kind: blockKind,
       ...(tableName === modelName ? {} : { modelName }),
       fields: sortFields(fields),
       indexes,

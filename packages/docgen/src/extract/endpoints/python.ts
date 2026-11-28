@@ -150,11 +150,20 @@ export function resolvePythonModule(
 export function readPythonImports(source: string): ReadonlyMap<string, string> {
   const bindings = new Map<string, string>();
 
-  const fromImport = /^[ \t]*from[ \t]+([.\w]+)[ \t]+import[ \t]+(.+)$/gm;
+  // The clause is either parenthesised, and may then span lines (the layout
+  // Black and Ruff produce for any long import), or runs to the end of the
+  // line, following backslash continuations.
+  const fromImport =
+    /^[ \t]*from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]*\)|(?:[^\n]*\\\r?\n)*[^\n]*)/gm;
   let match: RegExpExecArray | null;
   while ((match = fromImport.exec(source)) !== null) {
     const module = match[1] as string;
-    const clause = (match[2] as string).replace(/[()]/g, '');
+    const clause = (match[2] as string)
+      .replace(/#[^\n]*/g, '')
+      .replace(/\\\r?\n/g, ' ')
+      .split(';')[0]
+      ?.replace(/[()]/g, '')
+      .replace(/\s+/g, ' ') ?? '';
     for (const raw of clause.split(',')) {
       const piece = raw.trim();
       if (piece === '' || piece === '*') continue;

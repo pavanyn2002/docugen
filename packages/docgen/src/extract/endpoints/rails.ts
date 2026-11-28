@@ -135,6 +135,7 @@ async function toEntry(route: RailsRoute, controllers: ControllerIndex): Promise
       : { handler: { file: controller.file, line: actionLine } }),
     middleware: [...new Set([...route.routeGuards, ...filters])],
     ...(route.resolved ? {} : { finalPathResolved: false }),
+    ...(route.constrained === true ? { requestConstrained: true } : {}),
   };
 }
 

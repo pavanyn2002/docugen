@@ -134,7 +134,14 @@ export class PythonIndex {
    * `alsoTry` lists further files to look in, for the Django convention of a
    * `views.py` beside the urlconf.
    */
-  resolveClass(fromFile: string, reference: string, alsoTry: readonly string[] = []): PyClass | undefined {
+  resolveClass(
+    fromFile: string,
+    reference: string,
+    alsoTry: readonly string[] = [],
+    visited: Set<string> = new Set(),
+  ): PyClass | undefined {
+    if (visited.has(`${fromFile}\0${reference}`)) return undefined;
+    visited.add(`${fromFile}\0${reference}`);
     const parts = reference.split('.');
     const name = parts[parts.length - 1] as string;
     const candidates: string[] = [];
@@ -155,8 +162,17 @@ export class PythonIndex {
       }
     }
 
-    for (const candidate of [...candidates, ...alsoTry]) {
+    const searched = [...candidates, ...alsoTry];
+    for (const candidate of searched) {
       const found = this.classesOf(candidate).get(name);
+      if (found !== undefined) return found;
+    }
+    // A package `__init__.py` (or any module) that only re-exports the name,
+    // `from .actionable_items import ActionableItemsEndpoint`, is followed to the
+    // module that defines it. Bounded by `visited`, so import cycles terminate.
+    for (const candidate of searched) {
+      if (candidate === fromFile || !this.importsOf(candidate).has(name)) continue;
+      const found = this.resolveClass(candidate, name, [], visited);
       if (found !== undefined) return found;
     }
     return undefined;
