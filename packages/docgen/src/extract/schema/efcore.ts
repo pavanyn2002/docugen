@@ -170,14 +170,26 @@ function mergePartialClasses(classes: readonly EfClass[]): readonly EfClass[] {
       continue;
     }
     const first = merged[index] as EfClass;
+    const bases = new Map<string, string>();
+    for (const part of [first, cls]) {
+      part.bases.forEach((base, at) => {
+        if (!bases.has(base)) bases.set(base, part.baseTexts[at] ?? base);
+      });
+    }
     merged[index] = {
       ...first,
-      bases: [...new Set([...first.bases, ...cls.bases])],
+      bases: [...bases.keys()],
+      baseTexts: [...bases.values()],
       attributes: [...first.attributes, ...cls.attributes],
       properties: [...first.properties, ...cls.properties],
     };
   }
   return merged;
+}
+
+/** A class's identity: where it is declared. Names repeat across namespaces. */
+function classKey(cls: EfClass): string {
+  return `${cls.file}:${cls.line}`;
 }
 
 interface IdentityContext {
@@ -391,7 +403,7 @@ class EfModel {
       return;
     }
 
-    const inherited = this.inheritedProperties(cls, new Set([cls.name]));
+    const inherited = this.inheritedProperties(cls, new Set([classKey(cls)]));
     const own = new Map(inherited.properties.map((property) => [property.name, property]));
     for (const property of cls.properties) own.set(property.name, property);
 
@@ -408,7 +420,17 @@ class EfModel {
 
   /** The one class of this name, or the one closest to where it is mapped. */
   private pickClass(name: string, anchorFile: string): EfClass | undefined {
-    const candidates = this.classesNamed(name);
+    return this.closestClass(this.classesNamed(name), anchorFile);
+  }
+
+  /** The class EF maps for this entity name, chosen as resolveEntity chooses it. */
+  private entityClass(name: string): EfClass | undefined {
+    const anchor =
+      this.dbSets.find((set) => set.entity === name)?.file ?? this.scopes.find((scope) => scope.entity === name)?.file ?? '';
+    return this.pickClass(name, anchor);
+  }
+
+  private closestClass(candidates: readonly EfClass[], anchorFile: string): EfClass | undefined {
     if (candidates.length < 2) return candidates[0];
 
     // The compiler picks by namespace: the candidate whose namespace the
@@ -432,17 +454,60 @@ class EfModel {
     return closest.length === 1 ? closest[0] : undefined;
   }
 
+  /**
+   * The class `cls` derives from. A base may share the class's simple name:
+   * bitwarden's EF models are `class Cipher : Core.Vault.Entities.Cipher`, the
+   * persistence class inheriting the domain entity. The class is never its own
+   * base, and a written qualifier must match the end of the base's namespace
+   * (`Core.Vault.Entities` matches `Bit.Core.Vault.Entities`).
+   */
+  private resolveBase(cls: EfClass, baseName: string, baseText: string): EfClass | undefined {
+    const self = classKey(cls);
+    let candidates = this.classesNamed(baseName).filter((candidate) => classKey(candidate) !== self);
+    const qualifier = baseText
+      .replace(/<[\s\S]*$/, '')
+      .replace(/^global::/, '')
+      .split('.')
+      .slice(0, -1)
+      .join('.')
+      .replace(/\s+/g, '');
+    if (qualifier.length > 0) {
+      const qualified = candidates.filter((candidate) => {
+        const namespace = candidate.namespace ?? this.namespaces.of(candidate.file) ?? '';
+        return namespace === qualifier || namespace.endsWith(`.${qualifier}`);
+      });
+      if (qualified.length > 0) candidates = qualified;
+    }
+    // `Foo` and `Foo<T>` are distinct classes. bitwarden declares both
+    // `OrganizationConnection` and `OrganizationConnection<T>` in one namespace.
+    const generic = baseText.includes('<');
+    const arity = candidates.filter((candidate) => candidate.isGeneric === generic);
+    if (arity.length > 0) candidates = arity;
+    return this.closestClass(candidates, cls.file);
+  }
+
   private inheritedProperties(
     cls: EfClass,
     visiting: ReadonlySet<string>,
   ): { properties: readonly EfProperty[]; entityBase?: string; unresolvedBase?: string } {
     const baseName = cls.bases[0];
     // A leading `I` + capital is an interface by convention; it contributes no columns.
-    if (baseName === undefined || /^I[A-Z]/.test(baseName) || visiting.has(baseName)) return { properties: [] };
-    if (this.entityNames.has(baseName)) return { properties: [], entityBase: baseName };
-    const base = this.pickClass(baseName, cls.file);
+    if (baseName === undefined || /^I[A-Z]/.test(baseName)) return { properties: [] };
+    const base = this.resolveBase(cls, baseName, cls.baseTexts[0] ?? baseName);
+    // Cycles are tracked by class identity, not name: a base that merely
+    // shares the derived class's name is a different class, not a cycle.
+    if (base !== undefined && visiting.has(classKey(base))) return { properties: [] };
+    if (this.entityNames.has(baseName)) {
+      // Only the class EF actually maps under that name makes this a derived
+      // entity (table-per-hierarchy). A same-named class elsewhere, such as the
+      // domain entity a bitwarden EF model inherits, is an ordinary base.
+      const mapped = this.entityClass(baseName);
+      if (base === undefined || mapped === undefined || classKey(mapped) === classKey(base)) {
+        return { properties: [], entityBase: baseName };
+      }
+    }
     if (base === undefined) return { properties: [], unresolvedBase: baseName };
-    const above = this.inheritedProperties(base, new Set([...visiting, baseName]));
+    const above = this.inheritedProperties(base, new Set([...visiting, classKey(base)]));
     const merged = new Map(above.properties.map((property) => [property.name, property]));
     for (const property of base.properties) merged.set(property.name, property);
     return {
@@ -549,6 +614,16 @@ class EfModel {
       // Nothing is documented for it, so it must not be listed as a derived name either.
       const listed = derived.lastIndexOf(tableName);
       if (listed !== -1) derived.splice(listed, 1);
+      // A table EF maps is still a table. Dropping it without a word hid 12 of
+      // bitwarden's tables when their inherited columns were not found.
+      this.gaps.push({
+        extractor: 'schema',
+        kind: 'efcore-entity-no-columns',
+        message:
+          `'${cls.name}' is mapped as an entity (table '${tableName}'), but no columns could be read from it or its ` +
+          'base classes, so its table is not documented.',
+        source: entity.dbSet === undefined ? where : { file: entity.dbSet.file, line: entity.dbSet.line },
+      });
       return undefined;
     }
 

@@ -28,6 +28,14 @@ export interface EfClass {
   readonly name: string;
   readonly line: number;
   readonly bases: readonly string[];
+  /**
+   * The bases as written, qualifier kept: `Core.Vault.Entities.Cipher`. The
+   * qualifier is what tells a base apart from the class itself when both have
+   * the same simple name.
+   */
+  readonly baseTexts: readonly string[];
+  /** Declared with type parameters; `Foo` and `Foo<T>` are different classes. */
+  readonly isGeneric: boolean;
   readonly attributes: readonly CSharpAttribute[];
   readonly properties: readonly EfProperty[];
   /** Declared `partial`: other declarations of the name in the same namespace are the same class. */
@@ -68,6 +76,8 @@ export function scanEfClasses(source: CSharpSource): readonly EfClass[] {
       name: decl.name,
       line: decl.line,
       bases: decl.bases,
+      baseTexts: decl.baseTexts,
+      isGeneric: decl.isGeneric === true,
       attributes: decl.attributes,
       properties: readProperties(source, decl),
       isPartial: decl.isPartial,

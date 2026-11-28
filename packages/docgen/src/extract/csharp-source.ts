@@ -55,6 +55,8 @@ export interface CSharpTypeDecl {
   readonly isStatic: boolean;
   /** Declared `partial`: other declarations of the same name are the same type. */
   readonly isPartial: boolean;
+  /** Declared with type parameters: `class OrganizationConnection<T>`. */
+  readonly isGeneric?: true;
   /** The nearest `namespace` declared above it in the file, when there is one. */
   readonly namespace?: string;
   readonly attributes: readonly CSharpAttribute[];
@@ -408,6 +410,7 @@ export function readCSharpSource(file: string, contents: string): CSharpSource {
       isAbstract: /\babstract\b/.test(modifiers),
       isStatic: /\bstatic\b/.test(modifiers),
       isPartial: /\bpartial\b/.test(modifiers),
+      ...(/^\s*</.test(flat.slice(match.index + match[0].length)) ? { isGeneric: true as const } : {}),
       ...(namespaceAt(namespaces, match.index) === undefined
         ? {}
         : { namespace: namespaceAt(namespaces, match.index) as string }),

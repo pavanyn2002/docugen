@@ -41,7 +41,11 @@ const MEMBER = String.raw`\w+\s*=>\s*\w+\s*\.\s*(\w+)`;
 const MEMBERS = String.raw`\w+\s*=>\s*new\s*\{([^}]*)\}`;
 const GENERIC = String.raw`(?:<[^<>()]*>)?`;
 
-const TABLE = new RegExp(String.raw`\.\s*To(Table|View)\s*\(\s*([^,)]*)`);
+// The name may be a call with its own parentheses: bitwarden writes
+// `ToTable(nameof(Organization))`. Stopping at the first `)` captured
+// `nameof(Organization`, which never evaluates, so every such table fell back
+// to the pluralised DbSet name.
+const TABLE = new RegExp(String.raw`\.\s*To(Table|View)\s*\(\s*((?:\w+\s*\([^()]*\)|[^,)])*)`);
 const KEY = new RegExp(String.raw`\.\s*HasKey\s*\(\s*(?:${MEMBERS}|${MEMBER}|((?:"\w+"\s*,?\s*)+))\s*\)`);
 const NO_KEY = /\.\s*HasNoKey\s*\(/;
 const IGNORE = new RegExp(String.raw`\.\s*Ignore\s*\(\s*(?:${MEMBER}|"(\w+)")\s*\)`, 'g');

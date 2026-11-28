@@ -321,6 +321,40 @@ export function splitTopLevel(body: string): readonly string[] {
 const TABLE_CONSTRAINT = /^(constraint\s+|primary\s+key|foreign\s+key|unique\s*\(|check\s*\(|exclude\s+)/i;
 const FOREIGN_KEY = /foreign\s+key\s*\(([^)]*)\)\s*references\s+([^\s(]+)/i;
 const INLINE_REFERENCES = /references\s+([^\s(]+)/i;
+/** `CONSTRAINT name` prefix, so a named PRIMARY KEY / UNIQUE is read like an anonymous one. */
+const CONSTRAINT_NAME = /^constraint\s+(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[^\s(]+)\s+/i;
+/**
+ * MySQL's in-table index forms: `INDEX ix (a)`, `KEY ix (a) USING BTREE`,
+ * `UNIQUE KEY uk (a)`, `UNIQUE INDEX uk(a)`, `FULLTEXT KEY ft (body)`,
+ * `SPATIAL INDEX sp (geo)`. Navicat dumps such as macrozheng/mall write every
+ * index this way; without this they were read as columns named `INDEX`/`KEY`.
+ * The first list element must not be a digit so a Postgres column that happens
+ * to be called `key` (`key varchar(255)`) is still read as a column.
+ */
+const TABLE_INDEX =
+  /^(?:(unique|fulltext|spatial)\s+)?(?:index|key)\b\s*((?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)\s*)?(?:using\s+\w+\s*)?\(\s*(?![\d)])/i;
+
+/**
+ * Read the column list of an index or key: `(\`name\`(10) ASC, b DESC)` gives
+ * `name`, `b`. MySQL prefix lengths and sort directions are not part of the
+ * column name.
+ */
+function indexColumns(part: string): readonly string[] {
+  const open = part.indexOf('(');
+  if (open < 0) return [];
+  let depth = 0;
+  let close = open;
+  for (; close < part.length; close += 1) {
+    if (part[close] === '(') depth += 1;
+    else if (part[close] === ')') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+  }
+  return splitTopLevel(part.slice(open + 1, close))
+    .map((raw) => normaliseIdentifier(raw.replace(/\(.*$/s, '').trim().split(/\s+/)[0] ?? ''))
+    .filter((name) => name.length > 0);
+}
 
 function parseTableBody(
   body: string,
@@ -332,8 +366,23 @@ function parseTableBody(
   for (const part of splitTopLevel(body)) {
     if (part.length === 0) continue;
 
+    const index = TABLE_INDEX.exec(part);
+    if (index !== null) {
+      const fields = indexColumns(part);
+      if (fields.length > 0) {
+        const name = index[2]?.trim();
+        table.indexes.push({
+          ...(name === undefined || name.length === 0 ? {} : { name: normaliseIdentifier(name) }),
+          fields,
+          ...(index[1]?.toLowerCase() === 'unique' ? { unique: true } : {}),
+        });
+        continue;
+      }
+    }
+
     if (TABLE_CONSTRAINT.test(part)) {
-      const foreign = FOREIGN_KEY.exec(part);
+      const constraint = part.replace(CONSTRAINT_NAME, '');
+      const foreign = FOREIGN_KEY.exec(constraint);
       if (foreign !== null) {
         table.relations.push({
           field: normaliseIdentifier((foreign[1] as string).split(',')[0]?.trim() ?? ''),
@@ -342,21 +391,18 @@ function parseTableBody(
         });
         continue;
       }
-      const primary = /^primary\s+key\s*\(([^)]*)\)/i.exec(part);
-      if (primary !== null) {
-        for (const raw of (primary[1] as string).split(',')) {
-          const key = normaliseIdentifier(raw.trim());
+      // `PRIMARY KEY (\`id\`) USING BTREE` (MySQL) and `CONSTRAINT pk PRIMARY
+      // KEY (id)` both name the key columns in the first parenthesised list.
+      if (/^primary\s+key\b/i.test(constraint)) {
+        for (const key of indexColumns(constraint)) {
           const existing = table.columns.get(key);
-          if (existing !== undefined) table.columns.set(key, { ...existing, isPrimaryKey: true });
+          if (existing !== undefined) table.columns.set(key, { ...existing, isPrimaryKey: true, nullable: false });
         }
         continue;
       }
-      const unique = /^unique\s*\(([^)]*)\)/i.exec(part);
-      if (unique !== null) {
-        table.indexes.push({
-          fields: (unique[1] as string).split(',').map((raw) => normaliseIdentifier(raw.trim())),
-          unique: true,
-        });
+      if (/^unique\b/i.test(constraint)) {
+        const fields = indexColumns(constraint);
+        if (fields.length > 0) table.indexes.push({ fields, unique: true });
       }
       continue;
     }
@@ -384,17 +430,28 @@ function parseTableBody(
   }
 }
 
+/**
+ * A column name in any dialect's quoting: `"name"` (standard/Postgres),
+ * `` `name` `` (MySQL), `[name]` (SQL Server) or bare. Only double quotes were
+ * accepted, so every column of a MySQL dump (macrozheng/mall: 669 columns over
+ * 76 tables) was reported unreadable.
+ */
+const COLUMN_NAME = /^("[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)\s+(.+)$/s;
+
 export function parseColumn(definition: string): SchemaField | undefined {
-  const match = /^("?[A-Za-z_][A-Za-z0-9_]*"?)\s+(.+)$/s.exec(definition.trim());
+  const match = COLUMN_NAME.exec(definition.trim());
   if (match === null) return undefined;
 
-  const name = normaliseIdentifier(match[1] as string);
+  const name = (match[1] as string).replace(/^["`[]|["`\]]$/g, '');
   const rest = match[2] as string;
   const type = extractColumnType(rest);
 
-  const notNull = /\bnot\s+null\b/i.test(rest);
-  const isPrimaryKey = /\bprimary\s+key\b/i.test(rest);
-  const isUnique = /\bunique\b/i.test(rest);
+  // Constraint keywords are looked for outside string literals: a MySQL
+  // `COMMENT 'unique order number'` does not make the column unique.
+  const clauses = rest.replace(/'(?:[^']|'')*'/g, "''");
+  const notNull = /\bnot\s+null\b/i.test(clauses);
+  const isPrimaryKey = /\bprimary\s+key\b/i.test(clauses);
+  const isUnique = /\bunique\b/i.test(clauses);
   const defaultValue = /\bdefault\s+((?:'[^']*')|(?:[^\s,]+(?:\([^)]*\))?))/i.exec(rest)?.[1];
 
   return {
@@ -420,6 +477,13 @@ const TYPE_STOP_WORDS = new Set([
   'constraint',
   'generated',
   'collate',
+  // MySQL column options. Without these a mall column read as
+  // `varchar(500) CHARACTER SET utf8 COLLATE utf8_general_ci`. `character`
+  // alone is not a stop word because `character varying` is a type; it stops
+  // the type only when followed by `set` (see extractColumnType).
+  'charset',
+  'comment',
+  'auto_increment',
 ]);
 
 /**
@@ -443,6 +507,7 @@ export function extractColumnType(rest: string): string {
     let token = rest.slice(wordStart, index);
     if (token.length === 0) break;
     if (TYPE_STOP_WORDS.has(token.toLowerCase())) break;
+    if (token.toLowerCase() === 'character' && /^\s+set\b/i.test(rest.slice(index))) break;
 
     if (rest[index] === '(') {
       const parenStart = index;
