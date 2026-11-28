@@ -15,7 +15,7 @@ export const PYTHON_METHOD = 'regex' as const;
 /** Strip comments so a commented-out route is never read as a live one. */
 export function stripPythonComments(source: string): string {
   const out: string[] = [];
-  for (const line of source.split('\n')) {
+  for (const line of blankTripleQuoted(source).split('\n')) {
     let inSingle = false;
     let inDouble = false;
     let cut = line.length;
@@ -37,6 +37,50 @@ export function stripPythonComments(source: string): string {
     out.push(line.slice(0, cut));
   }
   return out.join('\n');
+}
+
+/**
+ * Blank the body of every triple-quoted string, keeping its line breaks.
+ *
+ * Django's own project template opens urls.py with a docstring full of example
+ * `path(...)` and `include(...)` lines. Read as code, those examples became
+ * endpoints and unresolved-include findings for routes that do not exist.
+ */
+function blankTripleQuoted(source: string): string {
+  let out = '';
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index] as string;
+    if (char === '#') {
+      const end = source.indexOf('\n', index);
+      const stop = end === -1 ? source.length : end;
+      out += source.slice(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char !== '"' && char !== "'") {
+      out += char;
+      index += 1;
+      continue;
+    }
+    const triple = char.repeat(3);
+    if (source.startsWith(triple, index)) {
+      const close = source.indexOf(triple, index + 3);
+      const stop = close === -1 ? source.length : close;
+      out += triple + source.slice(index + 3, stop).replace(/[^\n]/g, ' ') + (close === -1 ? '' : triple);
+      index = close === -1 ? source.length : close + 3;
+      continue;
+    }
+    // An ordinary string: copy it whole so a quote inside it is not misread.
+    let end = index + 1;
+    while (end < source.length && source[end] !== char && source[end] !== '\n') {
+      end += source[end] === '\\' ? 2 : 1;
+    }
+    const stop = Math.min(end + 1, source.length);
+    out += source.slice(index, stop);
+    index = stop;
+  }
+  return out;
 }
 
 /**

@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 1.1.1
-evidence_fingerprint: sha256:24ecb8194cfea7971a788f30d12b7ff997edb1123d375064f2c3bd14467240cd
+engine_version: 1.3.0
+evidence_fingerprint: sha256:3ac344c631cd697b0cae15c9d2f55569175150f744fc7e339708836d474a146f
 confidence: verified
 ---
 
@@ -18,11 +18,15 @@ The structural inventories below are derived from the code by static analysis. N
 | Section | Entries | Not determined |
 | --- | --- | --- |
 | [Routes and screens](routes.md) | _not applicable_ | — |
-| [Database schema](schema.md) | _not applicable_ | — |
-| Module dependency graph | 193 | 1 |
+| [Database schema](schema.md) | 0 | 1 |
+| Module dependency graph | 283 | 1 |
 | [API endpoints](api.md) | 0 | — |
 | [Background jobs](jobs.md) | _not applicable_ | — |
 | [Environment and configuration](config.md) | 1 | 1 |
+
+## Tech stack
+
+[Tech stack](tech-stack.md) lists the languages, frameworks, tooling and infrastructure this repository declares, with versions as written in its manifests.
 
 ## Behaviour (inferred, not verified)
 
@@ -77,7 +81,7 @@ Read by the code but present in no .env file. They may be supplied by the deploy
 
 | Item | Detail | Source |
 | --- | --- | --- |
-| `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:141](../../packages/docgen/src/agents/cli-backend.ts#L141) |
+| `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:139](../../packages/docgen/src/agents/cli-backend.ts#L139) |
 
 ## How to read this
 

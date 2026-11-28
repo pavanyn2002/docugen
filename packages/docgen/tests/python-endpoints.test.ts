@@ -210,14 +210,14 @@ describe('django urlconf', () => {
         'router = DefaultRouter()',
         '',
         'urlpatterns = [',
-        '    path("api/", include(router.urls)),',
+        '    path("api/", include(legacy_router.urls)),',
         ']',
         '',
       ].join('\n'),
     });
     const gap = result.gaps.find((entry) => entry.kind === 'urlconf-include-unresolved');
 
-    expect(gap?.message).toContain('include(router.urls)');
+    expect(gap?.message).toContain('include(legacy_router.urls)');
     expect(gap?.message).not.toContain('include(include(');
   });
 });

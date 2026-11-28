@@ -46,7 +46,9 @@ export const mongooseProvider: SchemaProvider = {
       }
       // Cheap pre-filter; parsing every file in a large repo blows the budget.
       if (!contents.includes('Schema')) continue;
-      if (!contents.includes('mongoose') && !contents.includes('Schema(')) continue;
+      // `new Schema(...)` is also ProseMirror, GraphQL and several validators.
+      // Only a file that refers to mongoose is read as declaring collections.
+      if (!contents.includes('mongoose')) continue;
 
       const parsed = parseMongooseFile(relative, contents);
       entries.push(...parsed.entries);

@@ -12,14 +12,18 @@ How to read what docgen produces, and — more importantly — how to tell which
 | `inferred` | A model read the code and wrote this. Nobody checked it. | **No.** Ask for it to be confirmed first. |
 | `unknown` | Nobody has established this yet | **No** — but this is exactly what to ask about. |
 
-A page with no badges at all — `routes.md`, `api.md`, `schema.md`, `jobs.md`, `config.md` — is entirely verified by a parser reading the code. Those are facts.
+A page with no badges at all — `routes.md`, `api.md`, `schema.md`, `jobs.md`, `config.md`, `tech-stack.md` — is entirely verified by a parser reading the code. Those are facts.
+
+The `guide/` folder is the opposite: it is written by a model to explain those facts, and every sentence in it is `inferred`. Use it to understand what something is meant to do, then confirm against the code it links to before you write a test from it. A part of a guide page marked "the code this was written from has changed since" describes an older version.
+
+A row marked `~heuristic` was read by pattern matching rather than a full parser (this applies to Python, Java, Kotlin, Go, Ruby, PHP and C#). It is still a fact with a link to the code, but check the link the first time you rely on it. See [Supported stacks](supported-stacks.md).
 
 ## Where to start
 
 `docs/generated/README.md` is the index. Read the top of it first: it says what docgen could *not* read.
 
 > **This documentation is incomplete.** docgen detected technology it cannot read:
-> - **FastAPI** (`backend/requirements.txt`) — Python routes are not extracted.
+> - **Fastify** (`api/package.json`) — API endpoints are not extracted.
 >
 > An empty section below does not mean the repository has nothing there.
 

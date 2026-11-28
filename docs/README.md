@@ -24,6 +24,8 @@ Start with **[Getting started](getting-started.md)** — about five minutes, on 
 | Guide | Covers |
 |---|---|
 | [Getting started](getting-started.md) | First run, from `extract` through answering a question |
+| [AI mode](ai-mode.md) | The written guide, the checks each sentence passes, cost, and auditing existing docs |
+| [Supported stacks](supported-stacks.md) | Languages and frameworks read today, what is only recognised, and measured accuracy |
 | [The trust model](trust-model.md) | `verified` / `inferred` / `unknown`, and how they are kept apart |
 | [Command reference](commands.md) | Every command, every flag, every exit code |
 | [For developers](for-developers.md) | The daily loop and the cheat sheet |

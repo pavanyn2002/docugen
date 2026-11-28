@@ -19,6 +19,13 @@ import { toPosix } from '../util/paths.js';
 import { computeGovernanceFiles } from '../governance/expected.js';
 import { assertGeneratedPath, isGeneratedFile } from '../util/generated.js';
 import { computeWalkthroughFiles } from '../walkthrough/render.js';
+import { loadUnits } from '../narrate/store.js';
+import { buildPlanContext, planUnits } from '../narrate/plan.js';
+import { changedSources, reframe, withLiveCitations } from '../narrate/engine.js';
+import { GUIDE_DIR, renderGuide } from '../narrate/render.js';
+import type { DocUnit } from '../narrate/types.js';
+import { loadAuditView } from '../narrate/audit.js';
+import { AUDIT_PAGE, renderAuditPage } from '../narrate/audit-render.js';
 import type { WalkthroughRecord } from '../walkthrough/schema.js';
 
 /**
@@ -69,6 +76,51 @@ export async function computeExpectedFiles(run: RunResult, options: { readonly w
     files.push({
       path: `${outDir}/${BEHAVIOUR_DIR}.md`,
       contents: renderBehaviourIndex({ cards, answers, context: run.context, outDir }),
+    });
+  }
+
+  // The guide is re-rendered from stored units, never regenerated. A unit is
+  // published only while the thing it describes is still planned, and with the
+  // plan's current headings and fact lines, so a renamed endpoint cannot leave
+  // a page describing one that no longer exists.
+  const guideUnits: DocUnit[] = [];
+  const staleUnits = new Map<string, readonly string[]>();
+  const storedUnits = await loadUnits(root);
+  if (storedUnits.size > 0) {
+    const planned = new Map((await planUnits(buildPlanContext(run))).map((spec) => [spec.id, spec]));
+    const liveUnits: DocUnit[] = [];
+    for (const unit of storedUnits.values()) {
+      const spec = planned.get(unit.id);
+      if (spec === undefined) continue;
+      const current = await withLiveCitations(root, reframe(unit, spec));
+      if (current.sections.length > 0 || current.unknowns.length > 0) liveUnits.push(current);
+    }
+    guideUnits.push(...liveUnits);
+    for (const unit of liveUnits) {
+      const changed = await changedSources(root, unit);
+      if (changed.length > 0) staleUnits.set(unit.id, changed);
+    }
+  }
+
+  // The review of hand-written documentation, re-rendered from its stored
+  // result and reconciled with the documents as they are on disk now.
+  const auditView = await loadAuditView(root, run);
+  const hasAudit = auditView !== undefined && (auditView.documents.length > 0 || auditView.changedSince.length > 0);
+  files.push(
+    ...renderGuide({
+      units: guideUnits,
+      answers,
+      context: run.context,
+      outDir,
+      stale: staleUnits,
+      ...(hasAudit ? { extraPages: [{ file: AUDIT_PAGE, title: 'Review of existing documentation' }] } : {}),
+    }),
+  );
+  if (auditView !== undefined && hasAudit) {
+    const pageDir = `${outDir}/${GUIDE_DIR}`;
+    files.push({
+      path: `${pageDir}/${AUDIT_PAGE}`,
+      contents: renderAuditPage({ view: auditView, context: run.context, pageDir }),
     });
   }
 

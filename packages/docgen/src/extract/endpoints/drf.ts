@@ -1,0 +1,613 @@
+import path from 'node:path';
+import type { Gap, SourceRef } from '../../types/core.js';
+import type { HttpMethod } from '../../types/entries.js';
+import { compareStrings } from '../../util/sort.js';
+import { lineOf, readPythonImports, resolvePythonModule, stripPythonComments } from './python.js';
+
+/**
+ * Django REST Framework: routers, ViewSets, generic views, permission classes.
+ *
+ * A DRF router generates its URLs at runtime from the ViewSets registered on
+ * it, so none of them appear in any urlconf. They are still derivable: the
+ * router's URL scheme is fixed, and which of its routes exist is decided by
+ * which actions the ViewSet class provably has — through a mixin, a known DRF
+ * base, or a method in its body. Anything that cannot be proven that way is a
+ * gap, never an assumed CRUD set.
+ */
+
+type Action = 'list' | 'create' | 'retrieve' | 'update' | 'partial_update' | 'destroy';
+
+const ALL_ACTIONS: readonly Action[] = ['list', 'create', 'retrieve', 'update', 'partial_update', 'destroy'];
+
+/** Actions each DRF base class contributes. Keyed by the class's own name. */
+const DRF_ACTIONS: Readonly<Record<string, readonly Action[]>> = Object.freeze({
+  ModelViewSet: ALL_ACTIONS,
+  ReadOnlyModelViewSet: ['list', 'retrieve'],
+  ListModelMixin: ['list'],
+  CreateModelMixin: ['create'],
+  RetrieveModelMixin: ['retrieve'],
+  UpdateModelMixin: ['update', 'partial_update'],
+  DestroyModelMixin: ['destroy'],
+});
+
+/** Verbs each DRF generic view binds on its own, with no handler method written. */
+const DRF_GENERIC_VERBS: Readonly<Record<string, readonly HttpMethod[]>> = Object.freeze({
+  ListAPIView: ['GET'],
+  CreateAPIView: ['POST'],
+  RetrieveAPIView: ['GET'],
+  DestroyAPIView: ['DELETE'],
+  UpdateAPIView: ['PUT', 'PATCH'],
+  ListCreateAPIView: ['GET', 'POST'],
+  RetrieveUpdateAPIView: ['GET', 'PUT', 'PATCH'],
+  RetrieveDestroyAPIView: ['GET', 'DELETE'],
+  RetrieveUpdateDestroyAPIView: ['GET', 'PUT', 'PATCH', 'DELETE'],
+});
+
+/** Framework bases that contribute nothing and are not a reason for a gap. */
+const DRF_NEUTRAL: ReadonlySet<string> = new Set([
+  'GenericViewSet',
+  'ViewSet',
+  'ViewSetMixin',
+  'GenericAPIView',
+  'APIView',
+  'View',
+  'object',
+]);
+
+const HTTP_VERBS: ReadonlySet<string> = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
+
+const ACTION_ROUTES: Readonly<Record<Action, { readonly method: HttpMethod; readonly detail: boolean }>> =
+  Object.freeze({
+    list: { method: 'GET', detail: false },
+    create: { method: 'POST', detail: false },
+    retrieve: { method: 'GET', detail: true },
+    update: { method: 'PUT', detail: true },
+    partial_update: { method: 'PATCH', detail: true },
+    destroy: { method: 'DELETE', detail: true },
+  });
+
+// ── class reading ────────────────────────────────────────────────────────────
+
+interface ExtraAction {
+  readonly name: string;
+  readonly detail: boolean | undefined;
+  readonly methods: readonly HttpMethod[];
+  readonly urlPath: string;
+  readonly permissions?: readonly string[];
+}
+
+interface PyClass {
+  readonly file: string;
+  readonly name: string;
+  readonly line: number;
+  readonly bases: readonly string[];
+  readonly methods: readonly string[];
+  readonly extraActions: readonly ExtraAction[];
+  readonly lookup?: string;
+  readonly permissions?: readonly string[];
+  /** `http_method_names`: the upper-case verbs listed, or 'computed' when not a literal. */
+  readonly allowedVerbs?: readonly string[] | 'computed';
+}
+
+/** Every Python file of the repository, with classes and imports read on demand. */
+export class PythonIndex {
+  private readonly classes = new Map<string, ReadonlyMap<string, PyClass>>();
+  private readonly imports = new Map<string, ReadonlyMap<string, string>>();
+  private readonly stripped = new Map<string, string>();
+
+  constructor(
+    readonly sources: ReadonlyMap<string, string>,
+    readonly files: ReadonlySet<string>,
+  ) {}
+
+  strippedSource(file: string): string | undefined {
+    const raw = this.sources.get(file);
+    if (raw === undefined) return undefined;
+    let value = this.stripped.get(file);
+    if (value === undefined) {
+      value = stripPythonComments(raw.replace(/\r\n/g, '\n'));
+      this.stripped.set(file, value);
+    }
+    return value;
+  }
+
+  importsOf(file: string): ReadonlyMap<string, string> {
+    let value = this.imports.get(file);
+    if (value === undefined) {
+      value = readPythonImports(this.strippedSource(file) ?? '');
+      this.imports.set(file, value);
+    }
+    return value;
+  }
+
+  classesOf(file: string): ReadonlyMap<string, PyClass> {
+    let value = this.classes.get(file);
+    if (value === undefined) {
+      value = scanClasses(file, this.strippedSource(file) ?? '');
+      this.classes.set(file, value);
+    }
+    return value;
+  }
+
+  /**
+   * The class a reference names, seen from `fromFile`: `Name`, `module.Name`.
+   * `alsoTry` lists further files to look in, for the Django convention of a
+   * `views.py` beside the urlconf.
+   */
+  resolveClass(fromFile: string, reference: string, alsoTry: readonly string[] = []): PyClass | undefined {
+    const parts = reference.split('.');
+    const name = parts[parts.length - 1] as string;
+    const candidates: string[] = [];
+
+    if (parts.length === 1) {
+      candidates.push(fromFile);
+      const specifier = this.importsOf(fromFile).get(name);
+      if (specifier !== undefined) {
+        const module = specifier.slice(0, Math.max(specifier.lastIndexOf('.'), 0)) || '.';
+        const resolved = resolvePythonModule(fromFile, module, this.files);
+        if (resolved !== undefined) candidates.push(resolved);
+      }
+    } else {
+      const specifier = this.importsOf(fromFile).get(parts[0] as string);
+      if (specifier !== undefined) {
+        const resolved = resolvePythonModule(fromFile, specifier, this.files);
+        if (resolved !== undefined) candidates.push(resolved);
+      }
+    }
+
+    for (const candidate of [...candidates, ...alsoTry]) {
+      const found = this.classesOf(candidate).get(name);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+}
+
+const CLASS_HEADER = /^class[ \t]+(\w+)[ \t]*(?:\(([\s\S]*?)\))?[ \t]*:/gm;
+
+function scanClasses(file: string, source: string): ReadonlyMap<string, PyClass> {
+  const classes = new Map<string, PyClass>();
+  CLASS_HEADER.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CLASS_HEADER.exec(source)) !== null) {
+    const bodyStart = match.index + match[0].length;
+    // The body runs to the next statement that starts in column 0.
+    const next = /\n(?=\S)/.exec(source.slice(bodyStart));
+    const body = source.slice(bodyStart, next === null ? source.length : bodyStart + next.index);
+    const name = match[1] as string;
+    if (classes.has(name)) continue;
+
+    const lookup =
+      /^[ \t]+lookup_url_kwarg[ \t]*=[ \t]*(["'])([^"']+)\1/m.exec(body)?.[2] ??
+      /^[ \t]+lookup_field[ \t]*=[ \t]*(["'])([^"']+)\1/m.exec(body)?.[2];
+    const permissions = bracketedValue(body, /^[ \t]+permission_classes[ \t]*=[ \t]*[[(]/m);
+    const allowedVerbs = readAllowedVerbs(body);
+
+    classes.set(name, {
+      file,
+      name,
+      line: lineOf(source, match.index),
+      bases: splitArguments(match[2] ?? '').filter((base) => !/^\w+\s*=/.test(base)),
+      methods: [...body.matchAll(/^(?: {4}|\t)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*\(/gm)].map(
+        (entry) => entry[1] as string,
+      ),
+      extraActions: readExtraActions(body),
+      ...(lookup === undefined ? {} : { lookup }),
+      ...(permissions === undefined ? {} : { permissions: identifierNames(permissions) }),
+      ...(allowedVerbs === undefined ? {} : { allowedVerbs }),
+    });
+  }
+  return classes;
+}
+
+/**
+ * `http_method_names = ['get', 'head']` on a view class.
+ *
+ * DRF refuses every verb not listed, whatever the base class implements, so a
+ * ModelViewSet carrying it has no write routes. A value that is not a literal
+ * list cannot be read and is reported as such rather than ignored.
+ */
+function readAllowedVerbs(body: string): readonly string[] | 'computed' | undefined {
+  if (!/^(?: {4}|\t)http_method_names[ \t]*=/m.test(body)) return undefined;
+  const list = bracketedValue(body, /^(?: {4}|\t)http_method_names[ \t]*=[ \t]*[[(]/m);
+  if (list === undefined) return 'computed';
+  const verbs = splitArguments(list).map((item) => /^(["'])(\w+)\1$/.exec(item)?.[2]?.toUpperCase());
+  return verbs.some((verb) => verb === undefined) ? 'computed' : (verbs as string[]);
+}
+
+/** The text inside the bracket a pattern ends on, balanced across nested calls. */
+function bracketedValue(source: string, opening: RegExp): string | undefined {
+  const match = opening.exec(source);
+  return match === null ? undefined : balancedArguments(source, match.index + match[0].length);
+}
+
+/** `@action(...)` decorated methods of a class body. */
+function readExtraActions(body: string): readonly ExtraAction[] {
+  const actions: ExtraAction[] = [];
+  const pattern = /^(?: {4}|\t)@(?:\w+\.)*action[ \t]*\(/gm;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(body)) !== null) {
+    const args = balancedArguments(body, match.index + match[0].length);
+    if (args === undefined) continue;
+    const name = /(?:async[ \t]+)?def[ \t]+(\w+)/.exec(body.slice(match.index + match[0].length + args.length))?.[1];
+    if (name === undefined) continue;
+
+    const detail = /\bdetail\s*=\s*(True|False)\b/.exec(args)?.[1];
+    const methods = /\bmethods\s*=\s*[[(]([^\])]*)[\])]/.exec(args)?.[1];
+    const verbs =
+      methods === undefined
+        ? ['get']
+        : [...methods.matchAll(/["'](\w+)["']/g)].map((entry) => (entry[1] as string).toLowerCase());
+    const permissions = bracketedValue(args, /\bpermission_classes\s*=\s*[[(]/);
+
+    actions.push({
+      name,
+      detail: detail === undefined ? undefined : detail === 'True',
+      methods: verbs.filter((verb) => HTTP_VERBS.has(verb)).map((verb) => verb.toUpperCase() as HttpMethod),
+      urlPath: /\burl_path\s*=\s*(["'])([^"']*)\1/.exec(args)?.[2] ?? name,
+      ...(permissions === undefined ? {} : { permissions: identifierNames(permissions) }),
+    });
+  }
+  return actions;
+}
+
+/** Text of a call's arguments, from just after its opening paren to the matching close. */
+function balancedArguments(source: string, start: number): string | undefined {
+  let depth = 1;
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    if (depth === 0) return source.slice(start, index);
+  }
+  return undefined;
+}
+
+function splitArguments(text: string): readonly string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of text) {
+    if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    if (char === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+    } else current += char;
+  }
+  parts.push(current.trim());
+  return parts.filter((part) => part.length > 0);
+}
+
+/**
+ * `IsAuthenticated, permissions.IsAdminUser, HasScope('write')` -> the names.
+ *
+ * Only the leading name of each element is taken. Reading every identifier
+ * turned `HasScope('write')` into a permission class called `write`.
+ */
+function identifierNames(list: string): readonly string[] {
+  return splitArguments(list)
+    .map((item) => /^((?:\w+\.)*)([A-Za-z_]\w*)/.exec(item)?.[2])
+    .filter((name): name is string => name !== undefined);
+}
+
+// ── inheritance ──────────────────────────────────────────────────────────────
+
+interface Capabilities {
+  readonly actions: ReadonlySet<Action>;
+  readonly verbs: ReadonlySet<HttpMethod>;
+  readonly extraActions: readonly ExtraAction[];
+  readonly lookup?: string;
+  readonly permissions?: readonly string[];
+  readonly allowedVerbs?: readonly string[] | 'computed';
+  readonly unresolvedBases: readonly string[];
+}
+
+/** Everything a class has, own and inherited. The nearest declaration wins. */
+function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<PyClass> = new Set()): Capabilities {
+  const actions = new Set<Action>();
+  const verbs = new Set<HttpMethod>();
+  const extraActions = new Map<string, ExtraAction>();
+  const unresolvedBases: string[] = [];
+  let lookup = cls.lookup;
+  let permissions = cls.permissions;
+  let allowedVerbs = cls.allowedVerbs;
+
+  for (const base of cls.bases) {
+    const baseName = base.split('.').pop() as string;
+    const parent = index.resolveClass(cls.file, base);
+    if (parent !== undefined && parent !== cls && !visiting.has(parent)) {
+      const inherited = capabilitiesOf(index, parent, new Set([...visiting, cls]));
+      for (const action of inherited.actions) actions.add(action);
+      for (const verb of inherited.verbs) verbs.add(verb);
+      for (const extra of inherited.extraActions) if (!extraActions.has(extra.name)) extraActions.set(extra.name, extra);
+      lookup ??= inherited.lookup;
+      permissions ??= inherited.permissions;
+      allowedVerbs ??= inherited.allowedVerbs;
+      unresolvedBases.push(...inherited.unresolvedBases);
+      continue;
+    }
+    const known = DRF_ACTIONS[baseName];
+    const generic = DRF_GENERIC_VERBS[baseName];
+    if (known !== undefined) for (const action of known) actions.add(action);
+    if (generic !== undefined) for (const verb of generic) verbs.add(verb);
+    if (known === undefined && generic === undefined && !DRF_NEUTRAL.has(baseName)) unresolvedBases.push(base);
+  }
+
+  for (const method of cls.methods) {
+    if ((ALL_ACTIONS as readonly string[]).includes(method)) actions.add(method as Action);
+    if (HTTP_VERBS.has(method)) verbs.add(method.toUpperCase() as HttpMethod);
+  }
+  for (const extra of cls.extraActions) extraActions.set(extra.name, extra);
+
+  return {
+    actions,
+    verbs,
+    extraActions: [...extraActions.values()],
+    ...(lookup === undefined ? {} : { lookup }),
+    ...(permissions === undefined ? {} : { permissions }),
+    ...(allowedVerbs === undefined ? {} : { allowedVerbs }),
+    unresolvedBases,
+  };
+}
+
+/** Whether `http_method_names` lets a verb through; true when it is absent or unreadable. */
+function verbAllowed(facts: Capabilities, method: HttpMethod): boolean {
+  return (
+    facts.allowedVerbs === undefined ||
+    facts.allowedVerbs === 'computed' ||
+    facts.allowedVerbs.includes(method)
+  );
+}
+
+// ── class-based and function views ───────────────────────────────────────────
+
+/** Verbs and permission classes of a class-based view, through its bases. */
+export function classViewFacts(
+  index: PythonIndex,
+  fromFile: string,
+  reference: string,
+  alsoTry: readonly string[],
+):
+  | {
+      readonly verbs: readonly HttpMethod[];
+      readonly permissions: readonly string[];
+      /** Verbs `http_method_names` rules out, whatever else declares them. */
+      readonly allowedVerbs?: readonly string[];
+    }
+  | undefined {
+  const cls = index.resolveClass(fromFile, reference, alsoTry);
+  if (cls === undefined) return undefined;
+  const facts = capabilitiesOf(index, cls);
+  return {
+    verbs: [...facts.verbs].filter((verb) => verbAllowed(facts, verb)),
+    permissions: facts.permissions ?? [],
+    ...(Array.isArray(facts.allowedVerbs) ? { allowedVerbs: facts.allowedVerbs as readonly string[] } : {}),
+  };
+}
+
+/** `@permission_classes([IsAdminUser])` stacked above a function view. */
+export function functionViewPermissions(source: string, viewName: string): readonly string[] {
+  const stripped = stripPythonComments(source.replace(/\r\n/g, '\n'));
+  const definition = new RegExp(`^(?:async[ \\t]+)?def[ \\t]+${viewName.replace(/[^\w]/g, '')}[ \\t]*\\(`, 'm').exec(stripped);
+  if (definition === null) return [];
+  // The decorator block is the run of non-blank lines directly above the def.
+  const above = stripped.slice(0, definition.index).split('\n\n').pop() ?? '';
+  const match = /@permission_classes\s*\(\s*[[(]([^\])]*)[\])]/.exec(above);
+  return match?.[1] === undefined ? [] : identifierNames(match[1]);
+}
+
+// ── routers ──────────────────────────────────────────────────────────────────
+
+interface Registration {
+  readonly prefix: string | undefined;
+  readonly viewSet: string | undefined;
+  readonly line: number;
+}
+
+interface Router {
+  readonly trailingSlash: boolean;
+  readonly registrations: readonly Registration[];
+}
+
+const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*(?:\w+\.)*(?:Default|Simple)Router[ \t]*\(([^)]*)\)/gm;
+const REGISTER = /^[ \t]*(\w+)\.register[ \t]*\(/gm;
+
+/** Routers declared in a file, with what is registered on each. */
+export function routersOf(index: PythonIndex, file: string): ReadonlyMap<string, Router> {
+  const source = index.strippedSource(file) ?? '';
+  const registrations = new Map<string, Registration[]>();
+  const routers = new Map<string, Router>();
+
+  REGISTER.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = REGISTER.exec(source)) !== null) {
+    const args = splitArguments(balancedArguments(source, match.index + match[0].length) ?? '');
+    const prefix = /^r?(["'])([^"']*)\1$/.exec(args[0] ?? '')?.[2];
+    const viewSet = /^[\w.]+$/.test(args[1] ?? '') ? args[1] : undefined;
+    const bucket = registrations.get(match[1] as string) ?? [];
+    bucket.push({ prefix, viewSet, line: lineOf(source, match.index) });
+    registrations.set(match[1] as string, bucket);
+  }
+
+  ROUTER_DECL.lastIndex = 0;
+  while ((match = ROUTER_DECL.exec(source)) !== null) {
+    routers.set(match[1] as string, {
+      trailingSlash: !/\btrailing_slash\s*=\s*False\b/.test(match[2] as string),
+      registrations: registrations.get(match[1] as string) ?? [],
+    });
+  }
+  return routers;
+}
+
+/** `router` in `include(router.urls)`, `urlpatterns = router.urls`, `urlpatterns += router.urls`. */
+export function routerNameOfInclude(target: string): string | undefined {
+  return /^\s*include\s*\(\s*(\w+)\.urls\b/.exec(target)?.[1];
+}
+
+/**
+ * Routers whose `.urls` are added to `urlpatterns` directly, in any of the
+ * shapes people write: `= router.urls`, `+= router.urls`,
+ * `= [...] + router.urls`, `= router.urls + [...]`, `.extend(router.urls)`.
+ * A `router.urls` inside `include(...)` is a url row, handled with the rows.
+ */
+export function routersAssignedToUrlpatterns(source: string): readonly { readonly name: string; readonly index: number }[] {
+  const found: { name: string; index: number }[] = [];
+  for (const statement of source.matchAll(/^[ \t]*urlpatterns[ \t]*(?:\+?=|\.extend[ \t]*\()/gm)) {
+    const text = statementText(source, statement.index);
+    for (const use of text.matchAll(/(?<![\w.])(\w+)\.urls\b/g)) {
+      // `include(router.urls)` is preceded by the call; anything else is a direct use.
+      if (/include\s*\(\s*$/.test(text.slice(0, use.index))) continue;
+      // `path('admin/', admin.site.urls)` is an argument to a row, not a router.
+      if (/,\s*$/.test(text.slice(0, use.index))) continue;
+      found.push({ name: use[1] as string, index: statement.index + use.index });
+    }
+  }
+  return found;
+}
+
+/** One logical statement: to the first line end outside any bracket. */
+function statementText(source: string, start: number): string {
+  let depth = 0;
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth -= 1;
+    else if (char === '\n' && depth <= 0) return source.slice(start, index);
+  }
+  return source.slice(start);
+}
+
+/** A router by name: declared in this file, or imported from another. */
+export function findRouter(
+  index: PythonIndex,
+  file: string,
+  name: string,
+): { readonly router: Router; readonly file: string } | undefined {
+  const local = routersOf(index, file).get(name);
+  if (local !== undefined) return { router: local, file };
+
+  const specifier = index.importsOf(file).get(name);
+  if (specifier === undefined) return undefined;
+  const module = specifier.slice(0, Math.max(specifier.lastIndexOf('.'), 0)) || '.';
+  const resolved = resolvePythonModule(file, module, index.files);
+  const imported = resolved === undefined ? undefined : routersOf(index, resolved).get(specifier.split('.').pop() as string);
+  return imported === undefined || resolved === undefined ? undefined : { router: imported, file: resolved };
+}
+
+export interface RouterRoute {
+  readonly method: HttpMethod;
+  /** Path below the router's mount point, in Django `<name>` parameter syntax. */
+  readonly path: string;
+  readonly source: SourceRef;
+  readonly handler: SourceRef;
+  readonly middleware: readonly string[];
+}
+
+/**
+ * The routes a router serves.
+ *
+ * DefaultRouter also serves an API root view at its mount point. That is a
+ * browsable index DRF generates, not an endpoint the application wrote, so it
+ * is not emitted.
+ */
+export function expandRouter(
+  index: PythonIndex,
+  routerFile: string,
+  router: Router,
+): { readonly routes: readonly RouterRoute[]; readonly gaps: readonly Gap[] } {
+  const routes: RouterRoute[] = [];
+  const gaps: Gap[] = [];
+  const slash = router.trailingSlash ? '/' : '';
+  const siblingViews = [path.posix.join(path.posix.dirname(routerFile), 'views.py')];
+
+  for (const registration of router.registrations) {
+    const source = { file: routerFile, line: registration.line };
+    const cls =
+      registration.viewSet === undefined
+        ? undefined
+        : index.resolveClass(routerFile, registration.viewSet, siblingViews);
+
+    if (registration.prefix === undefined || cls === undefined) {
+      gaps.push({
+        extractor: 'endpoints',
+        kind: 'drf-router-registration-unresolved',
+        message:
+          registration.prefix === undefined
+            ? 'A router.register(...) prefix is not a string literal, so the URLs of that ViewSet are not documented.'
+            : `router.register('${registration.prefix}', ${registration.viewSet ?? '…'}) names a ViewSet that ` +
+              'could not be found in this repository, so its URLs are not documented.',
+        source,
+      });
+      continue;
+    }
+
+    const facts = capabilitiesOf(index, cls);
+    if (facts.unresolvedBases.length > 0) {
+      gaps.push({
+        extractor: 'endpoints',
+        kind: 'drf-viewset-base-unresolved',
+        message:
+          `${cls.name} inherits from ${[...new Set(facts.unresolvedBases)].sort(compareStrings).join(', ')}, ` +
+          'which is not defined in this repository and is not a known DRF class. Only the routes its own ' +
+          'code proves are listed; inherited ones may be missing.',
+        source: { file: cls.file, line: cls.line },
+      });
+    }
+
+    if (facts.allowedVerbs === 'computed') {
+      gaps.push({
+        extractor: 'endpoints',
+        kind: 'drf-http-method-names-unresolved',
+        message:
+          `${cls.name} sets http_method_names to a value that is not a literal list, so the routes ` +
+          'listed are everything its class supports; some of them may be refused at runtime.',
+        source: { file: cls.file, line: cls.line },
+      });
+    }
+
+    const base = `/${registration.prefix.replace(/^\/+|\/+$/g, '')}`;
+    const detailBase = `${base}/<${facts.lookup ?? 'pk'}>`;
+    const handler = { file: cls.file, line: cls.line };
+    const classPermissions = facts.permissions ?? [];
+
+    for (const action of ALL_ACTIONS) {
+      if (!facts.actions.has(action)) continue;
+      const route = ACTION_ROUTES[action];
+      if (!verbAllowed(facts, route.method)) continue;
+      routes.push({
+        method: route.method,
+        path: `${route.detail ? detailBase : base}${slash}`,
+        source,
+        handler,
+        middleware: classPermissions,
+      });
+    }
+
+    for (const extra of facts.extraActions) {
+      if (extra.detail === undefined) {
+        gaps.push({
+          extractor: 'endpoints',
+          kind: 'drf-action-unresolved',
+          message:
+            `@action on ${cls.name}.${extra.name} does not state detail=True or detail=False literally, ` +
+            'so its URL is not documented.',
+          source: handler,
+        });
+        continue;
+      }
+      for (const method of extra.methods) {
+        if (!verbAllowed(facts, method)) continue;
+        routes.push({
+          method,
+          path: `${extra.detail ? detailBase : base}/${extra.urlPath.replace(/^\/+|\/+$/g, '')}${slash}`,
+          source,
+          handler,
+          middleware: extra.permissions ?? classPermissions,
+        });
+      }
+    }
+  }
+
+  return { routes, gaps };
+}

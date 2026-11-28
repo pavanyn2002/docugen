@@ -1,4 +1,5 @@
 import fg from 'fast-glob';
+import { PYTHON_TEST_GLOBS } from '../test-sources.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import Parser from 'tree-sitter';
@@ -16,6 +17,15 @@ import {
   resolvePythonModule,
   stripPythonComments,
 } from './python.js';
+import {
+  classViewFacts,
+  expandRouter,
+  findRouter,
+  functionViewPermissions,
+  PythonIndex,
+  routerNameOfInclude,
+  routersAssignedToUrlpatterns,
+} from './drf.js';
 
 /**
  * Django URL configuration.
@@ -85,6 +95,9 @@ export function normaliseDjangoPath(rawPath: string, isRegex: boolean): string {
   const named = rawPath
     .replace(/^\^/, '')
     .replace(/\$$/, '')
+    // `^tags/?$` accepts the path with or without the slash; `?` is regex
+    // syntax, not part of the URL.
+    .replace(/\/\?$/, '/')
     .replace(/\(\?P<(\w+)>[^)]*\)/g, '<$1>')
     .replace(/\([^)]*\)/g, '<unnamed>');
   return `/${named}`.replace(/\/+/g, '/');
@@ -168,7 +181,7 @@ export async function extractDjangoEndpoints(args: {
   exclude: readonly string[];
 }): Promise<DjangoResult> {
   const files = (
-    await fg(['**/*.py'], { cwd: args.root, ignore: [...args.exclude], onlyFiles: true })
+    await fg(['**/*.py'], { cwd: args.root, ignore: [...args.exclude, ...PYTHON_TEST_GLOBS], onlyFiles: true })
   )
     .map(toPosix)
     .sort(compareStrings);
@@ -188,13 +201,15 @@ export async function extractDjangoEndpoints(args: {
     }
     sources.set(relative, contents);
     if (!/\burlpatterns\b/.test(contents)) continue;
-    if (!/django/.test(contents)) continue;
+    // A urlconf that is nothing but `urlpatterns = router.urls` imports only DRF.
+    if (!/django|rest_framework/.test(contents)) continue;
     urlFiles.set(relative, analyseUrlFile(relative, contents));
   }
 
   if (urlFiles.size === 0) return EMPTY;
 
   const gaps: Gap[] = [];
+  const index = new PythonIndex(sources, fileSet);
 
   /** Every urlconf that some other urlconf includes — the rest are roots. */
   const included = new Set<string>();
@@ -209,6 +224,37 @@ export async function extractDjangoEndpoints(args: {
   const entries: EndpointEntry[] = [];
   const seen = new Set<string>();
 
+  /** Emit the routes a DRF router serves, mounted at `mount`. */
+  const reportedRouters = new Set<string>();
+  const emitRouter = (file: string, routerName: string, mount: string): boolean => {
+    const found = findRouter(index, file, routerName);
+    if (found === undefined) return false;
+    const expanded = expandRouter(index, found.file, found.router);
+    // A router mounted twice serves its routes twice, but its gaps are one fact.
+    if (!reportedRouters.has(`${found.file}#${routerName}`)) {
+      reportedRouters.add(`${found.file}#${routerName}`);
+      gaps.push(...expanded.gaps);
+    }
+    for (const route of expanded.routes) {
+      const fullPath = joinPath(mount, route.path);
+      const id = `endpoint:${route.method}:${fullPath}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      entries.push({
+        id,
+        source: route.source,
+        extractionMethod: PYTHON_METHOD,
+        certainty: 'low',
+        method: route.method,
+        path: fullPath,
+        params: pythonParams(fullPath),
+        handler: route.handler,
+        middleware: route.middleware,
+      });
+    }
+    return true;
+  };
+
   const walk = (file: string, prefix: string, depth: number): void => {
     if (depth > 8) return;
     const urlFile = urlFiles.get(file);
@@ -216,6 +262,10 @@ export async function extractDjangoEndpoints(args: {
 
     for (const row of urlFile.rows) {
       const segment = normaliseDjangoPath(row.rawPath, row.isRegex);
+
+      // `include(router.urls)` names a DRF router, not a urlconf module.
+      const routerName = routerNameOfInclude(row.target);
+      if (routerName !== undefined && emitRouter(file, routerName, joinPath(prefix, segment))) continue;
 
       const includeTarget = resolveInclude(urlFile, row, fileSet);
       if (includeTarget !== undefined) {
@@ -235,7 +285,16 @@ export async function extractDjangoEndpoints(args: {
       }
 
       const fullPath = joinPath(prefix, segment);
-      const methods = methodsForTarget(urlFile, row.target, sources, fileSet);
+      const view = viewFacts(index, urlFile, row.target);
+      const declared = methodsForTarget(urlFile, row.target, sources, fileSet);
+      // A DRF generic view binds its verbs in the base class, with no handler
+      // method to read, so the class hierarchy is consulted when the body is silent.
+      // Unioned rather than either/or: a ListCreateAPIView that rewrites only
+      // post() still answers GET through its base. `http_method_names` then
+      // removes whatever the class refuses.
+      const methods = [...new Set([...declared, ...view.verbs])].filter(
+        (method) => view.allowedVerbs === undefined || view.allowedVerbs.includes(method),
+      );
 
       if (methods.length === 0) {
         gaps.push({
@@ -260,9 +319,14 @@ export async function extractDjangoEndpoints(args: {
           method,
           path: fullPath,
           params: pythonParams(fullPath),
-          middleware: [],
+          middleware: view.permissions,
         });
       }
+    }
+
+    // `urlpatterns = router.urls` / `urlpatterns += router.urls`.
+    for (const assigned of routersAssignedToUrlpatterns(index.strippedSource(file) ?? '')) {
+      emitRouter(file, assigned.name, prefix);
     }
   };
 
@@ -279,6 +343,16 @@ export async function extractDjangoEndpoints(args: {
  * nothing. Balanced parens are kept, so `views.PostDetail.as_view()` survives.
  */
 function trimUnbalanced(value: string): string {
+  // Everything from the paren that closes the enclosing call is not the view:
+  // `views.health)] + router.urls` is the view `views.health`.
+  let depth = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === '(') depth += 1;
+    else if (value[index] === ')') {
+      depth -= 1;
+      if (depth < 0) return value.slice(0, index).trim();
+    }
+  }
   let result = value;
   for (;;) {
     const opens = (result.match(/\(/g) ?? []).length;
@@ -354,4 +428,49 @@ function methodsForTarget(
     if (methods.length > 0) return methods;
   }
   return [];
+}
+
+/**
+ * Verbs and permission classes of the view a url row points at.
+ *
+ * DRF states who may call a view in `permission_classes` on the class, or in a
+ * `@permission_classes` decorator on a function view. That is the nearest thing
+ * Django has to route middleware, and the place authentication is declared.
+ */
+function viewFacts(
+  index: PythonIndex,
+  urlFile: UrlFile,
+  target: string,
+): {
+  readonly verbs: readonly HttpMethod[];
+  readonly permissions: readonly string[];
+  readonly allowedVerbs?: readonly string[];
+} {
+  const none = { verbs: [], permissions: [] };
+  const reference = target.replace(/\.as_view\s*\([\s\S]*$/, '').trim();
+  if (!/^[\w.]+$/.test(reference)) return none;
+  const sibling = path.posix.join(path.posix.dirname(urlFile.file), 'views.py');
+
+  if (/\.as_view\s*\(/.test(target)) {
+    return classViewFacts(index, urlFile.file, reference, [sibling]) ?? none;
+  }
+
+  const parts = reference.split('.');
+  const name = parts[parts.length - 1] as string;
+  const candidates: string[] = [];
+  const specifier = index.importsOf(urlFile.file).get(parts[0] as string);
+  if (specifier !== undefined) {
+    const module = parts.length > 1 ? specifier : specifier.slice(0, Math.max(specifier.lastIndexOf('.'), 0)) || '.';
+    const resolved = resolvePythonModule(urlFile.file, module, index.files);
+    if (resolved !== undefined) candidates.push(resolved);
+  }
+  candidates.push(sibling);
+
+  for (const candidate of candidates) {
+    const source = index.sources.get(candidate);
+    if (source === undefined) continue;
+    const permissions = functionViewPermissions(source, name);
+    if (permissions.length > 0) return { verbs: [], permissions };
+  }
+  return none;
 }

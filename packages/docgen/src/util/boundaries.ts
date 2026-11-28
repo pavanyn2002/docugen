@@ -12,7 +12,7 @@ import { literalString, parseSourceFile, ts, walk } from './ts-ast.js';
  * in `extract/` is stamped `verified`, and a `verified` claim produced by an
  * LLM is exactly the fabrication this tool exists to stop.
  */
-export const LLM_LANE_DIRS: readonly string[] = Object.freeze(['infer', 'questions', 'agents']);
+export const LLM_LANE_DIRS: readonly string[] = Object.freeze(['infer', 'narrate', 'questions', 'agents']);
 
 /** Directories that must never import from the LLM lane. */
 export const STATIC_LANE_DIRS: readonly string[] = Object.freeze([

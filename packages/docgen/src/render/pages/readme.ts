@@ -102,6 +102,14 @@ export function renderReadme(
     ),
   );
 
+  if (run.inventory !== undefined) {
+    body += section(
+      'Tech stack',
+      '[Tech stack](tech-stack.md) lists the languages, frameworks, tooling and infrastructure this ' +
+        'repository declares, with versions as written in its manifests.\n',
+    );
+  }
+
   if (lanes.walkthroughs === true) {
     body += section('Screenshot walkthroughs', '[Step-by-step guides](walkthroughs.md) contain recorded UI screenshots and authored instructions. Drafts remain unreviewed until a named reviewer confirms the exact snapshot. Screenshots do not establish backend behavior.\n');
   }

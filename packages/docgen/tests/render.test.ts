@@ -80,6 +80,7 @@ describe('rendered file set', () => {
       'docs/generated/jobs.md',
       'docs/generated/routes.md',
       'docs/generated/schema.md',
+      'docs/generated/tech-stack.md',
     ]);
   });
 
@@ -242,14 +243,14 @@ describe('empty sections state why they are empty', () => {
     const jobs = fileNamed(files, 'jobs.md');
 
     expect(jobs).toContain('No jobs were found in this repository');
-    expect(jobs).toContain('No queue consumer, cron schedule, or scheduled workflow was found');
+    expect(jobs).toContain('No queue consumer, cron schedule, scheduled workflow');
   });
 
   it('warns on a page whose technology docgen cannot read', async () => {
-    const files = renderAll(await runOn(path.join(FIXTURES, 'monorepo')));
+    const files = renderAll(await runOn(path.join(FIXTURES, 'unsupported-stack')));
 
     expect(fileNamed(files, 'README.md')).toContain('This documentation is **incomplete**');
-    expect(fileNamed(files, 'README.md')).toContain('Flask');
+    expect(fileNamed(files, 'README.md')).toContain('Sinatra');
   });
 
   it('never claims a route is public when guards are undetermined', async () => {

@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { EvidenceGraph } from '../graph/types.js';
-import { redactSecrets } from '../privacy/redact.js';
+import { readSafeSource } from '../privacy/redact-files.js';
 import type { Surface } from '../surface/types.js';
 import type { SourceRef } from '../types/core.js';
 import { parseSourceFile, ts, walk } from '../util/ts-ast.js';
@@ -73,18 +71,15 @@ export async function buildSurfaceContext(args: {
       omitted.push(relative);
       continue;
     }
-    let contents: string;
-    try {
-      const target = resolveWithinRoot(root, relative);
-      if (target === undefined) {
-        omitted.push(relative);
-        continue;
-      }
-      contents = await fs.readFile(target, 'utf8');
-    } catch {
+    // The same gate as every other command that sends source to a model:
+    // credential files are never read, and the whole file is redacted, with the
+    // reading its type calls for, before any of it is excerpted.
+    const source = await readSafeSource(root, relative, args.redact !== false);
+    if (source === undefined) {
       omitted.push(relative);
       continue;
     }
+    const contents = source.text;
 
     const excerpt = renderSourceExcerpt(
       contents,
@@ -92,9 +87,7 @@ export async function buildSurfaceContext(args: {
       limits.maxBytesPerFile,
       relative,
     );
-    const redacted = args.redact === false
-      ? { text: excerpt.text, count: 0, kinds: [] as readonly string[] }
-      : redactSecrets(excerpt.text);
+    const redacted = { text: excerpt.text, count: source.redactions, kinds: source.kinds };
     redactionCount += redacted.count;
     for (const kind of redacted.kinds) redactionKinds.add(kind);
 
@@ -161,15 +154,6 @@ function groupEvidence(evidence: readonly SourceRef[]): ReadonlyMap<string, read
   );
 }
 
-function resolveWithinRoot(root: string, relative: string): string | undefined {
-  const resolvedRoot = path.resolve(root);
-  const target = path.resolve(resolvedRoot, relative);
-  const relation = path.relative(resolvedRoot, target);
-  if (relation === '..' || relation.startsWith(`..${path.sep}`) || path.isAbsolute(relation)) {
-    return undefined;
-  }
-  return target;
-}
 
 function renderSourceExcerpt(
   contents: string,

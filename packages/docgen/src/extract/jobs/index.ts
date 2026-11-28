@@ -10,6 +10,11 @@ import { inapplicable, skip } from '../types.js';
 import { parseAmqpJobs } from './amqp.js';
 import { parseCodeJobs } from './code-jobs.js';
 import { extractManifestJobs } from './manifests.js';
+import { extractPythonJobs } from './python-jobs.js';
+import { extractSpringJobs } from './spring-jobs.js';
+import { extractRailsJobs } from './rails-jobs.js';
+import { extractLaravelJobs } from './laravel-jobs.js';
+import { extractDotnetJobs } from './dotnet-jobs.js';
 import { compareStrings } from '../../util/sort.js';
 
 /**
@@ -96,6 +101,22 @@ export const jobsExtractor: Extractor<JobEntry> = {
       gaps.push(...manifests.gaps);
     }
 
+    // Workers outside the JavaScript runtime. Without these a Python or Java
+    // service showed an empty Background jobs page that read as "nothing runs".
+    for (const other of [
+      await extractPythonJobs({ root: context.root, exclude }),
+      await extractSpringJobs({ root: context.root, exclude }),
+      await extractRailsJobs({ root: context.root, exclude }),
+      await extractLaravelJobs({ root: context.root, exclude }),
+      await extractDotnetJobs({ root: context.root, exclude }),
+    ]) {
+      for (const entry of other.entries) {
+        if (entry.runtime !== undefined) detected.add(entry.runtime);
+      }
+      entries.push(...other.entries);
+      gaps.push(...other.gaps);
+    }
+
     if (entries.length === 0 && gaps.length === 0) {
       return inapplicable<JobEntry>(
         'jobs',
@@ -103,7 +124,8 @@ export const jobsExtractor: Extractor<JobEntry> = {
           skip(
             'jobs',
             'no-job-source-detected',
-            'No queue consumer, cron schedule, or scheduled workflow was found.',
+            'No queue consumer, cron schedule, scheduled workflow, Celery/RQ/APScheduler job, Spring ' +
+              'scheduled method or message listener, or Rails, Laravel or .NET job was found.',
           ),
         ],
         Date.now() - startedAt,

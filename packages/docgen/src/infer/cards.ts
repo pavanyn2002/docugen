@@ -232,7 +232,7 @@ export function parseCardBody(text: string): ParseOutcome {
     return { ok: false, reason: 'The model returned malformed JSON.' };
   }
 
-  const result = featureCardSchema.safeParse(raw);
+  const result = featureCardSchema.safeParse(trimOverlongLists(raw));
   if (!result.success) {
     return {
       ok: false,
@@ -242,6 +242,33 @@ export function parseCardBody(text: string): ParseOutcome {
   }
 
   return { ok: true, body: result.data };
+}
+
+/** The most entries each list of a card may hold; mirrors featureCardSchema. */
+const LIST_LIMITS: Readonly<Record<string, number>> = Object.freeze({
+  userVisibleBehaviour: 12,
+  states: 12,
+  edgeCases: 12,
+  unknowns: 10,
+});
+
+/**
+ * Keep the first N entries of a list the model over-filled.
+ *
+ * A surface with many handlers legitimately raises more than ten questions.
+ * Rejecting the whole card for that discarded every valid claim on exactly the
+ * busiest surfaces — the ones most worth documenting. Each kept entry is still
+ * validated in full, so trimming admits nothing the schema would refuse; the
+ * prompt asks for the most important entries first, so the tail is what goes.
+ */
+function trimOverlongLists(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const trimmed: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  for (const [key, limit] of Object.entries(LIST_LIMITS)) {
+    const value = trimmed[key];
+    if (Array.isArray(value) && value.length > limit) trimmed[key] = value.slice(0, limit);
+  }
+  return trimmed;
 }
 
 /** The outermost balanced `{...}`, ignoring braces inside strings. */

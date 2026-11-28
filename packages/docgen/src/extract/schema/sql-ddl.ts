@@ -17,6 +17,26 @@ import { compareStrings } from '../../util/sort.js';
  * actually ends up with — reading only CREATE TABLE would document columns that
  * were removed three migrations ago.
  */
+/**
+ * Rollback halves of paired migrations (golang-migrate `.down.sql`, Postgrator
+ * `.undo.sql`, Flyway undo `U1__x.sql`).
+ *
+ * They sort right after the migration they reverse, so replaying them dropped
+ * every table as soon as it was created and the schema came out empty.
+ */
+const ROLLBACK_GLOBS: readonly string[] = Object.freeze([
+  '**/*.down.sql',
+  '**/*_down.sql',
+  '**/down.sql',
+  '**/*.undo.sql',
+  '**/*.undo.*.sql',
+  '**/*.rollback.sql',
+  '**/U[0-9]*__*.sql',
+  '**/down/**',
+  '**/rollback/**',
+  '**/rollbacks/**',
+]);
+
 export const sqlDdlProvider: SchemaProvider = {
   id: 'sql-ddl',
   name: 'SQL migrations',
@@ -25,7 +45,7 @@ export const sqlDdlProvider: SchemaProvider = {
     const files = (
       await fg(['**/migrations/**/*.sql', '**/migration/**/*.sql', '**/db/**/*.sql', '**/sql/**/*.sql'], {
         cwd: context.root,
-        ignore: [...context.exclude],
+        ignore: [...context.exclude, ...ROLLBACK_GLOBS],
         onlyFiles: true,
       })
     )
@@ -156,8 +176,68 @@ export function splitStatements(sql: string): readonly { text: string; line: num
 }
 
 const CREATE_TABLE = /^create\s+table\s+(?:if\s+not\s+exists\s+)?([^\s(]+)\s*\(([\s\S]*)\)[^)]*$/i;
-const ALTER_ADD = /^alter\s+table\s+(?:if\s+exists\s+)?([^\s]+)\s+add\s+column\s+(?:if\s+not\s+exists\s+)?([\s\S]+)$/i;
-const ALTER_DROP = /^alter\s+table\s+(?:if\s+exists\s+)?([^\s]+)\s+drop\s+column\s+(?:if\s+exists\s+)?([^\s;]+)/i;
+/** `ALTER TABLE [IF EXISTS] [ONLY] name <one or more comma-separated actions>`. */
+const ALTER_TABLE = /^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([^\s]+)\s+([\s\S]+)$/i;
+const ADD_COLUMN = /^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?([\s\S]+)$/i;
+/** `ADD` followed by something that is not a column. */
+const ADD_NON_COLUMN = /^add\s+(?:constraint|primary\s+key|foreign\s+key|unique|check|index|key|fulltext|spatial|exclude|generated|partition)\b/i;
+const DROP_COLUMN = /^drop\s+(?:column\s+)?(?:if\s+exists\s+)?([^\s,;]+)/i;
+const DROP_NON_COLUMN = /^drop\s+(?:constraint|primary\s+key|foreign\s+key|index|key|default|not\s+null|identity|expression|partition)\b/i;
+const RENAME_COLUMN = /^rename\s+(?:column\s+)?([^\s]+)\s+to\s+([^\s,;]+)/i;
+const RENAME_TABLE = /^rename\s+to\s+([^\s,;]+)/i;
+
+/**
+ * Apply every action of one ALTER TABLE.
+ *
+ * A single statement routinely carries several: `ADD COLUMN a int, ADD COLUMN
+ * b text`. Reading only the first, or none when the keyword order differed,
+ * left real columns out of the schema, and a comparison against an ORM model
+ * then reported them as missing from the migrations.
+ */
+function applyAlter(tables: Map<string, MutableTable>, tableName: string, actions: string): void {
+  const table = tables.get(tableName);
+  if (table === undefined) return;
+
+  for (const raw of splitTopLevel(actions)) {
+    const action = raw.trim();
+    if (action === '') continue;
+
+    const renamedTable = RENAME_TABLE.exec(action);
+    if (renamedTable !== null) {
+      const next = normaliseIdentifier(renamedTable[1] as string);
+      tables.delete(tableName);
+      table.name = next;
+      tables.set(next, table);
+      continue;
+    }
+
+    const renamed = RENAME_COLUMN.exec(action);
+    if (renamed !== null) {
+      const from = normaliseIdentifier(renamed[1] as string);
+      const to = normaliseIdentifier(renamed[2] as string);
+      const column = table.columns.get(from);
+      if (column !== undefined) {
+        table.columns.delete(from);
+        table.columns.set(to, { ...column, name: to });
+      }
+      continue;
+    }
+
+    if (!ADD_NON_COLUMN.test(action)) {
+      const added = ADD_COLUMN.exec(action);
+      if (added !== null) {
+        const column = parseColumn(added[1] as string);
+        if (column !== undefined) table.columns.set(column.name, column);
+        continue;
+      }
+    }
+
+    if (!DROP_NON_COLUMN.test(action)) {
+      const dropped = DROP_COLUMN.exec(action);
+      if (dropped !== null) table.columns.delete(normaliseIdentifier(dropped[1] as string));
+    }
+  }
+}
 const DROP_TABLE = /^drop\s+table\s+(?:if\s+exists\s+)?([^\s;]+)/i;
 const CREATE_INDEX = /^create\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?([^\s]+)\s+on\s+([^\s(]+)\s*\(([^)]*)\)/i;
 
@@ -191,20 +271,9 @@ function applyStatements(
       continue;
     }
 
-    const added = ALTER_ADD.exec(text);
-    if (added !== null) {
-      const table = tables.get(normaliseIdentifier(added[1] as string));
-      if (table !== undefined) {
-        const column = parseColumn(added[2] as string);
-        if (column !== undefined) table.columns.set(column.name, column);
-      }
-      continue;
-    }
-
-    const droppedColumn = ALTER_DROP.exec(text);
-    if (droppedColumn !== null) {
-      const table = tables.get(normaliseIdentifier(droppedColumn[1] as string));
-      table?.columns.delete(normaliseIdentifier(droppedColumn[2] as string));
+    const altered = ALTER_TABLE.exec(text);
+    if (altered !== null) {
+      applyAlter(tables, normaliseIdentifier(altered[1] as string), altered[2] as string);
       continue;
     }
 

@@ -1,6 +1,6 @@
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
-import { loadCards } from '../infer/store.js';
+import { loadQuestionCards } from '../narrate/questions.js';
 import { BEHAVIOR_CONFIRMATION } from '../infer/verification.js';
 import { syncGenerated } from '../verify/write.js';
 import { toPosix } from '../util/paths.js';
@@ -36,7 +36,7 @@ export async function runAnswerCommand(options: AnswerCommandOptions): Promise<v
     ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
   });
 
-  const cards = await loadCards(config.root);
+  const cards = await loadQuestionCards(config.root);
   const card = [...cards.values()].find(
     (candidate) => candidate.slug === options.surface || candidate.surfaceId === options.surface,
   );

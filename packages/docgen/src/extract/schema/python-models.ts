@@ -7,37 +7,52 @@ import { toPosix } from '../../util/paths.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { compareStrings } from '../../util/sort.js';
+import { PYTHON_TEST_GLOBS } from '../test-sources.js';
+import {
+  isDjangoFieldExpression,
+  readDjangoField,
+  readSqlAlchemyField,
+  readSqlModelField,
+  scanCoreTables,
+  scanPythonClasses,
+} from './python-model-scan.js';
+import type { FieldReading, RawAttribute, RawClass, RawCoreTable } from './python-model-scan.js';
 
 /**
- * Django and SQLAlchemy models.
+ * Django, SQLAlchemy (including Flask-SQLAlchemy) and SQLModel models.
  *
  * This is the one provider that reads source code without a real parser, which
- * SPEC 6.1 permits only as a last resort: docgen is a Node tool and bundling a
- * Python parser is not justified for the coverage it buys. Every entry is
- * therefore marked `regex` / low certainty, and the extractor reports that
- * Python models were read heuristically so a reader knows to verify them.
+ * SPEC 6.1 permits only as a last resort. Every entry is therefore marked
+ * `regex` / low certainty, and the extractor reports that Python models were
+ * read heuristically so a reader knows to verify them.
  *
  * Model declarations are among the most regular Python there is — a class
  * header and one assignment per field — which is what makes this tolerable
  * rather than reckless. Anything less regular is skipped, not guessed.
+ *
+ * Reading is two passes. python-model-scan.ts records every class; this file
+ * classifies them once all files are read, because `class Article(Timestamped)`
+ * is a model only by virtue of a base class that usually lives elsewhere.
  */
 export const pythonModelsProvider: SchemaProvider = {
   id: 'python-models',
-  name: 'Django / SQLAlchemy models',
+  name: 'Django / SQLAlchemy / SQLModel models',
 
   async run(context: SchemaProviderContext): Promise<SchemaProviderResult> {
     const files = (
-      await fg(['**/*.py'], { cwd: context.root, ignore: [...context.exclude], onlyFiles: true })
+      await fg(['**/*.py'], {
+        cwd: context.root,
+        ignore: [...context.exclude, ...PYTHON_TEST_GLOBS],
+        onlyFiles: true,
+      })
     )
       .map(toPosix)
       .sort();
 
     if (files.length === 0) return EMPTY_RESULT;
 
-    const parsed: SchemaEntry[] = [];
-    const gaps: Gap[] = [];
-    const classes: PythonModelClass[] = [];
-
+    const scanned: RawClass[] = [];
+    const coreTables: RawCoreTable[] = [];
     for (const relative of files) {
       let contents: string;
       try {
@@ -45,20 +60,15 @@ export const pythonModelsProvider: SchemaProvider = {
       } catch {
         continue;
       }
-      if (!/models\.Model|declarative_base|DeclarativeBase|__tablename__|\bColumn\s*\(/.test(contents)) {
-        continue;
-      }
-
-      const result = parsePythonModels(relative, contents);
-      parsed.push(...result.entries);
-      gaps.push(...result.gaps);
-      classes.push(...result.classes);
+      if (!MODEL_FILE_HINT.test(contents)) continue;
+      scanned.push(...scanPythonClasses(relative, contents));
+      coreTables.push(...scanCoreTables(relative, contents));
     }
 
-    // Cardinality of a SQLAlchemy `relationship()` is only knowable once every
-    // model has been read: which side holds the foreign key is what decides it,
-    // and that lives in the other class, usually in another file.
-    const entries = resolveRelationshipCardinality(parsed, classes);
+    const built = buildPythonModels(scanned, coreTables);
+    const gaps: Gap[] = [...built.gaps];
+    const classes = built.classes;
+    const entries = built.entries;
 
     if (entries.length > 0) {
       gaps.push({
@@ -99,26 +109,11 @@ export const pythonModelsProvider: SchemaProvider = {
   },
 };
 
-const CLASS_HEADER = /^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*:/;
-const ASSIGNMENT = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*(.+)$/;
-const TABLE_NAME = /^\s*__tablename__\s*=\s*["']([^"']+)["']/;
-const DB_TABLE = /^\s*db_table\s*=\s*["']([^"']+)["']/;
-const APP_LABEL = /^\s*app_label\s*=\s*["']([^"']+)["']/;
-/** `abstract = True` / `proxy = True` in a Django `class Meta`. Neither creates a table. */
-const NO_TABLE_META = /^\s*(?:abstract|proxy)\s*=\s*True\b/;
+/** Cheap pre-filter so files that cannot hold a model are never scanned. */
+const MODEL_FILE_HINT =
+  /models\.[A-Z]|declarative_base|DeclarativeBase|__tablename__|\bColumn\s*\(|mapped_column\s*\(|\bSQLModel\b|\.Model\b/;
 
-const DJANGO_FIELD = /^models\.([A-Za-z]+)\s*\(([\s\S]*)$/;
-const SQLALCHEMY_COLUMN = /^(?:mapped_column|Column)\s*\(([\s\S]*)$/;
-/**
- * `relationship("Item", ...)` and `relationship(Item, ...)`.
- *
- * The unquoted alternative excludes an identifier followed by `=`, or
- * `relationship(back_populates="owner")` would be read as a relation to a class
- * named `back_populates`. The lookahead also forbids a further word character,
- * without which the match simply gives one back and lands on `back_populate`.
- */
-const SQLALCHEMY_RELATIONSHIP =
-  /^relationship\s*\(\s*(?:["']([A-Za-z_][A-Za-z0-9_]*)["']|([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_]|\s*=))?([\s\S]*)$/;
+export type PythonOrm = 'django' | 'sqlalchemy' | 'sqlmodel';
 
 /**
  * What a parsed class contributes beyond its entry.
@@ -131,12 +126,12 @@ export interface PythonModelClass {
   readonly file: string;
   readonly className: string;
   readonly tableName: string;
-  readonly orm: 'django' | 'sqlalchemy';
+  readonly orm: PythonOrm;
   /** True when the table name came from Django's naming convention, not the source. */
   readonly tableNameDerived: boolean;
   /** True when Django will add the implicit `id` column recorded on the entry. */
   readonly hasImplicitPrimaryKey: boolean;
-  /** Table names this class holds a ForeignKey to. */
+  /** Table or class names this class holds a ForeignKey to. */
   readonly foreignKeyTargets: readonly string[];
   /** `relationship()` fields whose cardinality needs the other class to decide. */
   readonly pendingRelations: readonly { readonly field: string; readonly targetClass: string }[];
@@ -148,29 +143,133 @@ export interface PythonModelParse {
   readonly classes: readonly PythonModelClass[];
 }
 
+/** Read the models of a single file. Base classes in other files are not seen. */
 export function parsePythonModels(file: string, contents: string): PythonModelParse {
-  const lines = contents.split(/\r?\n/);
+  return buildPythonModels(scanPythonClasses(file, contents), scanCoreTables(file, contents));
+}
+
+interface Classification {
+  readonly orm: PythonOrm;
+  /** Flask-SQLAlchemy names a table after the class when none is declared. */
+  readonly flask: boolean;
+}
+
+/** Classify every scanned class and emit one entry per class that is a table. */
+export function buildPythonModels(
+  scanned: readonly RawClass[],
+  coreTables: readonly RawCoreTable[] = [],
+): PythonModelParse {
+  const byName = new Map<string, RawClass[]>();
+  for (const raw of scanned) byName.set(raw.className, [...(byName.get(raw.className) ?? []), raw]);
+
+  /** A base named in `from`, preferring a class in the same file. */
+  const resolveBase = (from: RawClass, base: string): RawClass | undefined => {
+    const candidates = byName.get(lastSegment(base)) ?? [];
+    return (
+      candidates.find((candidate) => candidate.file === from.file && candidate !== from) ??
+      candidates.find((candidate) => candidate !== from)
+    );
+  };
+
+  const classified = new Map<RawClass, Classification | undefined>();
+  const classify = (raw: RawClass, visiting: ReadonlySet<RawClass>): Classification | undefined => {
+    if (classified.has(raw)) return classified.get(raw);
+    if (visiting.has(raw)) return undefined;
+    const next = new Set([...visiting, raw]);
+
+    let result: Classification | undefined;
+    for (const base of raw.bases) {
+      result = classifyRootBase(base, raw) ?? undefined;
+      if (result !== undefined) break;
+      const parent = resolveBase(raw, base);
+      if (parent !== undefined) result = classify(parent, next);
+      if (result !== undefined) break;
+    }
+    // An unresolved `Base`-like name is the declarative base by convention.
+    // Harmless when wrong: a SQLAlchemy class with no columns yields nothing.
+    if (result === undefined && raw.bases.some((base) => /Base/.test(base) && !/BaseModel$/.test(base))) {
+      result = { orm: 'sqlalchemy', flask: false };
+    }
+    classified.set(raw, result);
+    return result;
+  };
+
+  const isTable = (raw: RawClass): boolean => {
+    const kind = classify(raw, new Set());
+    if (kind === undefined || raw.createsNoTable) return false;
+    if (kind.orm === 'sqlmodel') return raw.declaresTable;
+    if (kind.orm === 'django') return true;
+    // The declarative root itself is never a table, whatever it declares.
+    if (raw.bases.some((base) => /^(?:\w+\.)*(?:DeclarativeBase|MappedAsDataclass)$/.test(base))) return false;
+    // A subclass of a mapped class that names no table of its own is
+    // single-table inheritance: its columns live in the parent's table.
+    return raw.tableName !== undefined || !hasMappedParent(raw);
+  };
+
+  const hasMappedParent = (raw: RawClass): boolean =>
+    raw.bases.some((base) => {
+      const parent = resolveBase(raw, base);
+      return parent !== undefined && classify(parent, new Set())?.orm === 'sqlalchemy' && isTable(parent);
+    });
+
+  /** Attributes a class ends up with: inherited from non-table bases, then its own. */
+  const collectAttributes = (raw: RawClass, visiting: ReadonlySet<RawClass>): readonly RawAttribute[] => {
+    const merged = new Map<string, RawAttribute>();
+    for (const base of [...raw.bases].reverse()) {
+      const parent = resolveBase(raw, base);
+      if (parent === undefined || visiting.has(parent) || isTable(parent)) continue;
+      for (const attribute of collectAttributes(parent, new Set([...visiting, raw]))) {
+        merged.set(attribute.name, attribute);
+      }
+    }
+    for (const attribute of raw.attributes) merged.set(attribute.name, attribute);
+    return [...merged.values()];
+  };
+
+  const inheritedFrom = new Set<RawClass>();
+  for (const raw of scanned) {
+    for (const base of raw.bases) {
+      const parent = resolveBase(raw, base);
+      if (parent !== undefined) inheritedFrom.add(parent);
+    }
+  }
+
   const entries: SchemaEntry[] = [];
   const gaps: Gap[] = [];
   const classes: PythonModelClass[] = [];
+  const flaskDerived: string[] = [];
 
-  let index = 0;
-  while (index < lines.length) {
-    const header = CLASS_HEADER.exec(lines[index] as string);
-    if (header === null) {
-      index += 1;
+  for (const raw of scanned) {
+    const kind = classify(raw, new Set());
+    if (kind === undefined) continue;
+
+    if (kind.orm === 'sqlalchemy' && !raw.createsNoTable && raw.tableName === undefined && hasMappedParent(raw)) {
+      gaps.push({
+        extractor: 'schema',
+        kind: 'sqlalchemy-single-table-inheritance',
+        message:
+          `'${raw.className}' extends a mapped class and declares no __tablename__, so it shares its ` +
+          "parent's table. Any columns it adds are not listed on that table.",
+        source: { file: raw.file, line: raw.startLine },
+      });
       continue;
     }
 
-    const indent = (header[1] as string).length;
-    const className = header[2] as string;
-    const bases = header[3] as string;
-    const startLine = index + 1;
-
-    const isDjango = /models\.Model|\bModel\b/.test(bases);
-    const isSqlAlchemy = /Base|DeclarativeBase/.test(bases);
-    if (!isDjango && !isSqlAlchemy) {
-      index += 1;
+    if (!isTable(raw)) {
+      // An abstract base nobody in this repository inherits: its columns land
+      // on models docgen cannot see, so say so rather than drop them silently.
+      const ownFields = raw.attributes.filter((attribute) => isDjangoFieldExpression(attribute.expression));
+      if (kind.orm === 'django' && raw.createsNoTable && ownFields.length > 0 && !inheritedFrom.has(raw)) {
+        gaps.push({
+          extractor: 'schema',
+          kind: 'python-abstract-model-not-expanded',
+          message:
+            `'${raw.className}' is an abstract or proxy Django model, so it is not a table of its own. ` +
+            `No model in this repository inherits its ${ownFields.length} field(s); if models elsewhere ` +
+            'do, those columns are not documented here.',
+          source: { file: raw.file, line: raw.startLine },
+        });
+      }
       continue;
     }
 
@@ -178,131 +277,176 @@ export function parsePythonModels(file: string, contents: string): PythonModelPa
     const relations: SchemaRelation[] = [];
     const foreignKeyTargets: string[] = [];
     const pendingRelations: { field: string; targetClass: string }[] = [];
-    let tableName: string | undefined;
-    let appLabel: string | undefined;
-    let createsNoTable = false;
 
-    index += 1;
-    while (index < lines.length) {
-      const line = lines[index] as string;
-      if (line.trim().length === 0) {
-        index += 1;
-        continue;
+    for (const attribute of collectAttributes(raw, new Set())) {
+      const reading = readAttribute(kind.orm, attribute);
+      if (reading.field !== undefined) fields.push(reading.field);
+      if (reading.relation !== undefined) relations.push(reading.relation);
+      if (reading.foreignKeyTarget !== undefined) foreignKeyTargets.push(reading.foreignKeyTarget);
+      if (reading.pendingTargetClass !== undefined) {
+        pendingRelations.push({ field: attribute.name, targetClass: reading.pendingTargetClass });
       }
-      // Dedent to or past the class header ends the body.
-      const lineIndent = line.length - line.trimStart().length;
-      if (lineIndent <= indent) break;
-
-      const explicitTable = TABLE_NAME.exec(line) ?? DB_TABLE.exec(line);
-      if (explicitTable?.[1] !== undefined) {
-        tableName = explicitTable[1];
-        index += 1;
-        continue;
-      }
-
-      const declaredLabel = APP_LABEL.exec(line);
-      if (declaredLabel?.[1] !== undefined) {
-        appLabel = declaredLabel[1];
-        index += 1;
-        continue;
-      }
-
-      // An abstract base or a proxy is a Python class, not a table. Deriving a
-      // name for one invents a table that does not exist in the database.
-      if (NO_TABLE_META.test(line)) {
-        createsNoTable = true;
-        index += 1;
-        continue;
-      }
-
-      const assignment = ASSIGNMENT.exec(line);
-      if (assignment === null) {
-        index += 1;
-        continue;
-      }
-
-      const name = assignment[1] as string;
-      if (name.startsWith('__')) {
-        index += 1;
-        continue;
-      }
-
-      // A call can span lines; gather until parentheses balance.
-      let expression = assignment[2] as string;
-      let cursor = index;
-      while (unbalanced(expression) && cursor + 1 < lines.length) {
-        cursor += 1;
-        expression += ` ${(lines[cursor] as string).trim()}`;
-      }
-      index = cursor + 1;
-
-      const field = readPythonField(name, expression, relations, {
-        foreignKeyTargets,
-        pendingRelations,
-      });
-      if (field !== undefined) fields.push(field);
     }
 
-    if (createsNoTable) {
-      // The class is real and its fields land on every concrete model that
-      // inherits it — but this reader does not follow Django inheritance, so
-      // those columns are absent from the tables below. Said outright, because
-      // a table missing `created_at` otherwise reads as a schema defect.
-      if (fields.length > 0) {
-        gaps.push({
-          extractor: 'schema',
-          kind: 'python-abstract-model-not-expanded',
-          message:
-            `'${className}' is an abstract or proxy Django model, so it is not a table of its own. ` +
-            `Its ${fields.length} field(s) are inherited by the concrete models below it, which ` +
-            'docgen does not resolve — those tables are listed without them.',
-          source: { file, line: startLine },
-        });
-      }
-      continue;
-    }
     if (fields.length === 0 && relations.length === 0) continue;
+
+    if (kind.orm === 'django') gaps.push(...djangoInheritanceGaps(raw, resolveBase, isTable));
 
     // Django adds `id` to any model that declares no primary key of its own.
     // Omitting it showed a table with no key at all, which reads as a defect in
     // the schema rather than a limit of the reader.
     const hasImplicitPrimaryKey =
-      isDjango && !fields.some((candidate) => candidate.isPrimaryKey === true);
+      kind.orm === 'django' && !fields.some((candidate) => candidate.isPrimaryKey === true);
     if (hasImplicitPrimaryKey) {
       fields.push({ name: 'id', type: 'AutoField', nullable: false, isPrimaryKey: true });
     }
 
-    const derivedName = isDjango && tableName === undefined
-      ? djangoTableName(file, className, appLabel)
-      : undefined;
-    const resolved = tableName ?? derivedName ?? className;
+    const djangoDerived =
+      kind.orm === 'django' && raw.tableName === undefined
+        ? djangoTableName(raw.file, raw.className, raw.appLabel)
+        : undefined;
+    const conventional =
+      raw.tableName !== undefined
+        ? undefined
+        : kind.orm === 'sqlmodel'
+          ? raw.className.toLowerCase()
+          : kind.flask
+            ? snakeCase(raw.className)
+            : undefined;
+    const resolved = raw.tableName ?? djangoDerived ?? conventional ?? raw.className;
+    if (kind.flask && raw.tableName === undefined) flaskDerived.push(resolved);
 
     entries.push({
       id: `schema:table:${resolved}`,
-      source: { file, line: startLine },
+      source: { file: raw.file, line: raw.startLine },
       extractionMethod: 'regex',
       certainty: 'low',
       name: resolved,
       kind: 'table',
-      ...(resolved === className ? {} : { modelName: className }),
-      fields: [...fields].sort((a, b) =>compareStrings(a.name, b.name)),
+      ...(resolved === raw.className ? {} : { modelName: raw.className }),
+      fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
       indexes: [],
-      relations: [...relations].sort((a, b) =>compareStrings(a.field, b.field)),
+      relations: [...relations].sort((a, b) => compareStrings(a.field, b.field)),
     });
 
     classes.push({
-      file,
-      className,
+      file: raw.file,
+      className: raw.className,
       tableName: resolved,
-      orm: isDjango ? 'django' : 'sqlalchemy',
-      tableNameDerived: derivedName !== undefined,
+      orm: kind.orm,
+      tableNameDerived: djangoDerived !== undefined,
       hasImplicitPrimaryKey,
       foreignKeyTargets,
       pendingRelations,
     });
   }
 
-  return { entries, gaps, classes };
+  for (const core of coreTables) {
+    const readings = core.columns.map((column) => readSqlAlchemyField(column));
+    const fields = readings.flatMap((reading) => (reading.field === undefined ? [] : [reading.field]));
+    if (fields.length === 0) continue;
+    entries.push({
+      id: `schema:table:${core.tableName}`,
+      source: { file: core.file, line: core.startLine },
+      extractionMethod: 'regex',
+      certainty: 'low',
+      name: core.tableName,
+      kind: 'table',
+      fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
+      indexes: [],
+      relations: readings
+        .flatMap((reading) => (reading.relation === undefined ? [] : [reading.relation]))
+        .sort((a, b) => compareStrings(a.field, b.field)),
+    });
+  }
+
+  if (flaskDerived.length > 0) {
+    gaps.push({
+      extractor: 'schema',
+      kind: 'flask-sqlalchemy-table-name-derived',
+      message:
+        `${flaskDerived.length} Flask-SQLAlchemy model(s) declare no __tablename__, so the table name ` +
+        "was derived from Flask-SQLAlchemy's default of the class name in snake_case: " +
+        `${[...flaskDerived].sort(compareStrings).join(', ')}.`,
+    });
+  }
+
+  return { entries: resolveRelationshipCardinality(entries, classes), gaps, classes };
+}
+
+/** A base that settles the ORM on its own, without looking at other classes. */
+function classifyRootBase(base: string, raw: RawClass): Classification | null {
+  if (/(?:^|\.)models\.Model$/.test(base)) return { orm: 'django', flask: false };
+  if (/^(?:\w+\.)*SQLModel$/.test(base)) return { orm: 'sqlmodel', flask: false };
+  // `db.Model` is Flask-SQLAlchemy's declarative base.
+  if (/^\w+\.Model$/.test(base)) return { orm: 'sqlalchemy', flask: true };
+  if (base === 'Model') {
+    // A bare `Model` is imported from either ORM; the fields say which.
+    return raw.attributes.some((attribute) => isDjangoFieldExpression(attribute.expression))
+      ? { orm: 'django', flask: false }
+      : { orm: 'sqlalchemy', flask: false };
+  }
+  if (/^(?:\w+\.)*(?:DeclarativeBase|MappedAsDataclass)$/.test(base)) return { orm: 'sqlalchemy', flask: false };
+  return null;
+}
+
+function readAttribute(orm: PythonOrm, attribute: RawAttribute): FieldReading {
+  if (orm === 'django') return readDjangoField(attribute);
+  if (orm === 'sqlmodel') return readSqlModelField(attribute);
+  return readSqlAlchemyField(attribute);
+}
+
+/** What Django inheritance leaves undocumented on a concrete model. */
+function djangoInheritanceGaps(
+  raw: RawClass,
+  resolveBase: (from: RawClass, base: string) => RawClass | undefined,
+  isTable: (candidate: RawClass) => boolean,
+): readonly Gap[] {
+  const gaps: Gap[] = [];
+  const external: string[] = [];
+  const concreteParents: string[] = [];
+
+  for (const base of raw.bases) {
+    if (/(?:^|\.)models\.Model$/.test(base) || base === 'Model' || base === 'object') continue;
+    const parent = resolveBase(raw, base);
+    if (parent === undefined) external.push(base);
+    else if (isTable(parent)) concreteParents.push(parent.className);
+  }
+
+  if (external.length > 0) {
+    gaps.push({
+      extractor: 'schema',
+      kind: 'python-external-base-not-expanded',
+      message:
+        `'${raw.className}' inherits from ${external.join(', ')}, which ${external.length === 1 ? 'is' : 'are'} ` +
+        'not defined in this repository. Any columns inherited from there are not listed.',
+      source: { file: raw.file, line: raw.startLine },
+    });
+  }
+  if (concreteParents.length > 0) {
+    gaps.push({
+      extractor: 'schema',
+      kind: 'django-multi-table-inheritance',
+      message:
+        `'${raw.className}' extends the concrete model ${concreteParents.join(', ')}. Django stores it in ` +
+        'its own table holding only its own columns plus a one-to-one pointer to the parent row; the ' +
+        'pointer column is not listed.',
+      source: { file: raw.file, line: raw.startLine },
+    });
+  }
+  return gaps;
+}
+
+function lastSegment(dotted: string): string {
+  return dotted.split('.').pop() ?? dotted;
+}
+
+/** `BlogPost` -> `blog_post`, `HTTPLog` -> `http_log`: Flask-SQLAlchemy's rule. */
+function snakeCase(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
 }
 
 /**
@@ -352,11 +496,16 @@ function resolveRelationshipCardinality(
   for (const info of classes) {
     if (!byClassName.has(info.className)) byClassName.set(info.className, info);
   }
+  const entryKey = (file: string, tableName: string): string => `${file}\u0000${tableName}`;
   const byEntryKey = new Map<string, PythonModelClass>();
-  for (const info of pending) byEntryKey.set(`${info.file} ${info.tableName}`, info);
+  for (const info of pending) byEntryKey.set(entryKey(info.file, info.tableName), info);
+
+  const holdsKeyTo = (holder: PythonModelClass, target: PythonModelClass): boolean =>
+    holder.foreignKeyTargets.includes(target.tableName) ||
+    holder.foreignKeyTargets.includes(target.className);
 
   return entries.map((entry) => {
-    const owner = byEntryKey.get(`${entry.source.file} ${entry.name}`);
+    const owner = byEntryKey.get(entryKey(entry.source.file, entry.name));
     if (owner === undefined) return entry;
 
     const targets = new Map(owner.pendingRelations.map((item) => [item.field, item.targetClass]));
@@ -369,11 +518,11 @@ function resolveRelationshipCardinality(
       if (target === undefined) return relation;
 
       // Whichever class holds the ForeignKey is the many side.
-      if (owner.foreignKeyTargets.includes(target.tableName)) {
+      if (holdsKeyTo(owner, target)) {
         changed = true;
         return { ...relation, cardinality: 'many-to-one' as const };
       }
-      if (target.foreignKeyTargets.includes(owner.tableName)) {
+      if (holdsKeyTo(target, owner)) {
         changed = true;
         return { ...relation, cardinality: 'one-to-many' as const };
       }
@@ -383,94 +532,4 @@ function resolveRelationshipCardinality(
 
     return changed ? { ...entry, relations } : entry;
   });
-}
-
-function readPythonField(
-  name: string,
-  expression: string,
-  relations: SchemaRelation[],
-  collect: {
-    foreignKeyTargets: string[];
-    pendingRelations: { field: string; targetClass: string }[];
-  },
-): SchemaField | undefined {
-  const django = DJANGO_FIELD.exec(expression.trim());
-  if (django !== null) {
-    const type = django[1] as string;
-    const args = django[2] as string;
-
-    if (type === 'ForeignKey' || type === 'OneToOneField' || type === 'ManyToManyField') {
-      const target = /^\s*["']?([A-Za-z_][A-Za-z0-9_.]*)["']?/.exec(args)?.[1];
-      relations.push({
-        field: name,
-        targetModel: target ?? 'unknown',
-        cardinality:
-          type === 'ManyToManyField'
-            ? 'many-to-many'
-            : type === 'OneToOneField'
-              ? 'one-to-one'
-              : 'many-to-one',
-      });
-    }
-
-    return {
-      name,
-      type,
-      nullable: /\bnull\s*=\s*True\b/.test(args),
-      ...(/\bprimary_key\s*=\s*True\b/.test(args) ? { isPrimaryKey: true } : {}),
-      ...(/\bunique\s*=\s*True\b/.test(args) ? { isUnique: true } : {}),
-    };
-  }
-
-  const column = SQLALCHEMY_COLUMN.exec(expression.trim());
-  if (column !== null) {
-    const args = column[1] as string;
-    const type = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(args)?.[1] ?? 'unknown';
-
-    const foreignKey = /ForeignKey\s*\(\s*["']([^"'.]+)/.exec(args)?.[1];
-    if (foreignKey !== undefined) {
-      relations.push({ field: name, targetModel: foreignKey, cardinality: 'many-to-one' });
-      collect.foreignKeyTargets.push(foreignKey);
-    }
-
-    return {
-      name,
-      type,
-      nullable: !/\bnullable\s*=\s*False\b/.test(args) && !/\bprimary_key\s*=\s*True\b/.test(args),
-      ...(/\bprimary_key\s*=\s*True\b/.test(args) ? { isPrimaryKey: true } : {}),
-      ...(/\bunique\s*=\s*True\b/.test(args) ? { isUnique: true } : {}),
-    };
-  }
-
-  const relationship = SQLALCHEMY_RELATIONSHIP.exec(expression.trim());
-  if (relationship !== null) {
-    const targetClass = relationship[1] ?? relationship[2];
-    if (targetClass === undefined) return undefined;
-    const args = relationship[3] ?? '';
-
-    // An association table and an explicit scalar are stated outright; anything
-    // else needs the other class, so it is left for the cross-file pass.
-    if (/\bsecondary\s*=/.test(args)) {
-      relations.push({ field: name, targetModel: targetClass, cardinality: 'many-to-many' });
-      return undefined;
-    }
-    if (/\buselist\s*=\s*False\b/.test(args)) {
-      relations.push({ field: name, targetModel: targetClass, cardinality: 'one-to-one' });
-      return undefined;
-    }
-
-    relations.push({ field: name, targetModel: targetClass });
-    collect.pendingRelations.push({ field: name, targetClass });
-  }
-
-  return undefined;
-}
-
-function unbalanced(expression: string): boolean {
-  let depth = 0;
-  for (const char of expression) {
-    if (char === '(' || char === '[') depth += 1;
-    else if (char === ')' || char === ']') depth -= 1;
-  }
-  return depth > 0;
 }

@@ -6,6 +6,8 @@ import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js
 import { toPosix } from '../../util/paths.js';
 import { literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { joinPath, paramsOf } from './paths.js';
+import { applyNestMiddleware, parseNestMiddleware } from './nest-middleware.js';
+import type { MiddlewareBinding } from './nest-middleware.js';
 
 /**
  * NestJS controllers.
@@ -46,6 +48,9 @@ export async function extractNestEndpoints(args: {
 
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
+  const bindings: MiddlewareBinding[] = [];
+  /** Controller class by the file and line of each endpoint it declares. */
+  const controllers = new Map<string, string>();
   let found = false;
 
   for (const relative of files) {
@@ -55,24 +60,54 @@ export async function extractNestEndpoints(args: {
     } catch {
       continue;
     }
+    if (contents.includes('.forRoutes(')) {
+      const scan = parseNestMiddleware(relative, contents);
+      bindings.push(...scan.bindings);
+      gaps.push(...scan.gaps);
+    }
     if (!contents.includes('@Controller')) continue;
 
     found = true;
     const parsed = parseNestController(relative, contents);
     entries.push(...parsed.entries);
     gaps.push(...parsed.gaps);
+    for (const [key, controller] of parsed.controllers) controllers.set(key, controller);
   }
 
-  return { entries, gaps, found };
+  if (!found) return { entries, gaps: [], found };
+  // `forRoutes(ADMIN_PATH)` names a constant, not a controller. Nothing matches
+  // it, so without this the middleware would vanish from the page unremarked.
+  const controllerNames = new Set(controllers.values());
+  for (const binding of bindings) {
+    if (binding.controller === undefined || controllerNames.has(binding.controller)) continue;
+    gaps.push({
+      extractor: 'endpoints',
+      kind: 'nest-middleware-target-unresolved',
+      message:
+        `${binding.middleware.join(', ')} is applied with forRoutes(${binding.controller}), which is not a ` +
+        'controller class in this repository, so the endpoints it protects are not marked.',
+      source: binding.source,
+    });
+  }
+
+  const bound = applyNestMiddleware(entries, bindings, (entry) =>
+    controllers.get(endpointKey(entry.source.file, entry.source.line)),
+  );
+  return { entries: bound, gaps, found };
 }
 
 export function parseNestController(
   file: string,
   contents: string,
-): { entries: readonly EndpointEntry[]; gaps: readonly Gap[] } {
+): {
+  entries: readonly EndpointEntry[];
+  gaps: readonly Gap[];
+  controllers: ReadonlyMap<string, string>;
+} {
   const source = parseSourceFile(file, contents);
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
+  const controllers = new Map<string, string>();
 
   walk(source, (node) => {
     if (!ts.isClassDeclaration(node)) return;
@@ -107,6 +142,7 @@ export function parseNestController(
         const routePath = literalString(decorator.arguments[0]) ?? '';
         const fullPath = joinPath(prefix, routePath);
         const position = positionOf(source, member, file);
+        if (node.name !== undefined) controllers.set(endpointKey(file, position.line), node.name.text);
 
         const middleware = [
           ...classGuards,
@@ -132,7 +168,11 @@ export function parseNestController(
     }
   });
 
-  return { entries, gaps };
+  return { entries, gaps, controllers };
+}
+
+function endpointKey(file: string, line: number | undefined): string {
+  return `${file}:${line ?? 0}`;
 }
 
 /** The DTO type of a `@Body()` parameter, when it is annotated. */

@@ -29,7 +29,11 @@ export const typeormProvider: SchemaProvider = {
   name: 'TypeORM',
 
   async run(context: SchemaProviderContext): Promise<SchemaProviderResult> {
-    return scan(context, ['@Entity'], parseTypeormFile);
+    // MikroORM also decorates with `@Entity`, and has its own reader. Reading
+    // its files here listed every entity a second time, with no columns.
+    return scan(context, ['@Entity'], (file, contents) =>
+      /from\s+['"]@mikro-orm\//.test(contents) ? { entries: [], gaps: [] } : parseTypeormFile(file, contents),
+    );
   },
 };
 

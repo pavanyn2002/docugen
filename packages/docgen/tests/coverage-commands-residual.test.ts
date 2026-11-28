@@ -42,15 +42,15 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); messages.lengt
 describe('remaining documented command modes', () => {
   it('prints unsupported technology gaps for one and multiple frameworks', async () => {
     await config({});
-    await write('package.json', JSON.stringify({ dependencies: { fastify: '^5' } }));
+    await write('package.json', JSON.stringify({ dependencies: { '@hapi/hapi': '^5' } }));
     await runExtractCommand({ ...options(), json: false, dryRun: true });
     await runReportCommand({ ...options(), json: false });
     await runReportCommand({ ...options(), json: true });
     await runStatusCommand(options());
-    expect(messages.join('\n')).toContain('cannot parse Fastify');
+    expect(messages.join('\n')).toContain('cannot parse hapi');
     expect(messages.join('\n')).toContain('1 detected technology');
-    expect(JSON.parse(outputs.pop()!).unsupported).toMatchObject([{ id: 'fastify', note: expect.any(String) }]);
-    await write('package.json', JSON.stringify({ dependencies: { fastify: '^5', '@medusajs/medusa': '^2' } }));
+    expect(JSON.parse(outputs.pop()!).unsupported).toMatchObject([{ id: 'hapi', note: expect.any(String) }]);
+    await write('package.json', JSON.stringify({ dependencies: { '@hapi/hapi': '^5', '@medusajs/medusa': '^2' } }));
     await runExtractCommand({ ...options(), json: false, dryRun: true });
     await runReportCommand({ ...options(), json: false });
     expect(messages.join('\n')).toContain('2 detected technologies');

@@ -56,9 +56,9 @@ describe('documentation lane integration and I/O failures', () => {
     expect(await fs.readFile(path.join(root, 'app/page.tsx'), 'utf8')).toContain('Home');
   });
   it('renders configured override titles, unsupported README evidence and card singular counts', async () => {
-    const root = await repo({ 'app/page.tsx': 'export default function Home() { return null; }', 'package.json': JSON.stringify({ dependencies: { next: '1', fastify: '1' } }), 'docgen.config.json': JSON.stringify({ surfaces: { overrides: [{ id: 'custom', title: 'Custom title', kind: 'screen', include: ['app/page.tsx'] }] } }) });
+    const root = await repo({ 'app/page.tsx': 'export default function Home() { return null; }', 'package.json': JSON.stringify({ dependencies: { next: '1', '@hapi/hapi': '1' } }), 'docgen.config.json': JSON.stringify({ surfaces: { overrides: [{ id: 'custom', title: 'Custom title', kind: 'screen', include: ['app/page.tsx'] }] } }) });
     const run = await runExtraction({ config: await loadConfig({ root }), logger: createLogger({ level: 'silent' }) });
-    expect(renderAll(run).find(file => file.path.endsWith('/README.md'))?.contents).toContain('Fastify');
+    expect(renderAll(run).find(file => file.path.endsWith('/README.md'))?.contents).toContain('hapi');
     const body = featureCardSchema.parse({ summary: { text: 'Home', evidence: [{ file: 'app/page.tsx', line: 1 }] }, unknowns: [{ id: 'q', question: 'Intent?', why: 'Not known' }] });
     const card = { surfaceId: 'screen:/', slug: 'home', title: 'Home', kind: 'screen', body, producedBy: 'test', inputHash: '', promptVersion: '', answered: [] };
     await saveCards(root, [card]);
@@ -77,7 +77,7 @@ describe('documentation lane integration and I/O failures', () => {
     await expect(assertGeneratedPath(root, '.')).rejects.toMatchObject({ code: 'generated-path-outside-root' });
   });
   it('collects configured surfaces when the endpoint and jobs extractors are disabled', async () => {
-    const root = await repo({ 'a.ts': 'export function run() { return true; }', 'app/page.tsx': 'export default function Home() { return null; }', 'package.json': JSON.stringify({ dependencies: { next: '1', fastify: '1' } }), 'docgen.config.json': JSON.stringify({ extractors: { endpoints: false, jobs: false }, surfaces: { overrides: [{ id: 'custom', title: 'Title', kind: 'screen', include: ['app/page.tsx'] }, { id: 'helper', kind: 'screen', include: ['a.ts'] }] } }) });
+    const root = await repo({ 'a.ts': 'export function run() { return true; }', 'app/page.tsx': 'export default function Home() { return null; }', 'package.json': JSON.stringify({ dependencies: { next: '1', '@hapi/hapi': '1' } }), 'docgen.config.json': JSON.stringify({ extractors: { endpoints: false, jobs: false }, surfaces: { overrides: [{ id: 'custom', title: 'Title', kind: 'screen', include: ['app/page.tsx'] }, { id: 'helper', kind: 'screen', include: ['a.ts'] }] } }) });
     await writeNewFeatureRecord(root, featureRecordSchema.parse({ schemaVersion: 1, id: 'a', title: 'A', criticality: 'critical', selectors: { files: ['a.ts'] }, recordedBy: 'owner', recordedAt: '2026-01-01T00:00:00.000Z' }));
     const status = await collectStatus({ cwd: root, logger: createLogger({ level: 'silent' }) });
     expect(status.graph.criticalFeatures).toBe(1);
@@ -85,12 +85,12 @@ describe('documentation lane integration and I/O failures', () => {
     expect(renderAll(await runExtraction({ config: await loadConfig({ root }), logger: createLogger({ level: 'silent' }) }))).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'docs/generated/README.md' })]));
   });
   it('reports detected unsupported technologies from attributed pilot manifests', async () => {
-    const root = await repo({ 'package.json': JSON.stringify({ dependencies: { fastify: '1' } }), 'docgen.pilot.json': JSON.stringify({ schemaVersion: 1, repository: 'test', repositoryClass: 'backend', reviewStatus: 'draft', reviewedBy: 'owner', reviewedAt: '2026-01-01T00:00:00.000Z', expectations: { technologies: [], graphGaps: [] } }) });
+    const root = await repo({ 'package.json': JSON.stringify({ dependencies: { '@hapi/hapi': '1' } }), 'docgen.pilot.json': JSON.stringify({ schemaVersion: 1, repository: 'test', repositoryClass: 'backend', reviewStatus: 'draft', reviewedBy: 'owner', reviewedAt: '2026-01-01T00:00:00.000Z', expectations: { technologies: [], graphGaps: [] } }) });
     const report = await evaluatePilot({ root, logger: createLogger({ level: 'silent' }) });
-    expect(report.observed.unsupportedTechnologies).toContain('fastify');
+    expect(report.observed.unsupportedTechnologies).toContain('hapi');
     const run = await runExtraction({ config: await loadConfig({ root }), logger: createLogger({ level: 'silent' }) });
     const unsupported = run.stack.unsupported.map(({ unsupportedNote: _note, ...technology }) => technology);
-    expect(renderReadme({ ...run, stack: { ...run.stack, unsupported } })).toContain('Fastify');
+    expect(renderReadme({ ...run, stack: { ...run.stack, unsupported } })).toContain('hapi');
   });
   it('renders an explicit route component source instead of the router declaration source', async () => {
     const root = await repo({ 'app/page.tsx': 'export default function Home() { return null; }', 'package.json': JSON.stringify({ dependencies: { next: '1' } }) });

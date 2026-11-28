@@ -49,7 +49,9 @@ disable inference completely.
 | `migrate` | Upgrade governed artifact schemas with backups and rollback. Free. |
 | `pilot` | Measure extraction quality against attributed reviewer expectations. Free. |
 | `impact` / `change` / `handoff` | Trace code changes to QA surfaces, requirements, explicit test citations, and generated pages. Free. |
-| `bootstrap` | Infer behaviour. **The only command that costs money.** |
+| `bootstrap` | Infer behaviour. Calls a model. |
+| `document` | AI mode: write the guide (overview, architecture, descriptions beside every endpoint and table, flows, security, setup, deployment). Calls a model; prints an estimate first. |
+| `audit-docs` | Check hand-written docs against the code. `--no-model` is free. |
 | `ask` | The open question queue. Free. |
 | `answer` | Record an answer as ground truth. Free. |
 | `triage` | Classify answers into requirements, defects, and decisions. Free. |
@@ -111,7 +113,8 @@ docgen separates *recognising* a technology from *being able to parse* it. It de
 Detected stack
   3 workspaces
    ok SQL migrations in supabase/migrations/
-  gap FastAPI in backend/
+   ok FastAPI in backend/
+  gap Celery in worker/
    ok Next.js in frontend/
 warn  docgen cannot document 1 detected technology. The output below is
 warn  incomplete — an empty section does not mean the repo has nothing there.
@@ -120,10 +123,13 @@ warn  incomplete — an empty section does not mean the repo has nothing there.
 | | Documented today |
 |---|---|
 | **Routes** | Next.js App Router, Next.js Pages Router, React Router |
-| **Schema** | Prisma, Mongoose, SQL migrations (DDL), TypeORM, Sequelize, Django, SQLAlchemy |
-| **Endpoints** | Express (including cross-file mounts and class-property applications), NestJS, Next.js route handlers and Pages API, FastAPI, Django |
+| **Schema** | Prisma, Mongoose, SQL migrations (DDL), TypeORM, Sequelize, Django, SQLAlchemy (including Flask-SQLAlchemy and Core tables), SQLModel, JPA entities, GORM structs, Drizzle, Knex migrations, MikroORM, Rails `schema.rb`, Laravel migrations, EF Core |
+| **Endpoints** | Express (including cross-file mounts and class-property applications), NestJS, Next.js route handlers and Pages API, Fastify, Koa, Hono, FastAPI, Flask, Django and Django REST Framework, Spring MVC, Go (Gin, Echo, Fiber, chi), Rails, Laravel, ASP.NET Core |
+| **Jobs** | BullMQ, Bull, Agenda, node-cron, node-schedule, AMQP consumers, Celery, RQ, APScheduler, Spring `@Scheduled` and message listeners, Rails and Laravel jobs, .NET hosted services and Hangfire, GitHub Actions and platform cron manifests |
 | **Symbols and flows** | TypeScript/JavaScript compiler AST; Python via the official Tree-sitter grammar; proven database access and Bull, BullMQ, or amqplib producer-to-consumer paths |
-| **Recognised, not yet parsed** | Fastify, MedusaJS, Flask, Rails, Laravel, Spring Boot, MikroORM, Drizzle, Knex, GORM |
+| **Recognised, not yet parsed** | hapi, tRPC, GraphQL, MedusaJS, Vue, Angular, SvelteKit, Remix, Symfony, Rust web frameworks, and others |
+
+Python, Java, Kotlin, Go, Ruby, PHP and C# are read by pattern matching rather than a full parser, so their rows are marked `~heuristic`. The full matrix, the limits of each reader, and measurements on public repositories are in [Supported stacks](https://github.com/pavanyn2002/docugen/blob/master/docs/supported-stacks.md).
 
 An existing OpenAPI or Swagger spec is **cross-checked, never trusted**. Code is what runs; an annotation is a claim about the code that may have rotted. Endpoints present in code but missing from the spec, and spec entries with no handler behind them, are both reported.
 

@@ -1,4 +1,5 @@
 import fg from 'fast-glob';
+import { PYTHON_TEST_GLOBS } from '../test-sources.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
@@ -145,7 +146,7 @@ export async function extractFastApiEndpoints(args: {
   exclude: readonly string[];
 }): Promise<FastApiResult> {
   const files = (
-    await fg(['**/*.py'], { cwd: args.root, ignore: [...args.exclude], onlyFiles: true })
+    await fg(['**/*.py'], { cwd: args.root, ignore: [...args.exclude, ...PYTHON_TEST_GLOBS], onlyFiles: true })
   )
     .map(toPosix)
     .sort(compareStrings);

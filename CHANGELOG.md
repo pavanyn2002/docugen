@@ -2,15 +2,141 @@
 
 All notable changes to Docugen are documented here.
 
-## Unreleased
+## 1.3.0 — 2026-11-28
+
+### Added
+
+- **AI mode: `docgen document`.** Writes a guide under `docs/generated/guide/`:
+  product overview, architecture, a description beside every endpoint, table,
+  job and setting, step-by-step flows, security, local setup, and deployment.
+  Every sentence is `inferred`, cites the lines it was written from, is
+  compared with extracted facts, and is re-checked by a second model pass that
+  must judge it supported. Intent the code cannot show becomes a question in
+  the existing `ask` / `answer` queue. See `docs/ai-mode.md`.
+- **Cost controls for AI mode.** The plan and an input-token estimate are
+  printed before anything is sent; `--dry-run`, `--only`, `--limit` and
+  `--no-verify` bound a run; an estimate above `document.confirmAboveTokens`
+  needs `--yes`; unchanged units are reused; three backend failures in a row
+  stop the run.
+- **Staleness without a model.** Each guide unit records a hash of the files
+  it was written from. `check` reports the page and `sync` marks that part of
+  it when the code moves on.
+- **`docs/generated/tech-stack.md`**, written by `extract` with no model:
+  languages and declared runtime versions, frameworks and libraries with the
+  version each manifest declares, data stores, build and test tooling,
+  containers, CI and infrastructure. Every row links to the line it was read
+  from. Credentials embedded in dependency URLs are masked.
+- **`docgen audit-docs`.** Checks hand-written documentation against the code
+  and writes a review page. `--no-model` runs repository checks only. Exact
+  checks are `verified`, search-based ones are `unknown`, model findings are
+  `inferred` and gated on a real quote and a specific extracted fact.
+- New `document` configuration section.
+- **Schema reconciliation.** A table declared both in an ORM schema and in SQL
+  migrations is listed once when the two agree on its columns. When they
+  differ, both are kept and a `schema-migration-mismatch` finding names the
+  columns that exist on one side only. Previously every such table appeared
+  twice with an identical "may have drifted" warning.
 
 ### Changed
+
+- **Secret redaction is rebuilt in layers**, for `bootstrap`, `document` and
+  `audit-docs`. Files that exist to hold credentials are never read. Settings
+  files (YAML, JSON, properties, Terraform, XML, Dockerfiles, Compose, CI) are
+  default-deny: a value is kept only when it is harmless by shape. Source code
+  and prose mask literals governed by a credential, headers, command flags,
+  connection strings and generated-looking tokens. Every pattern is linear in
+  input length.
+- An environment variable default is printed on the config page only when it
+  is plainly harmless by shape; `DB_PASS`, connection strings and long numbers
+  are no longer printed.
+- `bootstrap` is no longer the only command that calls a model; the README and
+  command reference say which commands do.
+- A failed model CLI call reports what the CLI printed, not only
+  "Command failed".
+
+### Fixed
+
+- SQL migrations: `ALTER TABLE` with several actions in one statement
+  (`ADD COLUMN a, ADD COLUMN b`), `ADD` without `COLUMN`, `IF NOT EXISTS`,
+  column and table renames are all applied. Only the first action was read.
+
+## 1.2.0 — 2026-11-28
+
+### Added
+
+- Fastify, Koa and Hono endpoints, read from the TypeScript syntax tree: plugin
+  and sub-router prefixes across files, hooks and middleware, and
+  `@fastify/autoload` folder prefixes.
+- Drizzle tables and relations, Knex migrations folded in filename order, and
+  MikroORM entities.
+- Ruby on Rails: `config/routes.rb` (resources, nesting, namespaces, scopes),
+  `before_action` chains, `db/schema.rb`, ActiveJob / Sidekiq and `whenever`.
+- Laravel: route files (groups, prefixes, middleware, resources), migrations
+  folded into a final schema, queued jobs and the scheduler.
+- ASP.NET Core: attribute-routed controllers, minimal APIs including route
+  groups passed between files, `[Authorize]` / `RequireAuthorization()`,
+  EF Core entities, hosted services and Hangfire.
+
+- Flask endpoints: `@app.route` / `@bp.route` and the verb shortcuts, blueprint
+  prefixes resolved through `register_blueprint` in an application factory, and
+  stacked decorators such as `login_required` recorded as middleware.
+- Django REST Framework: router registrations are resolved to the actions the
+  ViewSet provably supports, including `@action` routes; generic views report
+  their real verbs; `permission_classes` are recorded as middleware.
+- Spring Boot: MVC controller mappings (class and method level, constants,
+  security annotations, `@RequestBody` types) and JPA entities, including
+  `@MappedSuperclass` inheritance.
+- Go: Gin, Echo, Fiber, chi and `net/http` routes, following route groups passed
+  between packages, with `Use(...)` middleware; GORM structs as schema.
+- SQLModel tables, Flask-SQLAlchemy models, SQLAlchemy 2.0 `Mapped[...]`
+  declarations with module-prefixed calls, and SQLAlchemy Core `Table(...)`
+  definitions.
+- Background jobs for Celery (tasks and beat schedules), RQ, APScheduler, and
+  Spring `@Scheduled` methods and Kafka / RabbitMQ / JMS / SQS listeners.
+- NestJS middleware bound in a module with `consumer.apply(...).forRoutes(...)`
+  is attached to the endpoints it covers.
+- About twenty more frameworks are recognised and named as unreadable instead
+  of producing silent empty pages (Koa, Hono, tRPC, GraphQL, TanStack Router,
+  Vue Router, Angular, SvelteKit, Remix, Rust and .NET web frameworks, and others).
+- Test sources are skipped by the Python, Java, Kotlin and Go readers, so stub
+  applications and entities declared in tests are not documented.
+- `docs/supported-stacks.md`: the full coverage matrix, each reader's limits,
+  and measured results on eighteen public repositories.
+
+### Changed
+
+- `zod` is upgraded to 4.x to pick up the fix for memory exhaustion on
+  oversized constrained collections. Generated output is unchanged.
 
 - Licensed the repository and npm package under MIT, replacing the TatvaOps-only
   internal-use restriction. Added a root license and aligned package metadata.
 
 ### Fixed
 
+- Dependency names are matched the way package indexes treat them: without
+  regard to case, and with `-`, `_` and `.` equivalent for Python. A repository
+  pinning `Flask==3.0.0` was reported as using no web framework.
+- Django models that inherit from an abstract base in another file are now
+  documented, with the inherited columns. Previously every such model was
+  dropped, which on a typical project is all of them.
+- Example `path(...)` lines inside a Python docstring are no longer read as
+  routes.
+- `bootstrap` keeps the first ten questions when a model returns more, instead
+  of discarding the whole card; the prompt now states the limits.
+- A technology proven by both a manifest and a config file is listed once.
+- A dependency name only proves a technology in its own ecosystem, and only
+  dependency tables of `pyproject.toml` and `Cargo.toml` are read. An npm
+  package named `flask`, or a Cargo feature named `flask`, no longer reports
+  the Python framework. Spring Boot is detected from Gradle builds.
+- SQLAlchemy columns take an explicit `Column('name', ...)` name; a subclass
+  sharing its parent's table is no longer listed as a table of its own.
+- Django managers, `TextChoices` classes and many-to-many fields are no longer
+  listed as columns; an optional trailing `/?` in a regex route is not printed
+  as part of the URL.
+- Paired SQL migrations no longer empty the schema: rollback files
+  (`.down.sql`, `.undo.sql`, `down/`) are ignored instead of replayed.
+- A `new Schema(...)` from a library other than Mongoose is no longer listed
+  as a collection, and MikroORM entities are no longer double-listed as TypeORM.
 - Human answer and requirement stores reject malformed fields and duplicate
   identities instead of silently discarding entries. Missing legacy metadata
   retains its existing defaults; explicitly invalid values fail with the file

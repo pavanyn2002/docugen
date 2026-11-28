@@ -2,7 +2,8 @@ import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { runExtraction } from '../pipeline.js';
 import { chunkSurfaces } from '../surface/chunk.js';
-import { resolveBackend, probeBackends } from '../agents/registry.js';
+import { resolveBackend } from '../agents/registry.js';
+import { assertInferenceAllowed, reportBackends } from './inference-policy.js';
 import { inferCards } from '../infer/cards.js';
 import { loadCards, saveCards } from '../infer/store.js';
 import { syncGenerated } from '../verify/write.js';
@@ -17,7 +18,6 @@ import type {
 } from '../types/entries.js';
 import { toPosix } from '../util/paths.js';
 import type { Logger } from '../util/logger.js';
-import { DocgenError } from '../util/errors.js';
 
 export interface BootstrapCommandOptions {
   readonly cwd: string;
@@ -103,29 +103,7 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     return;
   }
 
-  if (config.privacy.localOnly) {
-    throw new DocgenError({
-      code: 'inference-disabled-local-only',
-      message: 'Repository privacy policy is local-only, so no source may be sent to a model backend.',
-      remedy: 'Use static `docgen extract`, `index`, `sync`, and `check`; change privacy.localOnly only after an explicit data-governance decision.',
-    });
-  }
-  if (config.privacy.allowedModels !== undefined) {
-    if (config.infer.model === undefined) {
-      throw new DocgenError({
-        code: 'model-must-be-explicit',
-        message: 'Repository privacy policy defines allowedModels, but infer.model is not explicit.',
-        remedy: `Set infer.model to one of: ${config.privacy.allowedModels.join(', ')}.`,
-      });
-    }
-    if (!config.privacy.allowedModels.includes(config.infer.model)) {
-      throw new DocgenError({
-        code: 'model-not-allowed',
-        message: `Model '${config.infer.model}' is not allowed by repository privacy policy.`,
-        remedy: `Use one of: ${config.privacy.allowedModels.join(', ')}.`,
-      });
-    }
-  }
+  assertInferenceAllowed(config);
 
   const backend = await resolveBackend(config.infer.agent, config.privacy.allowedAgents);
   options.logger.heading(`Inferring with ${backend.name}`);
@@ -195,16 +173,5 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     options.logger.info(
       `\n  ${colors().dim('Next: run `docgen ask` to work through the open questions.')}`,
     );
-  }
-}
-
-async function reportBackends(logger: Logger, allowed: readonly string[], localOnly: boolean): Promise<void> {
-  logger.heading('Available backends');
-  for (const backend of await probeBackends()) {
-    const permitted = !localOnly && allowed.includes(backend.id);
-    const mark = backend.available && permitted ? colors().green(' ok') : colors().dim('  -');
-    logger.info(`  ${mark} ${backend.name}`);
-    if (!permitted) logger.info(`       ${colors().dim(localOnly ? 'blocked by local-only privacy policy' : 'blocked by provider allowlist')}`);
-    else if (!backend.available) logger.info(`       ${colors().dim(backend.setupHint)}`);
   }
 }

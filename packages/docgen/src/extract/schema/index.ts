@@ -8,9 +8,18 @@ import { mongooseProvider } from './mongoose.js';
 import { sqlDdlProvider } from './sql-ddl.js';
 import { typeormProvider, sequelizeProvider } from './decorated-orm.js';
 import { pythonModelsProvider } from './python-models.js';
+import { jpaProvider } from './jpa.js';
+import { gormProvider } from './gorm.js';
+import { drizzleGeneratedMigrationGlobs, drizzleProvider } from './drizzle.js';
+import { knexProvider } from './knex.js';
+import { mikroOrmProvider } from './mikro-orm.js';
+import { railsSchemaProvider, railsStructureSqlGlobs } from './rails-schema.js';
+import { laravelMigrationsProvider } from './laravel-migrations.js';
+import { efCoreProvider } from './efcore.js';
 import type { SchemaProvider } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
+import { reconcileWithMigrations } from './reconcile.js';
 
 /**
  * Every table and collection the repo defines.
@@ -22,11 +31,21 @@ import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
  */
 const PROVIDERS: readonly SchemaProvider[] = Object.freeze([
   prismaProvider,
+  // Before sql-ddl: drizzle-kit writes generated SQL that must not be read twice.
+  drizzleProvider,
+  // Also before sql-ddl: a Rails app can dump both schema.rb and structure.sql.
+  railsSchemaProvider,
+  knexProvider,
+  mikroOrmProvider,
   mongooseProvider,
   sqlDdlProvider,
   typeormProvider,
   sequelizeProvider,
   pythonModelsProvider,
+  jpaProvider,
+  gormProvider,
+  laravelMigrationsProvider,
+  efCoreProvider,
 ]);
 
 export const schemaExtractor: Extractor<SchemaEntry> = {
@@ -61,6 +80,18 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
         derivedMigrationGlobs.push('**/prisma/migrations/**');
       }
 
+      if (provider.id === 'rails-schema' && result.entries.length > 0) {
+        derivedMigrationGlobs.push(
+          ...(await railsStructureSqlGlobs({ root: context.root, exclude: context.config.effectiveExclude })),
+        );
+      }
+
+      if (provider.id === 'drizzle' && result.entries.length > 0) {
+        derivedMigrationGlobs.push(
+          ...(await drizzleGeneratedMigrationGlobs({ root: context.root, exclude: context.config.effectiveExclude })),
+        );
+      }
+
       if (result.entries.length === 0 && result.gaps.length === 0) continue;
 
       detected.push(provider.id);
@@ -77,7 +108,8 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
             'schema',
             'no-schema-source-detected',
             'No Prisma schema, Mongoose model, SQL migration, TypeORM entity, Sequelize model, ' +
-              'or Python model was found.',
+              'Drizzle table, Knex migration, MikroORM entity, Python model, JPA entity, GORM struct, Rails schema, ' +
+              'Laravel migration, or EF Core DbContext was found.',
           ),
         ],
         Date.now() - startedAt,
@@ -90,14 +122,15 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
         ? { ...entry, id: `${entry.id}@${workspace || '.'}`, workspace }
         : entry;
     });
-    const { deduped, duplicateGaps } = resolveDuplicates(scoped);
+    const reconciled = reconcileWithMigrations(scoped);
+    const { deduped, duplicateGaps } = resolveDuplicates(reconciled.entries);
 
     return {
       extractor: 'schema',
       applicable: true,
       detected: [...detected].sort(),
       entries: [...deduped].sort((a, b) =>compareStrings(a.name, b.name) ||compareStrings(a.id, b.id)),
-      gaps: [...gaps, ...duplicateGaps].sort(
+      gaps: [...gaps, ...reconciled.gaps, ...duplicateGaps].sort(
         (a, b) =>compareStrings(a.kind, b.kind) ||compareStrings((a.source?.file ?? ''), b.source?.file ?? '') ||compareStrings(a.message, b.message),
       ),
       skips,

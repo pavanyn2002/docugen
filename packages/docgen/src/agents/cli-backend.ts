@@ -80,9 +80,7 @@ export function createCliBackend(spec: CliBackendSpec): AgentBackend {
                 ok: false,
                 reason: timedOut
                   ? `${spec.name} timed out after ${request.timeoutMs}ms`
-                  : `${spec.name} failed: ${describeUnknownError(error)}${
-                      stderr.trim().length > 0 ? ` — ${stderr.trim().slice(0, 300)}` : ''
-                    }`,
+                  : `${spec.name} failed: ${describeUnknownError(error)}${failureDetail(stderr, stdout)}`,
               });
               return;
             }
@@ -184,4 +182,14 @@ export function pickExecutable(output: string, platform: string = process.platfo
 
   const runnable = candidates.filter((candidate) => path.extname(candidate).length > 0);
   return runnable.find((candidate) => path.extname(candidate).toLowerCase() === '.exe') ?? runnable[0];
+}
+
+/**
+ * What the CLI said when it failed. Usually on stderr, but a coding CLI in
+ * print mode reports quota and sign-in problems on stdout, and without that
+ * line the only message left is "Command failed".
+ */
+function failureDetail(stderr: string, stdout: string): string {
+  const detail = stderr.trim().length > 0 ? stderr.trim() : stdout.trim();
+  return detail.length === 0 ? '' : ` — ${detail.replace(/\s+/g, ' ').slice(0, 300)}`;
 }

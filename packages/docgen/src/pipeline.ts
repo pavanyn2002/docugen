@@ -6,6 +6,8 @@ import { getExtractors, getUnimplementedIds } from './extract/registry.js';
 import { scopeExtractResult, type ExtractorContext } from './extract/types.js';
 import { detectStack } from './detect/stack.js';
 import type { StackReport } from './detect/stack.js';
+import { buildInventory } from './detect/inventory.js';
+import type { Inventory } from './detect/inventory.js';
 import { resolveCommitInfo } from './util/git.js';
 import { ENGINE_VERSION } from './util/version.js';
 import type { Logger } from './util/logger.js';
@@ -34,6 +36,11 @@ export interface RunResult {
    * that is indistinguishable from a repo with nothing to document.
    */
   readonly stack: StackReport;
+  /**
+   * Languages, versions, tooling and infrastructure read from manifests and
+   * build files. Optional so a run assembled by hand still renders.
+   */
+  readonly inventory?: Inventory;
   /** Results keyed by extractor id, for extractors that ran. */
   readonly results: ReadonlyMap<ExtractorId, ExtractResult>;
   /** Portable graph projection of the static facts. Not yet used by renderers. */
@@ -86,6 +93,13 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
   for (const tech of stack.unsupported) {
     logger.debug(`detected but unsupported: ${tech.name} (${tech.evidence.file})`);
   }
+
+  const inventory = await buildInventory({
+    root: config.root,
+    include: config.include,
+    exclude: config.effectiveExclude,
+    stack,
+  });
 
   const extractorContext: ExtractorContext = {
     root: config.root,
@@ -146,6 +160,7 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
     },
     config,
     stack,
+    inventory,
     results,
     graph,
     symbolAdapters: symbolRun.adapters,

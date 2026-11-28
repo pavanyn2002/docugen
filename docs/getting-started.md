@@ -120,7 +120,9 @@ npx @pavanyn/docugen sync    # after any code change — free
 npx @pavanyn/docugen check   # CI gate: fails if the docs are stale — free
 ```
 
-`sync` re-renders everything from the current code and the committed cards. It does **not** re-infer, so it costs nothing. Only `bootstrap` calls a model, and only for surfaces whose code actually changed.
+`sync` re-renders everything from the current code and the committed cards. It does **not** re-infer, so it costs nothing. Only `bootstrap` and `document` call a model, and only for what actually changed.
+
+To go beyond per-surface behaviour and have the overview, architecture, setup and per-endpoint descriptions written too, see [AI mode](ai-mode.md).
 
 ## 8. Make it stick
 

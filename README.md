@@ -10,6 +10,7 @@ Answering a question is one command. That answer becomes permanent, and the ques
 npx @pavanyn/docugen init        # tell the coding agent in this repo about it
 npx @pavanyn/docugen extract     # structure — free, no model, no network
 npx @pavanyn/docugen bootstrap   # behaviour — uses a coding CLI you already have
+npx @pavanyn/docugen document    # AI mode: overview, architecture, descriptions, setup
 npx @pavanyn/docugen ask --mine  # the questions waiting on you
 npx @pavanyn/docugen security scan  # offline dependency provenance checks
 ```
@@ -37,6 +38,8 @@ The static lane is forbidden by an enforced import boundary from ever reaching a
 | Guide | For |
 |---|---|
 | [Getting started](docs/getting-started.md) | Your first run, in about five minutes |
+| [Supported stacks](docs/supported-stacks.md) | Which languages and frameworks are read, and how accurately |
+| [AI mode](docs/ai-mode.md) | The written guide: what it produces, how each sentence is checked, what it costs |
 | [The trust model](docs/trust-model.md) | Why the badges matter and what each one guarantees |
 | [Command reference](docs/commands.md) | Every command, every flag |
 | [For developers](docs/for-developers.md) | The daily loop: answering questions without writing docs |
@@ -49,6 +52,18 @@ The static lane is forbidden by an enforced import boundary from ever reaching a
 | [Rolling out across repos](docs/rollout.md) | Handing this to a team and many repositories |
 | [Troubleshooting](docs/troubleshooting.md) | When something looks wrong |
 
+## What it reads
+
+JavaScript and TypeScript (Express, Fastify, Koa, Hono, NestJS, Next.js, React
+Router), Python (FastAPI, Flask, Django, Django REST Framework), Java and Kotlin
+(Spring Boot), Go (Gin, Echo, Fiber, chi), Ruby (Rails), PHP (Laravel) and C#
+(ASP.NET Core), with the ORMs that go with them: Prisma, Drizzle, Knex, TypeORM,
+MikroORM, Sequelize, Mongoose, SQLAlchemy, SQLModel, Django models, JPA, GORM,
+Rails schema, Laravel migrations, EF Core and plain SQL migrations. A framework it recognises but cannot read is named in
+the output rather than left as an empty page.
+[Supported stacks](docs/supported-stacks.md) has the full matrix and the
+measured results on eighteen public repositories.
+
 ## What it produces
 
 ```
@@ -60,6 +75,9 @@ docs/
     schema.md           tables, fields, relations, indexes
     jobs.md             crons, queue consumers, scheduled tasks
     config.md           env vars: where read, where declared
+    tech-stack.md       languages, frameworks and versions, tooling, infrastructure
+    guide/              AI mode: overview, architecture, API and data guides,
+                        flows, security, setup, deployment (inferred)
     behaviour.md        what each surface does (inferred)
     behaviour/          one page per screen, endpoint group, or job
     requirements.md     what a developer confirmed (verified)
@@ -67,6 +85,7 @@ docs/
     traceability.md     requirement → test, and what is not covered
     diagrams/           sitemap, ERD, modules, integrations (Mermaid)
   .cards/               model output (data, regenerated)
+  .narrative/           AI-mode units behind the guide (data, regenerated)
   .answers/             developer answers (ground truth, never regenerated)
   .requirements/        triaged decisions (ground truth, never regenerated)
   .security/            deterministic CycloneDX dependency inventory
@@ -122,7 +141,7 @@ under generic configuration names.
 ## Guarantees
 
 - **Deterministic.** Same evidence in, same bytes out. Sorting is locale-independent, paths are POSIX, line endings are LF, and generated pages carry a canonical evidence fingerprint instead of a self-referential commit hash. Feature dates still come from Git. The source suite runs across Windows, Linux, and macOS on current toolchain runtimes, and the packed CLI is separately exercised on the minimum supported Node 20.11 runtime.
-- **Two lanes, never mixed.** `extract`, `report`, `sync`, `check`, `trace`, `status` and `fleet` make no network call and cost nothing. `bootstrap` is the only command that calls a model, and it says so before it runs.
+- **Two lanes, never mixed.** `extract`, `report`, `sync`, `check`, `trace`, `status` and `fleet` make no network call and cost nothing. Only `bootstrap`, `document` and `audit-docs` call a model, and each prints what it will send and an estimate before it does; `audit-docs --no-model` sends nothing.
 - **Graph-grounded inference.** `bootstrap` gives the model only a bounded, extracted-only neighborhood for one surface plus line-numbered source excerpts. Citations to files or lines the model did not receive are rejected instead of published.
 - **No secrets.** `.env` values are never read or recorded — only variable names and where they are used. Secret-like or recognizable credential-shaped literal source defaults are discarded before evidence or documentation is built.
 - **Never fabricates.** Anything static analysis cannot establish is recorded as a gap. Anything the model cannot establish becomes a question. Neither is filled with a plausible value.
