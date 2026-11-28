@@ -14,6 +14,8 @@ import {
   stripGoComments,
 } from '../go-source.js';
 import { joinPath } from './paths.js';
+import { GoConstantTable, readGoConstants } from './go-constants.js';
+import type { GoConstantFile } from './go-constants.js';
 import { evaluateGoRouteGraph, GO_FRAMEWORK_IMPORTS, goDirOf } from './go-routes.js';
 import type { GoFileAnalysis, GoFramework, RawGoRoute } from './go-routes.js';
 
@@ -72,15 +74,23 @@ export function analyseGoFile(file: string, rawContents: string): GoFileAnalysis
   };
 }
 
-/** Evaluate analysed files into endpoint entries. Pure: no file system. */
-export function evaluateGoRoutes(analyses: readonly GoFileAnalysis[]): {
+/**
+ * Evaluate analysed files into endpoint entries. Pure: no file system.
+ *
+ * `constants` are the string constants of every Go file in the repository,
+ * router-importing or not; without them only the analysed files' own are known.
+ */
+export function evaluateGoRoutes(
+  analyses: readonly GoFileAnalysis[],
+  constants: readonly GoConstantFile[] = analyses.map((analysis) => readGoConstants(analysis.file, analysis.stripped)),
+): {
   entries: readonly EndpointEntry[];
   gaps: readonly Gap[];
 } {
   const ordered = [...analyses].sort((a, b) => compareStrings(a.file, b.file));
-  const { routes, gaps } = evaluateGoRouteGraph(ordered);
+  const { routes, gaps } = evaluateGoRouteGraph(ordered, new GoConstantTable(constants));
 
-  const entries = collapseTrailingSlashTwins(routes).map((route): EndpointEntry => {
+  const entries = collapseTrailingSlashTwins(dropHelperTwins(routes)).map((route): EndpointEntry => {
     const fullPath = joinPath('', route.rawPath);
     return {
       id: `endpoint:${route.method}:${fullPath}`,
@@ -104,7 +114,7 @@ export function evaluateGoRoutes(analyses: readonly GoFileAnalysis[]): {
         compareStrings(a.source.file, b.source.file) ||
         (a.source.line ?? 0) - (b.source.line ?? 0),
     ),
-    gaps: [...gaps].sort(
+    gaps: uniqueGaps(gaps).sort(
       (a, b) =>
         compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
         (a.source?.line ?? 0) - (b.source?.line ?? 0) ||
@@ -126,6 +136,9 @@ export async function extractGoEndpoints(args: {
   if (files.length === 0) return EMPTY;
 
   const analyses: GoFileAnalysis[] = [];
+  // Constants come from every file: PhotoPrism's `config.ApiUri` lives in a
+  // package that imports no router, yet names the prefix of the whole API.
+  const constants: GoConstantFile[] = [];
   for (const relative of files) {
     let contents: string;
     try {
@@ -135,16 +148,46 @@ export async function extractGoEndpoints(args: {
     }
     const analysis = analyseGoFile(relative, contents);
     if (analysis !== undefined) analyses.push(analysis);
+    constants.push(readGoConstants(relative, analysis?.stripped ?? contents));
   }
   if (analyses.length === 0) return EMPTY;
 
-  const { entries, gaps } = evaluateGoRoutes(analyses);
+  const { entries, gaps } = evaluateGoRoutes(analyses, constants);
   // A router import with no registration at all (a middleware package, say) is
   // not an endpoint source; reporting it as one would produce an empty section.
   if (entries.length === 0 && gaps.length === 0) return EMPTY;
 
   const frameworks = [...new Set(analyses.flatMap((analysis) => analysis.frameworks))].sort(compareStrings);
   return { found: true, entries, gaps, frameworks };
+}
+
+/**
+ * A registration function reached twice — once per router handed to it, or
+ * once from its caller and once more on its own — reports the same computed
+ * path twice. One gap per kind, site and message is enough.
+ */
+function uniqueGaps(gaps: readonly Gap[]): Gap[] {
+  const seen = new Set<string>();
+  return gaps.filter((gap) => {
+    const key = [gap.kind, gap.source?.file ?? '', gap.source?.line ?? 0, gap.message].join('\u0000');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * A route whose path went through a helper read as the identity, landing on
+ * the same method and path as one written plainly, is that helper's other
+ * case — PhotoPrism registers `/sw.js` and, only `if conf.BaseUri("") != ""`,
+ * `conf.BaseUri("/sw.js")` again under the configured base path. Reporting the
+ * pair as competing handlers would be a finding the code does not support; the
+ * plain route is kept and the helper site keeps its `go-route-path-helper` gap.
+ */
+function dropHelperTwins(routes: readonly RawGoRoute[]): readonly RawGoRoute[] {
+  const keyOf = (route: RawGoRoute): string => `${route.method}\u0000${joinPath('', route.rawPath)}\u0000${route.resolved}`;
+  const plain = new Set(routes.filter((route) => route.viaHelper !== true).map(keyOf));
+  return routes.filter((route) => route.viaHelper !== true || !plain.has(keyOf(route)));
 }
 
 /**

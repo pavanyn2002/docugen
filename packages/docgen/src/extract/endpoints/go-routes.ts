@@ -9,6 +9,7 @@ import {
   matchingClose,
   resolveGoImportDir,
 } from '../go-source.js';
+import { GoConstantTable } from './go-constants.js';
 import { joinPath } from './paths.js';
 import type { GoCall, GoFunction, GoSpan } from '../go-source.js';
 
@@ -83,6 +84,8 @@ export interface RawGoRoute {
   readonly handler?: SourceRef;
   /** False when the router this was registered on could not be traced to where it is served. */
   readonly resolved: boolean;
+  /** The route's own path went through a helper call docgen read as returning its argument. */
+  readonly viaHelper?: boolean;
 }
 
 /** One middleware attached to a router, with the limits on where it applies. */
@@ -135,6 +138,7 @@ interface PendingRoute {
   readonly handler?: SourceRef;
   /** The entry function whose evaluation registered it. */
   readonly entry: string;
+  readonly viaHelper: boolean;
 }
 
 interface Context {
@@ -145,7 +149,10 @@ interface Context {
   readonly stack: ReadonlySet<string>;
 }
 
-export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
+export function evaluateGoRouteGraph(
+  analyses: readonly GoFileAnalysis[],
+  constants: GoConstantTable = new GoConstantTable([]),
+): {
   routes: readonly RawGoRoute[];
   gaps: readonly Gap[];
 } {
@@ -231,6 +238,39 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         };
         shared.set(sharedKey(analysis.dir, `.${name}`), { root, prefix: '', middleware: [], resolved: false, framework, shared: true });
       }
+    }
+    // `var APIv1 *gin.RouterGroup`: a package variable declared with only a
+    // type, filled in by an assignment in another function and read by a
+    // third. PhotoPrism builds its whole REST API this way —
+    // `APIv1 = router.Group(...)` in start.go, `api.GetAlbums(APIv1)` in
+    // routes.go — so without this every API route lost its prefix. Untraced
+    // until an evaluated `APIv1 = ...` replaces it.
+    const typedVars: { name: string; type: string; index: number }[] = [];
+    for (const match of analysis.masked.matchAll(/^var[ \t]+([A-Za-z_]\w*)[ \t]+(\*?[A-Za-z_]\w*\.[A-Za-z_]\w*)[ \t]*$/gm)) {
+      typedVars.push({ name: match[1] as string, type: match[2] as string, index: match.index });
+    }
+    for (const block of analysis.masked.matchAll(/^var[ \t]*\(/gm)) {
+      const open = block.index + block[0].length - 1;
+      const close = matchingClose(analysis.masked, open);
+      if (close === -1) continue;
+      const body = analysis.masked.slice(open + 1, close);
+      for (const match of body.matchAll(/^[ \t]*([A-Za-z_]\w*)[ \t]+(\*?[A-Za-z_]\w*\.[A-Za-z_]\w*)[ \t]*$/gm)) {
+        typedVars.push({ name: match[1] as string, type: match[2] as string, index: open + 1 + match.index });
+      }
+    }
+    for (const { name, type, index } of typedVars) {
+      if (!ROUTER_TYPE.test(type)) continue;
+      const framework = frameworkOfType(analysis, type);
+      if (framework === undefined) continue;
+      const root = newRoot();
+      root.untraced = {
+        kind: 'go-route-group-unresolved',
+        message:
+          `Routes are registered on the router held in the package variable '${name}', which docgen could not trace ` +
+          'back to an engine, so their prefix and middleware are unknown.',
+        source: sourceAt(analysis, index),
+      };
+      shared.set(sharedKey(analysis.dir, name), { root, prefix: '', middleware: [], resolved: false, framework, shared: true });
     }
     const constructed = new RegExp(
       `(?:^var\\s+([A-Za-z_]\\w*)[^=\\n]*=|\\.([A-Za-z_]\\w*)\\s*=|\\b([A-Za-z_]\\w*)\\s*:)\\s*([A-Za-z_]\\w*)\\.(?:${constructorAlternation})\\s*\\(`,
@@ -371,16 +411,29 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         mount(call, receiverState, call.args[0], call.args[1]);
         continue;
       }
-      if (call.receiver !== undefined && (VERBS.has(call.name) || TITLE_VERBS.has(call.name))) {
+      // chi's `Match(rctx, method, path)` is a lookup, not a registration.
+      if (call.name === 'Match' && receiverState !== undefined && (receiverState.framework === 'gin' || receiverState.framework === 'echo')) {
+        registerMatch(call, receiverState);
+        continue;
+      }
+      // `api.Options(APIv1)` in PhotoPrism: a function of another package of
+      // the repository that happens to share a verb's name. A package is never
+      // a router, so it is followed like any function handed one.
+      const packageCall =
+        receiverState === undefined &&
+        call.receiver !== undefined &&
+        analysis.imports.has(call.receiver) &&
+        frameworkOf(analysis, call.receiver) === undefined;
+      if (!packageCall && call.receiver !== undefined && (VERBS.has(call.name) || TITLE_VERBS.has(call.name))) {
         registerVerb(call, receiverState);
         continue;
       }
-      if (HANDLE_NAMES.has(call.name)) {
+      if (!packageCall && HANDLE_NAMES.has(call.name)) {
         registerHandle(call, receiverState);
         continue;
       }
       if ((call.name === 'Any' || call.name === 'All') && receiverState !== undefined) {
-        const literal = call.args[0] === undefined ? undefined : goStringLiteral(text(call.args[0]));
+        const literal = call.args[0] === undefined ? undefined : constants.evaluate(text(call.args[0]), analysis, { helpers: true })?.value;
         gap(
           'go-route-any-method',
           `${call.receiver ?? ''}.${call.name}(${literal === undefined ? '...' : `"${joinPath(receiverState.prefix, literal)}"`}) ` +
@@ -393,6 +446,82 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
       if (state === undefined && !followRegistration(call)) evaluateInCallOrder(call);
     }
     bindFieldsBefore(span.end);
+
+    /**
+     * The value of a path argument: a literal, a string constant, a `+` of
+     * those, or a one-argument call around one — PhotoPrism wraps every
+     * top-level path in `conf.BaseUri(...)`, which prepends a base path only
+     * when one is configured. What such a helper does is not visible here, so
+     * the path is documented as its argument and a gap says so.
+     */
+    function pathOf(call: GoCall, arg: GoSpan): string | undefined {
+      return pathValue(call, arg)?.value;
+    }
+
+    function pathValue(call: GoCall, arg: GoSpan): { value: string; viaHelper: boolean } | undefined {
+      const resolved = constants.evaluate(text(arg), analysis, { helpers: true });
+      if (resolved === undefined) return undefined;
+      if (resolved.helpers.length > 0) {
+        const helpers = [...new Set(resolved.helpers)].map((name) => `${name}(...)`).join(', ');
+        gap(
+          'go-route-path-helper',
+          `${call.receiver === undefined ? '' : `${call.receiver}.`}${call.name}(${text(arg).trim()}, ...) builds its path with ${helpers}, ` +
+            `which docgen read as returning "${resolved.value}" unchanged; anything it adds at run time (a configured ` +
+            'base path, say) is missing from the documented path.',
+          analysis,
+          call.nameStart,
+        );
+      }
+      return { value: resolved.value, viaHelper: resolved.helpers.length > 0 };
+    }
+
+    /** Gin and Echo `Match([]string{"GET", "HEAD"}, "/p", h)`: one route per listed method. */
+    function registerMatch(call: GoCall, receiverState: RouterState): void {
+      const [methodsArg, pathArg] = call.args;
+      if (methodsArg === undefined || pathArg === undefined) return;
+      const label = `${call.receiver ?? ''}.${call.name}(${text(methodsArg).trim()}, ...)`;
+      const methods = constants.evaluateStringSlice(localSlice(methodsArg) ?? text(methodsArg), analysis);
+      if (methods === undefined) {
+        gap(
+          'go-route-method-unresolved',
+          `${label} registers a route for a list of HTTP methods docgen could not read, so it is not documented.`,
+          analysis,
+          call.nameStart,
+        );
+        return;
+      }
+      const upper = [...new Set(methods.map((method) => method.toUpperCase()))];
+      const unlisted = upper.filter((method) => !VERBS.has(method));
+      if (unlisted.length > 0) {
+        gap(
+          'go-route-method-unlisted',
+          `${label} also answers ${unlisted.join(', ')}, which docgen does not list as endpoints.`,
+          analysis,
+          call.nameStart,
+        );
+      }
+      for (const method of upper) {
+        if (VERBS.has(method)) emit(call, receiverState, method as HttpMethod, pathArg, call.args.slice(2));
+      }
+    }
+
+    /**
+     * `methods := []string{...}` earlier in the same function, for a `Match`
+     * handed a local: PhotoPrism's `/api/v1/echo`. Read as straight-line code,
+     * so the last such assignment before the call wins.
+     */
+    function localSlice(arg: GoSpan): string | undefined {
+      const name = text(arg).trim();
+      if (!/^[A-Za-z_]\w*$/.test(name)) return undefined;
+      const body = context.owner.fn.body;
+      const before = masked.slice(body.start, arg.start);
+      const assignments = [...before.matchAll(new RegExp(`(?:^|[^\\w.])${name}\\s*:?=\\s*\\[\\]\\s*string\\s*\\{`, 'g'))];
+      const last = assignments[assignments.length - 1];
+      if (last === undefined) return undefined;
+      const open = body.start + last.index + last[0].length - 1;
+      const close = matchingClose(masked, open);
+      return close === -1 || close > arg.start ? undefined : stripped.slice(masked.lastIndexOf('[', open), close + 1);
+    }
 
     /** A router produced by this call: a constructor, a sub-group, or a function returning one. */
     function stateOfCall(call: GoCall): RouterState | undefined {
@@ -415,7 +544,7 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         if (first === undefined || /^\s*func\b/.test(masked.slice(first.start, first.end))) {
           return { ...derived, prefix: base.prefix, middleware: [...base.middleware] };
         }
-        const literal = goStringLiteral(text(first));
+        const literal = pathOf(call, first);
         if (literal === undefined) {
           gap(
             'go-route-path-unresolved',
@@ -465,13 +594,23 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
     function assignIfBound(call: GoCall, bound: RouterState): void {
       // Only when the call is the whole right-hand side: `x := r.Group("/a").Use(m)` binds something else.
       if (/^\s*\./.test(masked.slice(call.close + 1, call.close + 40))) return;
-      const target = /(?:^|[\s;{(])([A-Za-z_][\w.]*)\s*:?=\s*$/.exec(masked.slice(Math.max(span.start, call.start - 120), call.start))?.[1];
+      const assignment = /(?:^|[\s;{(])([A-Za-z_][\w.]*)\s*(:?)=\s*$/.exec(masked.slice(Math.max(span.start, call.start - 120), call.start));
+      const target = assignment?.[1];
       if (target === undefined) return;
+      const before = env.get(target);
       env.set(target, bound);
       // `s.api = s.router.Group("/api")`: other methods read the field too.
       if (target.includes('.')) {
         bound.shared = true;
         shared.set(sharedKey(analysis.dir, `.${target.split('.').pop() ?? ''}`), bound);
+        return;
+      }
+      // `APIv1 = router.Group("/api/v1")`: a plain `=` to a package variable,
+      // not shadowed by a local or a parameter, fills it for every reader.
+      const key = sharedKey(analysis.dir, target);
+      if (assignment?.[2] === '' && shared.has(key) && (before === undefined || before.shared === true)) {
+        bound.shared = true;
+        shared.set(key, bound);
       }
     }
 
@@ -534,7 +673,7 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         }
         return;
       }
-      const literal = prefixOverride ?? (prefixArg === undefined ? undefined : goStringLiteral(text(prefixArg)));
+      const literal = prefixOverride ?? (prefixArg === undefined ? undefined : pathOf(call, prefixArg));
       if (literal === undefined) {
         gap(
           'go-route-path-unresolved',
@@ -600,12 +739,24 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
       const routerState = receiverState ?? (registersOnDefaultMux ? defaultMux() : undefined);
       const first = call.args[0];
       if (routerState === undefined || first === undefined) return;
-      const literal = goStringLiteral(text(first));
+      const literal = pathOf(call, first);
 
       // Gin `Handle("GET", "/p", h)`, chi `Method("GET", "/p", h)`, Echo `Add("GET", "/p", h)`.
       const second = call.args[1];
       if (literal !== undefined && VERBS.has(literal.toUpperCase()) && call.args.length >= 3 && second !== undefined) {
         emit(call, routerState, literal.toUpperCase() as HttpMethod, second, call.args.slice(2));
+        return;
+      }
+      // Gin `Handle(header.MethodPropfind, path, h)`: a WebDAV or other
+      // extension method, now that `header.MethodPropfind` resolves. Not a path.
+      if (literal !== undefined && /^[A-Z]+$/.test(literal) && call.args.length >= 3 && call.name !== 'HandleFunc') {
+        gap(
+          'go-route-method-unlisted',
+          `${call.receiver ?? ''}.${call.name}("${literal}", ${second === undefined ? '' : text(second).trim()}, ...) registers the ` +
+            `${literal} method, which docgen does not list as an endpoint.`,
+          analysis,
+          call.nameStart,
+        );
         return;
       }
       if (call.name === 'Add') return;
@@ -648,8 +799,8 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
     }
 
     function emit(call: GoCall, routerState: RouterState, method: HttpMethod, pathArg: GoSpan, handlers: readonly GoSpan[]): void {
-      const literal = goStringLiteral(text(pathArg));
-      if (literal === undefined) {
+      const resolved = pathValue(call, pathArg);
+      if (resolved === undefined) {
         gap(
           'go-route-path-unresolved',
           `The path of ${call.receiver ?? ''}.${call.name}(${text(pathArg).trim()}, ...) is computed, so the route is not documented.`,
@@ -658,10 +809,17 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         );
         return;
       }
-      pushRoute(call, routerState, method, literal, handlers);
+      pushRoute(call, routerState, method, resolved.value, handlers, resolved.viaHelper);
     }
 
-    function pushRoute(call: GoCall, routerState: RouterState, method: HttpMethod, routePath: string, handlers: readonly GoSpan[]): void {
+    function pushRoute(
+      call: GoCall,
+      routerState: RouterState,
+      method: HttpMethod,
+      routePath: string,
+      handlers: readonly GoSpan[],
+      viaHelper = false,
+    ): void {
       // Gin and Fiber take (middleware..., handler); Echo takes (handler, middleware...).
       const framework = routerState.framework ?? (analysis.frameworks.length === 1 ? analysis.frameworks[0] : undefined);
       const handlerFirst = framework === 'echo';
@@ -677,6 +835,7 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         source: sourceAt(analysis, call.nameStart),
         ...(handler === undefined ? {} : { handler }),
         entry: context.entry,
+        viaHelper,
       });
     }
 
@@ -898,6 +1057,7 @@ export function evaluateGoRouteGraph(analyses: readonly GoFileAnalysis[]): {
         source: route.source,
         ...(route.handler === undefined ? {} : { handler: route.handler }),
         resolved: route.resolved && placement.resolved,
+        ...(route.viaHelper ? { viaHelper: true } : {}),
       });
     }
   }

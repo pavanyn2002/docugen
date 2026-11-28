@@ -377,7 +377,13 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
 
     const addField = (field: GormRawField, from: GormFileParse, prefix: string, depth: number): void => {
       const settings = tagSettings(field.gormTag);
-      if ([...settings.keys()].some((name) => name === '-' || name.startsWith('-'))) return;
+      // GORM v2 permissions: `-` and `-:all` mean the field is never read,
+      // written or migrated. `-:migration` only keeps AutoMigrate from
+      // creating it — PhotoPrism tags 25 of its associations that way to stop
+      // GORM adding foreign-key constraints — and `->` / `<-` limit reads and
+      // writes; all of these are still columns or relations of the model.
+      const ignored = settings.get('-');
+      if (ignored === '' || ignored?.toLowerCase() === 'all') return;
 
       // A field tagged `embedded` is not a column; the fields of its struct
       // are, each under the `embeddedPrefix` when one is given.
