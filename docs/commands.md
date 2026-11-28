@@ -300,7 +300,7 @@ Always exits 0. Findings are observations for a human to judge, not failures. Th
 
 ## `docgen bootstrap`
 
-**The only command that costs money.** Infers a feature card per surface using a coding CLI you have already signed in to.
+**One of the three commands that call a model**, with `document` and `audit-docs`. Infers a feature card per surface using a coding CLI you have already signed in to.
 
 ```bash
 docgen bootstrap --dry-run     # what would run, and which backends exist
@@ -349,6 +349,72 @@ Note that the cache key does **not** include the backend, so switching from Code
 An explicitly configured backend that is unavailable is an error, never a silent downgrade — switching models changes both what the documentation says and what it costs.
 
 Also refreshes the static pages, so the run leaves the repo passing `docgen check`.
+
+---
+
+## `docgen document`
+
+**AI mode. Calls a model.** Writes the guide under `docs/generated/guide/`: a product overview, architecture, a description beside every endpoint, table, job and setting, key flows, security, setup and deployment. See [AI mode](ai-mode.md) for what each page holds and how a sentence gets onto one.
+
+```bash
+docgen document --dry-run            # the plan and its estimated cost; calls nothing
+docgen document --only overview,api  # some pages
+docgen document --limit 5            # the first five units that need writing
+docgen document                      # everything
+```
+
+| Flag | Effect |
+|---|---|
+| `--dry-run` | Print the plan, the number of model calls and the token estimate. No model call, nothing written. |
+| `--only <pages>` | Comma-separated pages: `overview`, `architecture`, `api`, `data-model`, `jobs`, `configuration`, `flows`, `security`, `setup`, `deployment`. Other pages keep what is stored. |
+| `--limit <n>` | Write only the first N units that need writing. The rest keep what is stored. |
+| `--force` | Rewrite every unit, even ones whose inputs are unchanged. |
+| `--no-verify` | Skip the second pass that re-checks every statement. Halves the cost; the pages then say their statements were not cross-checked. |
+| `--yes` | Proceed when the estimate is above `document.confirmAboveTokens`. |
+
+**Two calls per unit.** One writes; a second, shown the same excerpts, must judge each statement supported by the lines it cites. A statement is removed if it cites a line the model was not shown, disagrees with the extracted endpoints, or is not judged supported. If the second call cannot run, nothing from that unit is published.
+
+**Cost control.** The plan and an input-token estimate are printed before anything is sent. A run estimated above `document.confirmAboveTokens` (400,000 by default) stops with `document-cost-unconfirmed` unless `--yes` is given. After three backend failures in a row the rest of the run is not attempted.
+
+**Caching.** A unit is rewritten only when what it would be shown changed: its source excerpts, the extracted facts, the recorded answers, the prompt version, the configured model, or the set of extracted endpoints and their guards. Unchanged units cost nothing. A unit whose rewrite fails keeps what was stored for it.
+
+**Staleness without a model.** Each unit records a hash of every file it was written from. `check` reports a guide page as changed when one of those files changes, and `sync` adds a warning to that part of the page until `document` rewrites it.
+
+Stored units live in `docs/.narrative/`, one YAML file per unit, each with a digest of its contents. A file edited by hand no longer matches its digest and is regenerated on the next run instead of being published.
+
+Honours `privacy.localOnly`, `privacy.allowedAgents`, `privacy.allowedModels` and `privacy.redactSecrets`. Uses the backend, model and timeout from `infer`.
+
+Leaves the repo passing `docgen check`.
+
+---
+
+## `docgen audit-docs`
+
+**Checks the documentation you already wrote against the code.** Writes `docs/generated/guide/existing-docs-review.md`. Never edits your documents.
+
+```bash
+docgen audit-docs --no-model   # repository checks only; sends nothing
+docgen audit-docs --dry-run    # what would be sent, and the estimate
+docgen audit-docs              # adds a model pass over each document
+```
+
+| Flag | Effect |
+|---|---|
+| `--no-model` | Repository checks only. No model call, and the privacy policy is not consulted because nothing is sent. |
+| `--paths <globs>` | Documents to check. Defaults to `README*`, `CONTRIBUTING*`, root `*.md` and `docs/**`, at the root and in each workspace. |
+| `--limit <n>` | Send at most N documents to the model; the rest get repository checks only. |
+| `--dry-run` | Print the plan and the token estimate. Nothing is sent or written. |
+| `--yes` | Proceed when the estimate is above `document.confirmAboveTokens`. |
+
+Findings come in three strengths, shown on each line:
+
+| Badge | Source | Example |
+|---|---|---|
+| `verified` | An exact repository check | A relative link or `./path` that is not on disk; an `npm run` script or `make` target nothing defines |
+| `unknown` | A repository search that found nothing | An endpoint extraction did not find; an environment variable that appears nowhere else |
+| `inferred` | The model, gated | A statement that contradicts an extracted fact |
+
+A model finding is kept only when its quote is on the line it cites and it names a specific extracted fact. Generated files and docgen's own stores are never audited. A document with no findings has not been shown to be correct.
 
 ---
 

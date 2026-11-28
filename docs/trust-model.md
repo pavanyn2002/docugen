@@ -30,6 +30,24 @@ The model could not determine this from the code, so it recorded a question inst
 
 **What it guarantees:** nothing was invented. The gap is visible and named, with an explanation of why it could not be established, and usually a short list of likely answers.
 
+## Verified, but read heuristically
+
+Not every `verified` row is read with the same precision. JavaScript and
+TypeScript are read from the compiler's syntax tree. Python, Java, Kotlin, Go,
+Ruby, PHP and C# are read by pattern matching over the source, because docgen does not carry a
+full parser for them.
+
+Those rows are marked `~heuristic` next to their source link. They are still in
+the verified lane: no model produced them, and each one links to the line it
+was read from. But the reader can misjudge an unusual declaration, so the first
+time you rely on a heuristic row, click through and check it. Where a heuristic
+reader meets something it cannot prove, such as a route path built at runtime,
+it records a gap under **Not determined** instead of a value.
+
+## The guide is inferred, even after checking
+
+AI mode (`docgen document`) writes prose: what an endpoint does, how the parts fit. Each sentence cites the lines it was written from, is compared with extracted facts, and is re-checked by a second model pass that must judge it supported. That makes it better sourced than an unchecked summary. It does not make it a fact: the checker is a model too, and nobody has read the result. So every sentence in `docs/generated/guide/` stays `inferred`, and the only `verified` lines there are the fact lines printed from extraction and the answers a developer recorded. See [AI mode](ai-mode.md).
+
 ## How the lanes are kept apart
 
 Four mechanisms, none of them prompting:

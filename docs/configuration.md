@@ -93,7 +93,7 @@ export default defineConfig({
     // allowedModels: ['organization-approved-model-id'],
   },
 
-  // Only these cost money, and only when `docgen bootstrap` runs.
+  // These cost money when `docgen bootstrap` or `docgen document` runs.
   infer: {
     agent: 'auto',              // 'auto' | 'claude' | 'codex' | 'cursor' | 'api'
     // model: 'claude-opus-5',  // omit to use the backend's own default
@@ -101,6 +101,16 @@ export default defineConfig({
     maxBytesPerFile: 24_000,
     maxBytesPerSurface: 120_000,
     timeoutMs: 180_000,
+  },
+
+  // AI mode (`docgen document`, `docgen audit-docs`). Backend and model come from `infer`.
+  document: {
+    verify: true,               // second pass re-checks every statement
+    maxFilesPerUnit: 14,
+    maxBytesPerFile: 20_000,
+    maxBytesPerUnit: 110_000,
+    maxFlows: 5,                // endpoint groups that get a step-by-step flow
+    confirmAboveTokens: 400_000, // above this estimate, the run needs --yes
   },
 
   // Mark the output directory linguist-generated so it collapses in PR diffs.
@@ -196,6 +206,10 @@ trace: { include: ['**/*.{test,spec}.ts', 'qa/**/*.robot'] }
 The context limits are the cost control. Raising `maxFilesPerSurface` gives the model more to work with and costs proportionally more per surface. When files are dropped to stay within budget, the prompt tells the model which ones were omitted, so it records an unknown rather than describing a surface it only partly saw.
 
 Set `agent` explicitly when the team must all use the same backend. An explicitly named backend that is unavailable is an error, never a silent downgrade to a different model.
+
+### `document.*`
+
+`confirmAboveTokens` is the guard against an accidental large bill: a run whose estimated input is above it stops unless `--yes` is passed. Lower it for a team that should always look at `--dry-run` first. `verify: false` halves the cost by dropping the second pass, at the price of the check that removes unsupported statements; the pages then say so. `maxFlows` set to 0 turns the flows page off. See [AI mode](ai-mode.md).
 
 ### `governance.*`
 
