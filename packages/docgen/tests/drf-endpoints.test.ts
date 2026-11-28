@@ -414,3 +414,44 @@ describe('a base class written with a type parameter', () => {
     expect(labelsOf(result)).toEqual(['GET /api/products', 'GET /api/products/<pk>']);
   });
 });
+
+describe('Django REST Framework router subclasses', () => {
+  const roots: string[] = [];
+  afterAll(async () => {
+    await Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true })));
+  });
+
+  async function repository(files: Record<string, string>): Promise<string> {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'docgen-drf-router-'));
+    roots.push(root);
+    for (const [file, contents] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+      await fs.writeFile(path.join(root, file), contents);
+    }
+    return root;
+  }
+
+  it('expands a router class the repository derives from DefaultRouter, and says it may add routes', async () => {
+    // NetBox registers every API ViewSet on `NetBoxRouter(DefaultRouter)`; none of them were listed.
+    const root = await repository({
+      'netbox/netbox/urls.py':
+        "from django.urls import include, path\nurlpatterns = [path('api/circuits/', include('circuits.api.urls'))]\n",
+      'netbox/netbox/api/routers.py':
+        'from rest_framework.routers import DefaultRouter\nclass BaseRouter(DefaultRouter):\n    pass\nclass NetBoxRouter(BaseRouter):\n    def get_routes(self, viewset): pass\n',
+      'netbox/circuits/api/urls.py':
+        "from netbox.api.routers import NetBoxRouter\nfrom . import views\nrouter = NetBoxRouter()\nrouter.register('providers', views.ProviderViewSet)\nurlpatterns = router.urls\n",
+      'netbox/circuits/api/views.py':
+        'from rest_framework.viewsets import ModelViewSet\nclass ProviderViewSet(ModelViewSet):\n    pass\n',
+      'netbox/other/urls.py':
+        "from django.urls import path\nfrom thing import FancyRouter\nrouter = FancyRouter()\nrouter.register('x', views.X)\nurlpatterns = router.urls\n",
+    });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+    expect(result.entries.map((item) => `${item.method} ${item.path}`)).toEqual(
+      expect.arrayContaining(['GET /api/circuits/providers', 'POST /api/circuits/providers', 'DELETE /api/circuits/providers/<pk>']),
+    );
+    expect(result.entries.map((item) => item.path).join(' ')).not.toContain('/x');
+    const custom = result.gaps.filter((item) => item.kind === 'drf-custom-router');
+    expect(custom).toEqual([expect.objectContaining({ source: { file: 'netbox/circuits/api/urls.py', line: 4 } })]);
+    expect(custom[0]?.message).toContain('NetBoxRouter (netbox/netbox/api/routers.py:4)');
+  });
+});

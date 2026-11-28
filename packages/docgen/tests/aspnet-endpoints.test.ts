@@ -348,6 +348,34 @@ describe('ASP.NET minimal APIs', () => {
     expect(find(result, 'GET', '/g/a')?.middleware).toEqual(['RequireAuthorization']);
   });
 
+  it('tells overloaded registrars apart by argument count and follows expression-bodied helpers', () => {
+    // bitwarden PAM: `WithPamDefaults(this g) => g.WithPamDefaults(policy, flag)` overloads
+    // `WithPamDefaults(this g, string policy, string flag) { ...; return g; }`. Both were
+    // "declared 2 times", so every PAM endpoint lost its `/leases`-style prefix.
+    const result = analyse({
+      'Program.cs':
+        'var builder = WebApplication.CreateBuilder(args);' + NL + 'var app = builder.Build();\n' +
+        'app.MapGroup("/leases").WithDefaults().MapLeases();\n' +
+        'app.MapGroup("/admin").WithAdmin().MapLeases();\n' +
+        'app.MapGroup("/mapped").Mapped().MapLeases();\n',
+      'Ext.cs':
+        'public static class Ext {\n' +
+        '  private static RouteGroupBuilder WithDefaults(this RouteGroupBuilder group) =>\n' +
+        '      group.WithDefaults("app", "flag");\n' +
+        '  private static RouteGroupBuilder WithDefaults(this RouteGroupBuilder group, string policy, string flag, int order = 0)\n' +
+        '  {\n    group.RequireAuthorization(policy);\n    return group;\n  }\n' +
+        '  private static RouteGroupBuilder WithAdmin(this RouteGroupBuilder group) =>\n' +
+        '      group.WithDefaults("admin", "flag").AddEndpointFilter<Filter>();\n' +
+        '  private static RouteGroupBuilder Mapped(this RouteGroupBuilder group) => group.MapGroup("/inner");\n' +
+        '  public static void MapLeases(this RouteGroupBuilder g) { g.MapGet("/", () => 1); }\n' +
+        '}',
+    });
+    expect(routes(result)).toEqual(expect.arrayContaining(['GET /leases', 'GET /admin']));
+    expect(result.gaps.filter((gap) => gap.kind === 'aspnet-route-group-unresolved' && gap.message.includes('declared'))).toEqual([]);
+    // A helper that returns a mapped child group is not taken to return its receiver.
+    expect(routes(result)).not.toContain('GET /mapped');
+  });
+
   it('reports ambiguous registrars, Carter modules and FastEndpoints', () => {
     const result = analyse({
       'Program.cs': 'var builder = WebApplication.CreateBuilder(args);' + NL + 'var app = builder.Build();\napp.MapGroup("/x").MapThings();\napp.MapCarter();\n',

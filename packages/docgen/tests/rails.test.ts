@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { evaluateRailsRoutes, extractRailsEndpoints } from '../src/extract/endpoints/rails.js';
+import { resolveDuplicates } from '../src/extract/endpoints/index.js';
 import { parseRailsSchema, railsSchemaProvider } from '../src/extract/schema/rails-schema.js';
 import { extractRailsJobs } from '../src/extract/jobs/rails-jobs.js';
 import { readRubySource, rubyLiteral, rubyLiteralList } from '../src/extract/ruby-source.js';
@@ -161,6 +162,53 @@ describe('Rails route DSL', () => {
 
   it('ignores a route that only appears in a comment', () => {
     expect(routesOf("# get 'old', to: 'old#show'\nget 'live', to: 'live#show'")).toEqual(['GET /live']);
+  });
+
+  it('marks routes gated by a constraint so they are not reported as competing', () => {
+    // Mastodon's layout: a constrained JSON route before an unconstrained HTML one.
+    const body = [
+      "get '/invite/:code', constraints: ->(req) { req.format == :json }, to: 'api/invites#show'",
+      "get '/invite/:code', to: 'registrations#new'",
+      'with_options constraints: ->(req) { req.format.html? } do',
+      "  get '/users/:username', to: 'redirects#user'",
+      'end',
+      "resources :accounts, path: 'users', only: [:show], param: :username",
+      'constraints(SubdomainConstraint) do',
+      "  get '/admin', to: 'admin#index'",
+      'end',
+      "get '/plain', to: 'plain#show'",
+      "get '/plain', to: 'plain#other'",
+      "get '/reversed', to: 'reversed#show'",
+      "get '/reversed', constraints: { format: :json }, to: 'reversed#json'",
+    ].join('\n');
+    const { routes } = evaluateRailsRoutes('config/routes.rb', draw(body), { apiOnly: false });
+    expect(routes.map((route) => `${route.method} ${route.path} ${route.constrained === true}`)).toEqual([
+      'GET /invite/:code true',
+      'GET /invite/:code false',
+      'GET /users/:username true',
+      'GET /users/:username false',
+      'GET /admin true',
+      'GET /plain false',
+      'GET /plain false',
+      'GET /reversed false',
+      'GET /reversed true',
+    ]);
+
+    const entries = routes.map((route) => ({
+      id: `endpoint:${route.method}:${route.path}`,
+      source: { file: route.file, line: route.line },
+      extractionMethod: 'regex' as const,
+      certainty: 'low' as const,
+      method: route.method,
+      path: route.path,
+      params: [],
+      middleware: [],
+      application: 'repo root',
+      ...(route.constrained === true ? { requestConstrained: true } : {}),
+    }));
+    const flagged = resolveDuplicates(entries).duplicateGaps.map((gap) => gap.message.split(' is ')[0]);
+    // Only the genuinely competing pairs remain: an unconstrained route first shadows the next.
+    expect(flagged).toEqual(['GET /plain', 'GET /reversed']);
   });
 });
 

@@ -70,9 +70,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
           npm init -y >/dev/null
           npm install "$RUNNER_TEMP"/pavanyn-docugen-*.tgz
-          npx docgen --version
-          npx docgen extract --cwd "$GITHUB_WORKSPACE" --dry-run
-          npx docgen bootstrap --cwd "$GITHUB_WORKSPACE" --dry-run
+          # Assert output, not just the exit code: through npm's bin symlink the
+          # CLI once exited 0 having done nothing at all. Output is captured before
+          # grep, because `grep -q` under pipefail would SIGPIPE the CLI.
+          EXPECTED=$(node -p "require('$GITHUB_WORKSPACE/packages/docgen/package.json').version")
+          test "$(npx docgen --version)" = "$EXPECTED"
+          OUT=$(npx docgen extract --cwd "$GITHUB_WORKSPACE" --dry-run 2>&1)
+          grep -q 'docgen extract' <<<"$OUT"
+          OUT=$(npx docgen bootstrap --cwd "$GITHUB_WORKSPACE" --dry-run 2>&1)
+          grep -q 'docgen bootstrap' <<<"$OUT"
 
   node-20-runtime:
     name: Packed runtime / Node 20.11
@@ -95,8 +101,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/runtime-consumer" && cd "$RUNNER_TEMP/runtime-consumer"
           npm init -y >/dev/null
           npm install "$RUNNER_TEMP"/pavanyn-docugen-*.tgz
-          npx docgen --version
-          npx docgen extract --cwd "$GITHUB_WORKSPACE" --dry-run
+          EXPECTED=$(node -p "require('$GITHUB_WORKSPACE/packages/docgen/package.json').version")
+          test "$(npx docgen --version)" = "$EXPECTED"
+          OUT=$(npx docgen extract --cwd "$GITHUB_WORKSPACE" --dry-run 2>&1)
+          grep -q 'docgen extract' <<<"$OUT"
 
   determinism:
     runs-on: ubuntu-latest

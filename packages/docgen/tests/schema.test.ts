@@ -92,6 +92,31 @@ describe('Prisma schema', () => {
     const parsed = parsePrismaSchema('s.prisma', 'enum Role { ADMIN USER }\n');
     expect(parsed.entries).toEqual([]);
   });
+
+  it('records view blocks as views rather than dropping them', () => {
+    const parsed = parsePrismaSchema('s.prisma', [
+      'model Booking {',
+      '  id Int @id',
+      '}',
+      'view BookingTimeStatus {',
+      '  id        Int      @unique',
+      '  timeStatus String?',
+      '  booking   Booking',
+      '  @@map("booking_time_status")',
+      '}',
+      '',
+    ].join('\n'));
+    expect(parsed.entries.map((entry) => [entry.name, entry.kind])).toEqual([
+      ['Booking', 'table'],
+      ['booking_time_status', 'view'],
+    ]);
+    expect(parsed.entries[1]).toMatchObject({
+      modelName: 'BookingTimeStatus',
+      source: { line: 4 },
+      relations: [{ field: 'booking', targetModel: 'Booking' }],
+    });
+    expect(parsed.entries[1]?.fields.map((field) => field.name)).toEqual(['id', 'timeStatus']);
+  });
 });
 
 // ── Mongoose ─────────────────────────────────────────────────────────────────

@@ -402,7 +402,7 @@ function subjectOf(spec: UnitSpec, sectionId: string): { method: string; path: s
   const heading = spec.sections.find((section) => section.id === sectionId)?.heading ?? '';
   // The heading is a code span whose fence may be longer than one backtick,
   // padded with a space, when the path itself contains a backtick.
-  const match = /^(`+) ?(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL) (\/\S*?) ?\1(?!`)/.exec(heading);
+  const match = /^(`+) ?(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|SEARCH|ALL) (\/\S*?) ?\1(?!`)/.exec(heading);
   return match === null ? undefined : { method: match[2] as string, path: match[3] as string };
 }
 

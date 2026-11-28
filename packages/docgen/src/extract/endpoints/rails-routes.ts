@@ -36,6 +36,11 @@ export interface RailsRoute {
   readonly resolved: boolean;
   /** Guards declared in the routes file itself, e.g. Devise's `authenticate`. */
   readonly routeGuards: readonly string[];
+  /**
+   * A request constraint (`constraints:` or a `constraints` block) gates this
+   * route, so a request it rejects falls through to the next matching route.
+   */
+  readonly constrained?: boolean;
 }
 
 export interface RailsRouteEvaluation {
@@ -67,6 +72,8 @@ interface Scope {
   readonly on?: 'member' | 'collection' | 'new';
   readonly resolved: boolean;
   readonly guards: readonly string[];
+  /** Inside a `constraints` block or under a `constraints:` option. */
+  readonly constrained?: boolean;
 }
 
 const VERBS: Readonly<Record<string, HttpMethod>> = Object.freeze({
@@ -137,6 +144,7 @@ export function evaluateRailsRoutes(
       line,
       resolved: scope.resolved,
       routeGuards: scope.guards,
+      ...(scope.constrained === true ? { constrained: true } : {}),
     });
   };
 
@@ -194,6 +202,8 @@ export function evaluateRailsRoutes(
     }
     const { name, args } = call;
     const line = statement.line;
+    // Everything a constraint covers is tried only when the request matches it.
+    if (name === 'constraints' || args.options.has('constraints')) scope = { ...scope, constrained: true };
 
     if (/\.routes\.draw$/.test(name)) {
       // An engine's own routes file: where the engine is mounted is not known here.

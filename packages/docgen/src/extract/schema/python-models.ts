@@ -53,6 +53,7 @@ export const pythonModelsProvider: SchemaProvider = {
 
     const scanned: RawClass[] = [];
     const coreTables: RawCoreTable[] = [];
+    const sqlalchemyFiles = new Set<string>();
     for (const relative of files) {
       let contents: string;
       try {
@@ -61,11 +62,12 @@ export const pythonModelsProvider: SchemaProvider = {
         continue;
       }
       if (!MODEL_FILE_HINT.test(contents)) continue;
+      if (SQLALCHEMY_FILE_HINT.test(contents)) sqlalchemyFiles.add(relative);
       scanned.push(...scanPythonClasses(relative, contents));
       coreTables.push(...scanCoreTables(relative, contents));
     }
 
-    const built = buildPythonModels(scanned, coreTables);
+    const built = buildPythonModels(scanned, coreTables, sqlalchemyFiles);
     const gaps: Gap[] = [...built.gaps];
     const classes = built.classes;
     const entries = built.entries;
@@ -113,6 +115,9 @@ export const pythonModelsProvider: SchemaProvider = {
 const MODEL_FILE_HINT =
   /models\.[A-Z]|declarative_base|DeclarativeBase|__tablename__|\bColumn\s*\(|mapped_column\s*\(|\bSQLModel\b|\.Model\b/;
 
+/** A file that could declare SQLAlchemy models against a base it does not define. */
+const SQLALCHEMY_FILE_HINT = /sqlalchemy|sqlmodel|declarative_base|DeclarativeBase|__tablename__|mapped_column/i;
+
 export type PythonOrm = 'django' | 'sqlalchemy' | 'sqlmodel';
 
 /**
@@ -158,17 +163,26 @@ interface Classification {
 export function buildPythonModels(
   scanned: readonly RawClass[],
   coreTables: readonly RawCoreTable[] = [],
+  /** Files that mention SQLAlchemy; when given, only their classes may lean on the `Base` convention. */
+  sqlalchemyFiles?: ReadonlySet<string>,
 ): PythonModelParse {
   const byName = new Map<string, RawClass[]>();
   for (const raw of scanned) byName.set(raw.className, [...(byName.get(raw.className) ?? []), raw]);
 
   /** A base named in `from`, preferring a class in the same file. */
   const resolveBase = (from: RawClass, base: string): RawClass | undefined => {
-    const candidates = byName.get(lastSegment(base)) ?? [];
-    return (
-      candidates.find((candidate) => candidate.file === from.file && candidate !== from) ??
-      candidates.find((candidate) => candidate !== from)
-    );
+    const candidates = (byName.get(lastSegment(base)) ?? []).filter((candidate) => candidate !== from);
+    const local = candidates.find((candidate) => candidate.file === from.file);
+    if (local !== undefined) return local;
+    // A name is not unique across a repository. NetBox has an `OwnerMixin` that
+    // is a Django model and another that is a DRF serializer; its
+    // `ConfigTemplateSerializer` imports the serializer one, and matching by
+    // name alone made the serializer a table. When the base is imported, only
+    // a class the import could reach is it; when none is, it is defined
+    // somewhere this pass did not read.
+    const module = importedModule(from, base);
+    if (module === undefined) return candidates[0];
+    return candidates.find((candidate) => moduleCouldDefine(module, candidate.file));
   };
 
   const classified = new Map<RawClass, Classification | undefined>();
@@ -185,9 +199,18 @@ export function buildPythonModels(
       if (parent !== undefined) result = classify(parent, next);
       if (result !== undefined) break;
     }
-    // An unresolved `Base`-like name is the declarative base by convention.
-    // Harmless when wrong: a SQLAlchemy class with no columns yields nothing.
-    if (result === undefined && raw.bases.some((base) => /Base/.test(base) && !/BaseModel$/.test(base))) {
+    // An unresolved `Base`-like name is the declarative base by convention
+    // (`Base = declarative_base()` is an assignment, not a class). A base that
+    // resolves to a class in this repository was classified above: if that
+    // found no ORM, it is not one. NetBox's django-tables2 `BaseTable` was
+    // otherwise read as a declarative base and every UI table became a "table".
+    // The class's own file must also mention SQLAlchemy: Sentry's
+    // `OrganizationEventsEndpointBase` is defined in a file never scanned.
+    if (
+      result === undefined &&
+      (sqlalchemyFiles === undefined || sqlalchemyFiles.has(raw.file)) &&
+      raw.bases.some((base) => /Base/.test(base) && !/BaseModel$/.test(base) && resolveBase(raw, base) === undefined)
+    ) {
       result = { orm: 'sqlalchemy', flask: false };
     }
     classified.set(raw, result);
@@ -435,6 +458,42 @@ function djangoInheritanceGaps(
     });
   }
   return gaps;
+}
+
+/**
+ * The module path (`users/api/serializers_/mixins`) a base is imported from in
+ * its class's file, or undefined when the file does not import it.
+ */
+function importedModule(from: RawClass, base: string): string | undefined {
+  const [head, ...rest] = base.split('.');
+  const specifier = head === undefined ? undefined : from.imports?.get(head);
+  if (specifier === undefined) return undefined;
+  // `from x.mixins import OwnerMixin` binds the class: its module is the
+  // specifier less the name. `from x import mixins` + `mixins.OwnerMixin`
+  // binds a module, and any further dotted segments are packages below it.
+  const dots = /^\.*/.exec(specifier)?.[0].length ?? 0;
+  const named = specifier.slice(dots).split('.').filter((part) => part.length > 0);
+  const parts = rest.length === 0 ? named.slice(0, -1) : [...named, ...rest.slice(0, -1)];
+  if (dots === 0) return parts.join('/');
+  let directory = path.posix.dirname(from.file);
+  for (let up = 1; up < dots; up += 1) directory = path.posix.dirname(directory);
+  return path.posix.join('/', directory, ...parts);
+}
+
+/**
+ * Whether a class in `file` could be what an import of `module` names: the
+ * module itself, or a module inside that package (a re-export from its
+ * `__init__.py`). An absolute module may sit below a source root (`netbox/`);
+ * a relative one (leading `/`) is anchored at the repository root.
+ */
+function moduleCouldDefine(module: string, file: string): boolean {
+  const own = `/${file.replace(/(?:\/__init__)?\.py$/, '')}`;
+  const anchored = module.startsWith('/') ? module : undefined;
+  if (anchored !== undefined) {
+    return anchored === '/' || own === anchored || own.startsWith(`${anchored}/`);
+  }
+  if (module === '') return true;
+  return own.endsWith(`/${module}`) || own.includes(`/${module}/`);
 }
 
 function lastSegment(dotted: string): string {

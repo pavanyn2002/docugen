@@ -90,9 +90,7 @@ export async function extractNextApiEndpoints(args: {
       const parsed = parseAppSegments(dirname === '.' ? '' : dirname);
       if (parsed.isPrivate) continue;
 
-      const contents = await fs.readFile(path.join(args.root, file), 'utf8');
-      const source = parseSourceFile(file, contents);
-      const methods = exportedHandlerMethods(source);
+      const { methods, unresolved } = await routeModuleMethods(args.root, file, new Set());
 
       if (methods.length === 0) {
         gaps.push({
@@ -100,13 +98,29 @@ export async function extractNextApiEndpoints(args: {
           kind: 'route-handler-no-methods',
           message:
             'This route handler exports no recognised HTTP method function, so the methods it ' +
-            'serves are unknown.',
+            'serves are unknown.' +
+            (unresolved.length > 0
+              ? ` It re-exports ${unresolved.map((spec) => `'${spec}'`).join(', ')}, which could not be resolved to a file.`
+              : ''),
           source: { file },
         });
         continue;
       }
 
-      for (const { method, line } of methods) {
+      // Some methods are known but an `export *` could not be followed: the
+      // list may be incomplete, and saying so beats implying it is whole.
+      for (const specifier of unresolved) {
+        gaps.push({
+          extractor: 'endpoints',
+          kind: 'route-handler-reexport-unresolved',
+          message:
+            `This route handler re-exports '${specifier}', which could not be resolved to a file, ` +
+            'so it may serve methods beyond those listed.',
+          source: { file },
+        });
+      }
+
+      for (const { method, line, handler } of methods) {
         entries.push({
           id: `endpoint:${method}:${parsed.path}`,
           source: { file, line },
@@ -115,7 +129,7 @@ export async function extractNextApiEndpoints(args: {
           method,
           path: parsed.path,
           params: parsed.params,
-          handler: { file, line },
+          handler,
           middleware: [],
         });
       }
@@ -168,7 +182,126 @@ export async function extractNextApiEndpoints(args: {
   return { entries, gaps, found };
 }
 
-/** Exported function declarations whose name is an HTTP method. */
+interface RouteMethod {
+  readonly method: HttpMethod;
+  /** Line in the route file that exports the method. */
+  readonly line: number;
+  /** Where the handler is declared; a different file when reached through `export *`. */
+  readonly handler: { readonly file: string; readonly line: number };
+}
+
+/**
+ * The methods a route module exports, following `export * from './x'`.
+ *
+ * dub serves eighteen of its routes purely by star re-export — the `(old)`
+ * `/projects/[slug]/...` aliases are one-line `export * from
+ * "../../../../links/route"` files — so not following them reported each as
+ * serving nothing. `visited` guards against modules that re-export each other.
+ */
+async function routeModuleMethods(
+  root: string,
+  file: string,
+  visited: Set<string>,
+): Promise<{ methods: readonly RouteMethod[]; unresolved: readonly string[] }> {
+  visited.add(file);
+  const contents = await fs.readFile(path.join(root, file), 'utf8');
+  const source = parseSourceFile(file, contents);
+
+  const methods: RouteMethod[] = exportedHandlerMethods(source).map(({ method, line }) => ({
+    method,
+    line,
+    handler: { file, line },
+  }));
+  const unresolved: string[] = [];
+
+  for (const { specifier, line } of starReExports(source)) {
+    const target = await resolveRelativeModule(root, file, specifier);
+    if (target === undefined) {
+      unresolved.push(specifier);
+      continue;
+    }
+    if (visited.has(target)) continue;
+
+    const nested = await routeModuleMethods(root, target, visited);
+    unresolved.push(...nested.unresolved);
+    for (const method of nested.methods) {
+      // A local export shadows a star re-export of the same name (ES module
+      // semantics), and two stars exporting one name collapse to one.
+      if (methods.some((existing) => existing.method === method.method)) continue;
+      methods.push({ method: method.method, line, handler: method.handler });
+    }
+  }
+
+  return { methods: methods.sort((a, b) => compareStrings(a.method, b.method)), unresolved };
+}
+
+const MODULE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs'] as const;
+
+/**
+ * Resolve a relative module specifier to a repo-relative file, the way the
+ * bundler would for these sources. Bare and aliased specifiers (`@/app/...`)
+ * depend on tsconfig paths and are left unresolved rather than guessed.
+ */
+async function resolveRelativeModule(
+  root: string,
+  fromFile: string,
+  specifier: string,
+): Promise<string | undefined> {
+  const relative =
+    specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../');
+  if (!relative) return undefined;
+
+  const base = path.posix.join(path.posix.dirname(fromFile), specifier);
+  if (base.startsWith('../')) return undefined;
+
+  // TypeScript ESM sources import `./x.js` for a file that is `./x.ts`.
+  const stem = base.replace(/\.(?:js|mjs)$/, '');
+  const candidates = [
+    base,
+    ...MODULE_EXTENSIONS.map((extension) => `${stem}${extension}`),
+    ...MODULE_EXTENSIONS.map((extension) => `${base}/route${extension}`),
+    ...MODULE_EXTENSIONS.map((extension) => `${base}/index${extension}`),
+  ];
+
+  for (const candidate of candidates) {
+    if (!/\.(?:ts|tsx|js|mjs)$/.test(candidate)) continue;
+    try {
+      if ((await fs.stat(path.join(root, candidate))).isFile()) return candidate;
+    } catch {
+      // Not this candidate.
+    }
+  }
+  return undefined;
+}
+
+/** `export * from './x'` statements; `export * as ns` exports a namespace, not methods. */
+function starReExports(source: ts.SourceFile): readonly { specifier: string; line: number }[] {
+  const found: { specifier: string; line: number }[] = [];
+  for (const statement of source.statements) {
+    if (
+      ts.isExportDeclaration(statement) &&
+      !statement.isTypeOnly &&
+      statement.exportClause === undefined &&
+      statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      const { line } = source.getLineAndCharacterOfPosition(statement.getStart(source));
+      found.push({ specifier: statement.moduleSpecifier.text, line: line + 1 });
+    }
+  }
+  return found;
+}
+
+/**
+ * Exported names that are HTTP methods, in every form a route module uses to
+ * export them. Each form below was seen serving real routes in dub:
+ *
+ * - `export function GET() {}` / `export const GET = withWorkspace(...)`
+ * - `export { handler as GET, handler as POST }` — NextAuth and SAML handlers
+ * - `export { POST } from "../route"` / `export { GET as HEAD } from './x'` —
+ *   the exported name is the method, wherever the binding comes from
+ * - `export const { POST } = serve(...)` — Upstash Workflow's handler factory
+ */
 function exportedHandlerMethods(
   source: ts.SourceFile,
 ): readonly { method: HttpMethod; line: number }[] {
@@ -180,7 +313,30 @@ function exportedHandlerMethods(
     methods.push({ method: name as HttpMethod, line: line + 1 });
   };
 
+  const recordBinding = (name: ts.BindingName, node: ts.Node): void => {
+    if (ts.isIdentifier(name)) {
+      record(name.text, node);
+      return;
+    }
+    // Only the top level of a destructuring pattern: `{ POST }` and
+    // `{ handler: POST }` bind POST; a rest element binds an object.
+    for (const element of name.elements) {
+      if (ts.isOmittedExpression(element) || element.dotDotDotToken !== undefined) continue;
+      if (ts.isIdentifier(element.name)) record(element.name.text, element);
+    }
+  };
+
   for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly) continue;
+      const clause = statement.exportClause;
+      if (clause === undefined || !ts.isNamedExports(clause)) continue;
+      for (const element of clause.elements) {
+        if (!element.isTypeOnly) record(element.name.text, element);
+      }
+      continue;
+    }
+
     const isExported =
       ts.canHaveModifiers(statement) &&
       ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true;
@@ -192,7 +348,7 @@ function exportedHandlerMethods(
     }
     if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name)) record(declaration.name.text, declaration);
+        recordBinding(declaration.name, declaration);
       }
     }
   }

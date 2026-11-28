@@ -11,6 +11,7 @@ import { loadPathAliases } from '../../util/tsconfig.js';
 import type { PathAlias } from '../../util/tsconfig.js';
 import { literalString, parseSourceFile, positionOf, ts } from '../../util/ts-ast.js';
 import { joinPath, paramsOf } from './paths.js';
+import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
 import { chainRoot, declarationOf, exportValue, isFunctionLike, requireSpecifier, unwrap } from './js-router-ast.js';
 
 /**
@@ -28,23 +29,6 @@ import { chainRoot, declarationOf, exportValue, isFunctionLike, requireSpecifier
  * endpoint. A function parameter is a *candidate* instance, and its routes are
  * published only if a proven instance is shown to reach it.
  */
-
-/** Test code declares throwaway apps; documenting them describes nothing that ships. */
-const TEST_GLOBS: readonly string[] = Object.freeze([
-  '**/*.test.*',
-  '**/*.spec.*',
-  '**/__tests__/**',
-  '**/__mocks__/**',
-  '**/__fixtures__/**',
-  '**/fixtures/**',
-  '**/mocks/**',
-  '**/test/**',
-  '**/tests/**',
-  '**/e2e/**',
-  '**/cypress/**',
-  '**/playwright/**',
-  '**/*.d.ts',
-]);
 
 export interface JsModule {
   readonly file: string;
@@ -824,7 +808,7 @@ export async function extractWithAdapter(
   const files = (
     await fg(['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'], {
       cwd: args.root,
-      ignore: [...args.exclude, ...TEST_GLOBS],
+      ignore: [...args.exclude, ...JS_TEST_SOURCE_GLOBS],
       onlyFiles: true,
     })
   )

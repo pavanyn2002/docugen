@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
-import { literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
+import { getProperty, literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { joinPath, paramsOf } from './paths.js';
 import { applyNestMiddleware, parseNestMiddleware } from './nest-middleware.js';
 import type { MiddlewareBinding } from './nest-middleware.js';
@@ -115,9 +115,8 @@ export function parseNestController(
     const controller = findDecorator(node, 'Controller');
     if (controller === undefined) return;
 
-    const prefixArgument = controller.arguments[0];
-    let prefix = literalString(prefixArgument) ?? '';
-    if (prefixArgument !== undefined && prefix === '' && !ts.isObjectLiteralExpression(prefixArgument)) {
+    const { prefixes, computed } = controllerPrefixes(controller.arguments[0]);
+    if (computed) {
       gaps.push({
         extractor: 'endpoints',
         kind: 'controller-prefix-not-literal',
@@ -126,10 +125,12 @@ export function parseNestController(
           'statically determined. Paths are shown without the prefix.',
         source: positionOf(source, controller, file),
       });
-      prefix = '';
     }
 
     const classGuards = decoratorArgumentNames(findDecorator(node, 'UseGuards'));
+    // `@Controller({ version })` or `@Version()` selects the handler by API version,
+    // so controllers sharing a path for different versions do not compete.
+    const controllerVersioned = controllerDeclaresVersion(controller.arguments[0]);
 
     for (const member of node.members) {
       if (!ts.isMethodDeclaration(member) || !ts.isIdentifier(member.name)) continue;
@@ -140,35 +141,83 @@ export function parseNestController(
 
         const method = METHOD_DECORATORS[decoratorName] as HttpMethod;
         const routePath = literalString(decorator.arguments[0]) ?? '';
-        const fullPath = joinPath(prefix, routePath);
-        const position = positionOf(source, member, file);
-        if (node.name !== undefined) controllers.set(endpointKey(file, position.line), node.name.text);
+        for (const prefix of prefixes) {
+          const fullPath = joinPath(prefix, routePath);
+          const position = positionOf(source, member, file);
+          if (node.name !== undefined) controllers.set(endpointKey(file, position.line), node.name.text);
 
-        const middleware = [
-          ...classGuards,
-          ...decoratorArgumentNames(findDecorator(member, 'UseGuards')),
-          ...decoratorArgumentNames(findDecorator(member, 'UseInterceptors')),
-        ];
+          const middleware = [
+            ...classGuards,
+            ...decoratorArgumentNames(findDecorator(member, 'UseGuards')),
+            ...decoratorArgumentNames(findDecorator(member, 'UseInterceptors')),
+          ];
 
-        entries.push({
-          id: `endpoint:${method}:${fullPath}`,
-          source: position,
-          extractionMethod: 'ast',
-          certainty: 'high',
-          method,
-          path: fullPath,
-          params: paramsOf(fullPath),
-          handler: position,
-          middleware: [...new Set(middleware)].sort(),
-          ...(bodyShape(member, source) === undefined
-            ? {}
-            : { requestShape: bodyShape(member, source) as ShapeRef }),
-        });
+          entries.push({
+            id: `endpoint:${method}:${fullPath}`,
+            source: position,
+            extractionMethod: 'ast',
+            certainty: 'high',
+            method,
+            path: fullPath,
+            params: paramsOf(fullPath),
+            handler: position,
+            middleware: [...new Set(middleware)].sort(),
+            ...(controllerVersioned || findDecorator(member, 'Version') !== undefined
+              ? { requestConstrained: true }
+              : {}),
+            ...(bodyShape(member, source) === undefined
+              ? {}
+              : { requestShape: bodyShape(member, source) as ShapeRef }),
+          });
+        }
       }
     }
   });
 
   return { entries, gaps, controllers };
+}
+
+/**
+ * The route prefixes a `@Controller(...)` argument declares.
+ *
+ * Nest accepts a string, an array of strings, or an options object whose
+ * `path` is either of those: `@Controller({ path: '/v2/bookings', version })`.
+ * Anything else is computed at runtime, which the caller reports as a gap and
+ * documents without a prefix rather than guessing one.
+ */
+export function controllerPrefixes(argument: ts.Expression | undefined): {
+  prefixes: readonly string[];
+  computed: boolean;
+} {
+  if (argument === undefined) return { prefixes: [''], computed: false };
+  let pathNode: ts.Expression | undefined = argument;
+  if (ts.isObjectLiteralExpression(argument)) {
+    pathNode = getProperty(argument, 'path');
+    if (pathNode === undefined) {
+      // `{ version: '1' }` with no path; a spread or shorthand could still carry one.
+      const opaque = argument.properties.some(
+        (property) => ts.isSpreadAssignment(property) || ts.isShorthandPropertyAssignment(property),
+      );
+      return { prefixes: [''], computed: opaque };
+    }
+  }
+  const single = literalString(pathNode);
+  if (single !== undefined) return { prefixes: [single], computed: false };
+  if (ts.isArrayLiteralExpression(pathNode)) {
+    const items = pathNode.elements.map((element) => literalString(element));
+    if (items.length > 0 && items.every((item): item is string => item !== undefined)) {
+      return { prefixes: [...new Set(items)], computed: false };
+    }
+  }
+  return { prefixes: [''], computed: true };
+}
+
+function controllerDeclaresVersion(argument: ts.Expression | undefined): boolean {
+  return (
+    argument !== undefined &&
+    ts.isObjectLiteralExpression(argument) &&
+    getProperty(argument, 'version') !== undefined
+  );
 }
 
 function endpointKey(file: string, line: number | undefined): string {

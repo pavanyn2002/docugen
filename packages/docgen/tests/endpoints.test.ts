@@ -133,14 +133,16 @@ describe('Express endpoints', () => {
     expect(result.gaps.some((gap) => gap.kind === 'router-not-mounted')).toBe(false);
   });
 
-  // A computed path cannot be resolved without running the module, and a wrong
-  // URL is worse than a missing one.
-  it('emits nothing for a computed route path', () => {
+  // A computed path is kept as an expression for static evaluation; it never
+  // becomes a guessed literal path, because a wrong URL is worse than a missing one.
+  it('records a computed route path as an expression, not a path', () => {
     const analysis = analyseFile(
       'r.ts',
       "import { Router } from 'express';\nconst router = Router();\nrouter.get(PATHS.list, handler);\n",
     );
-    expect(analysis.registrations).toEqual([]);
+    expect(analysis.registrations).toHaveLength(1);
+    expect(analysis.registrations[0]?.path).toBeUndefined();
+    expect(analysis.registrations[0]?.pathExpression?.getText()).toBe('PATHS.list');
   });
 
   it('reports a router it could not confirm rather than staying silent', async () => {

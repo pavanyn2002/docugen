@@ -23,6 +23,15 @@ afterEach(async () => {
 });
 
 describe('Python Tree-sitter symbol graph', () => {
+  it('gives a name defined in both branches of a conditional distinct ids', async () => {
+    const root = await makeRepo({
+      'app/compat.py': 'import sys\nif sys.version_info >= (3, 11):\n    def parse(x):\n        return x\nelse:\n    def parse(x):\n        return str(x)\n',
+    });
+    const graph = await enrichGraphWithPythonSymbols({ graph: new EvidenceGraphBuilder().build(), root, exclude: [] });
+    const ids = graph.nodes.filter((node) => node.kind === 'symbol').map((node) => node.id);
+    expect(ids).toEqual(['symbol:app/compat.py#function:parse', 'symbol:app/compat.py#function:parse@6:5']);
+  });
+
   it('extracts definitions, containment, imports, inheritance, calls, and construction', async () => {
     const root = await makeRepo({
       'app/__init__.py': 'from .library import charge\n',

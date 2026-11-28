@@ -79,6 +79,7 @@ function analyseModule(file: string, contents: string): ParsedModule {
   const source = parseSourceFile(file, contents);
   const symbols: SymbolRecord[] = [];
   const symbolByNode = new Map<ts.Node, SymbolRecord>();
+  const usedIds = new Set<string>();
 
   const add = (args: {
     node: ts.Node;
@@ -94,14 +95,22 @@ function analyseModule(file: string, contents: string): ParsedModule {
       ...(args.exported === true ? [args.name] : []),
       ...(args.defaultExport === true ? ['default'] : []),
     ];
+    const position = positionOf(source, args.node, file);
+    // Two declarations can share a qualified name: dub's page component passes
+    // `{ onSuccess() {} }` to two hooks, and `if (a) function f() {} else ...`.
+    // The first keeps the plain id, so ids stay stable when no clash exists;
+    // later ones are told apart by line, which is deterministic for a file.
+    let id = symbolId(file, qualifiedName, args.kind);
+    if (usedIds.has(id)) id = `${id}@${position.line ?? 0}:${ts.getLineAndCharacterOfPosition(source, args.node.getStart(source)).character + 1}`;
+    usedIds.add(id);
     const record: SymbolRecord = {
-      id: symbolId(file, qualifiedName, args.kind),
+      id,
       file,
       name: args.name,
       qualifiedName,
       scope: args.scope,
       kind: args.kind,
-      source: positionOf(source, args.node, file),
+      source: position,
       node: args.node,
       exportedNames,
       isAsync: args.async === true,

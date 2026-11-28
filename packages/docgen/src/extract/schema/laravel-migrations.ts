@@ -18,6 +18,8 @@ import {
 import type { PhpSource, PhpSpan } from '../php-source.js';
 import { applyBlueprintStatement } from './laravel-blueprint.js';
 import type { TableState } from './laravel-blueprint.js';
+import { chooseBranch, describeBranch, findConditionals, readConditional } from './laravel-conditionals.js';
+import type { BranchChoice, PhpConditional } from './laravel-conditionals.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
@@ -119,6 +121,8 @@ export function foldLaravelMigrations(
 
     const pattern = /(?<![\w$>\\])(Schema\s*::|DB\s*::\s*(?:statement|unprepared)\s*\()/g;
     for (const span of upSpans(source)) {
+      const conditionals = findConditionals(source, span);
+      const choices = new Map<PhpConditional, BranchChoice>();
       pattern.lastIndex = span.start;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(source.masked)) !== null && match.index < span.end) {
@@ -137,6 +141,7 @@ export function foldLaravelMigrations(
         );
         if (operation === undefined) continue;
         pattern.lastIndex = chain.end;
+        if (!runsUnconditionally(match.index, conditionals, choices, tables, gap)) continue;
 
         const args = splitPhpArgs(source.masked, operation.args);
         const name = args[0] === undefined ? undefined : phpString(source.code.slice(args[0].start, args[0].end));
@@ -155,17 +160,7 @@ export function foldLaravelMigrations(
         }
         if (operation.name === 'rename') {
           const to = args[1] === undefined ? undefined : phpString(source.code.slice(args[1].start, args[1].end));
-          const table = tables.get(name);
-          if (to === undefined || table === undefined) continue;
-          tables.delete(name);
-          table.name = to;
-          tables.set(to, table);
-          // Foreign keys that pointed at the old name now point at the new one.
-          for (const other of tables.values()) {
-            other.relations = other.relations.map((relation) =>
-              relation.targetModel === name ? { ...relation, targetModel: to } : relation,
-            );
-          }
+          renameTable(tables, name, to, (kind, message) => gap(kind, message, operation.at));
           continue;
         }
         if (operation.name === 'dropColumns') {
@@ -206,7 +201,7 @@ export function foldLaravelMigrations(
           );
           continue;
         }
-        applyBlueprint(table, source, body, gap);
+        applyBlueprint(table, tables, source, body, gap);
       }
     }
   }
@@ -247,21 +242,120 @@ function upSpans(source: PhpSource): readonly PhpSpan[] {
   ];
 }
 
+/**
+ * Whether the `Schema::` call at `offset` runs, given the conditionals around
+ * it. Each conditional is decided once, when its first schema change is
+ * reached, and reported with the branch it was resolved to.
+ */
+function runsUnconditionally(
+  offset: number,
+  conditionals: readonly PhpConditional[],
+  choices: Map<PhpConditional, BranchChoice>,
+  tables: ReadonlyMap<string, TableState>,
+  gap: (kind: string, message: string, offset: number) => void,
+): boolean {
+  // Outermost first: a branch that does not run hides whatever is nested in it.
+  for (const conditional of conditionals) {
+    const branch = conditional.branches.findIndex((candidate) => offset >= candidate.start && offset < candidate.end);
+    if (branch === -1) continue;
+    if (decide(conditional, choices, tables, gap).selected !== branch) return false;
+  }
+  return true;
+}
+
+function decide(
+  conditional: PhpConditional,
+  choices: Map<PhpConditional, BranchChoice>,
+  tables: ReadonlyMap<string, TableState>,
+  gap: (kind: string, message: string, offset: number) => void,
+): BranchChoice {
+  const known = choices.get(conditional);
+  if (known !== undefined) return known;
+  const choice = chooseBranch(conditional, tables);
+  choices.set(conditional, choice);
+  const head = describeBranch(conditional.branches[0] as { condition?: string; start: number; end: number });
+  const chosen = conditional.branches[choice.selected];
+  gap(
+    'laravel-migration-conditional',
+    `Schema changes inside \`${head}\` depend on which branch runs. ` +
+      (chosen === undefined
+        ? `None of them is applied, because ${choice.reason}.`
+        : `Only the \`${describeBranch(chosen)}\` branch is applied, because ${choice.reason}.`),
+    conditional.at,
+  );
+  return choice;
+}
+
+/**
+ * Rename a table and repoint foreign keys at it. Shared by `Schema::rename()`
+ * and the Blueprint's `$table->rename()`, which koel uses to turn
+ * `playlist_collaborators` into `playlist_user`.
+ */
+function renameTable(
+  tables: Map<string, TableState>,
+  from: string,
+  to: string | undefined,
+  report: (kind: string, message: string) => void,
+): void {
+  const table = tables.get(from);
+  if (to === undefined) {
+    report('laravel-migration-table-unresolved', `The new name given to '${from}' is not a literal, so the rename is not applied.`);
+    return;
+  }
+  if (table === undefined) {
+    report(
+      'laravel-migration-table-unknown',
+      `'${from}' is renamed to '${to}', but no migration in this repository creates '${from}', so the rename is not documented.`,
+    );
+    return;
+  }
+  tables.delete(from);
+  table.name = to;
+  tables.set(to, table);
+  // Foreign keys that pointed at the old name now point at the new one.
+  for (const other of tables.values()) {
+    other.relations = other.relations.map((relation) =>
+      relation.targetModel === from ? { ...relation, targetModel: to } : relation,
+    );
+  }
+}
+
 function applyBlueprint(
   table: TableState,
+  tables: Map<string, TableState>,
   source: PhpSource,
   body: PhpSpan,
   gap: (kind: string, message: string, offset: number) => void,
 ): void {
   for (const statement of statementsOf(source.masked, body)) {
     const text = source.masked.slice(statement.start, statement.end);
+    // A conditional inside the closure gets the same treatment as one around
+    // `Schema::` calls: one branch, chosen and reported.
+    if (/^if\s*\(/.test(text)) {
+      const conditional = readConditional(source, statement.start);
+      if (conditional !== undefined && conditional.end >= statement.end) {
+        // `if (!$row) { return; }` changes no column and needs no report.
+        if (!conditional.branches.some((branch) => /\$\w+\s*->/.test(source.masked.slice(branch.start, branch.end)))) continue;
+        const choice = decide(conditional, new Map(), tables, gap);
+        const chosen = conditional.branches[choice.selected];
+        if (chosen !== undefined) applyBlueprint(table, tables, source, chosen, gap);
+        continue;
+      }
+    }
     const receiver = /^\$[A-Za-z_]\w*/.exec(text);
     // `$table->engine = 'InnoDB';` sets a storage option, not a column.
     if (receiver !== null && /^\$[A-Za-z_]\w*\s*->\s*\w+\s*=[^=>]/.test(text)) continue;
 
     const chain = receiver === null ? undefined : readPhpChain(source.masked, statement.start + receiver[0].length);
     const complete = chain !== undefined && source.masked.slice(chain.end, statement.end).trim().length === 0;
-    if (chain === undefined || chain.calls.length === 0 || !complete || !applyBlueprintStatement(table, source, chain.calls)) {
+    const report = (kind: string, message: string): void => gap(kind, message, statement.start);
+    const head = chain?.calls[0];
+    if (complete && chain.calls.length === 1 && head?.name === 'rename') {
+      const [target] = splitPhpArgs(source.masked, head.args);
+      renameTable(tables, table.name, target === undefined ? undefined : phpString(source.code.slice(target.start, target.end)), report);
+      continue;
+    }
+    if (chain === undefined || chain.calls.length === 0 || !complete || !applyBlueprintStatement(table, source, chain.calls, report)) {
       gap(
         'laravel-migration-statement-not-folded',
         `\`${source.code.slice(statement.start, statement.end).replace(/\s+/g, ' ').slice(0, 80)}\` in the migration of ` +
@@ -290,8 +384,8 @@ function statementsOf(masked: string, body: PhpSpan): readonly PhpSpan[] {
     else if (char === ')' || char === ']') depth -= 1;
     else if (char === '}') {
       depth -= 1;
-      // `if (...) { ... }` has no semicolon of its own.
-      if (depth === 0 && !/^\s*[;,)\]]|^\s*->/.test(masked.slice(index + 1, index + 20))) {
+      // `if (...) { ... }` has no semicolon of its own; its `else` belongs to it.
+      if (depth === 0 && !/^\s*[;,)\]]|^\s*->|^\s*else(?:if)?\b/.test(masked.slice(index + 1, index + 20))) {
         push(index + 1);
         start = index + 1;
       }

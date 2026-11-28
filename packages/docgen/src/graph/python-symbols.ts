@@ -99,6 +99,7 @@ function readImports(root: Parser.SyntaxNode): ReadonlyMap<string, PythonImportB
 function analysePythonModule(file: string, root: Parser.SyntaxNode): PythonModule {
   const symbols: PythonSymbol[] = [];
   const symbolByNodeId = new Map<number, PythonSymbol>();
+  const usedIds = new Set<string>();
 
   const visit = (
     node: Parser.SyntaxNode,
@@ -112,8 +113,13 @@ function analysePythonModule(file: string, root: Parser.SyntaxNode): PythonModul
         ? 'class'
         : directClass === undefined ? 'function' : name === '__init__' ? 'constructor' : 'method';
       const start = definitionNode(node).startPosition;
+      // `if x: def f(): ... else: def f(): ...` declares one name twice. The
+      // first keeps the plain id; a later one is told apart by position.
+      let id = graphNodeId('symbol', `${file}#${kind}:${qualifiedName}`);
+      if (usedIds.has(id)) id = `${id}@${node.startPosition.row + 1}:${node.startPosition.column + 1}`;
+      usedIds.add(id);
       const symbol: PythonSymbol = {
-        id: graphNodeId('symbol', `${file}#${kind}:${qualifiedName}`),
+        id,
         file,
         name,
         qualifiedName,

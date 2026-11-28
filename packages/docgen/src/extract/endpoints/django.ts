@@ -208,9 +208,12 @@ export function methodsOfView(source: string, viewName: string): readonly HttpMe
   }
 
   // A class-based view: its handler methods are the verbs it answers.
-  const classBody = new RegExp(`class\\s+${name}\\b[^\\n]*:\\n([\\s\\S]*?)(?=\\nclass\\s|$)`).exec(
-    stripped,
-  );
+  // The bases may wrap onto several lines (`class OrderView(\n    Mixin, APIView\n):`),
+  // as formatters do once the list is long, so they are read up to their
+  // closing bracket rather than to the end of the `class` line.
+  const classBody = new RegExp(
+    `class\\s+${name}\\b(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?\\s*:[ \\t]*\\n([\\s\\S]*?)(?=\\nclass\\s|$)`,
+  ).exec(stripped);
   if (classBody?.[1] !== undefined) {
     const verbs = [...classBody[1].matchAll(/^\s{4}(?:async\s+)?def\s+(\w+)\s*\(/gm)]
       .map((entry) => (entry[1] as string).toLowerCase())
@@ -265,8 +268,9 @@ export async function extractDjangoEndpoints(args: {
     }
     sources.set(relative, contents);
     if (!/\burlpatterns\b/.test(contents)) continue;
-    // A urlconf that is nothing but `urlpatterns = router.urls` imports only DRF.
-    if (!/django|rest_framework/.test(contents)) continue;
+    // A urlconf that is nothing but `urlpatterns = router.urls` imports only DRF,
+    // or only a router class the project derives from DRF's.
+    if (!/django|rest_framework|\w+\.urls\b/.test(contents)) continue;
     urlFiles.set(relative, analyseUrlFile(relative, contents));
   }
 

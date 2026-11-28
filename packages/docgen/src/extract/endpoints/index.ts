@@ -62,8 +62,9 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     if (vercel.found) {
       detected.push('vercel');
       entries.push(...withOwnership(vercel.entries, 'vercel', workspaces));
-      gaps.push(...vercel.gaps);
     }
+    // Unconfirmed function directories are reported even when none are documented.
+    gaps.push(...vercel.gaps);
 
     const nest = await extractNestEndpoints({ root: context.root, exclude });
     if (nest.found) {
@@ -197,6 +198,21 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
 };
 
 /**
+ * Registrations that cannot shadow one another: all are gated by a request
+ * condition, or every one but the last in declaration order is, so a request
+ * it rejects falls through to the next. Order is only known within one file; across files
+ * the conflict is still reported.
+ */
+function fallsThrough(bucket: readonly EndpointEntry[]): boolean {
+  // Every registration is gated (a Nest API version, a Rails constraint), so none is a catch-all.
+  if (bucket.every((entry) => entry.requestConstrained === true)) return true;
+  const file = bucket[0]?.source.file;
+  if (bucket.some((entry) => entry.source.file !== file || entry.source.line === undefined)) return false;
+  const ordered = [...bucket].sort((a, b) => (a.source.line ?? 0) - (b.source.line ?? 0));
+  return ordered.slice(0, -1).every((entry) => entry.requestConstrained === true);
+}
+
+/**
  * Two handlers for the same method and final path inside one runtime can
  * compete. Registration order and middleware flow determine what executes.
  */
@@ -214,7 +230,7 @@ export function resolveDuplicates(entries: readonly EndpointEntry[]): {
   }
   const duplicateGaps: Gap[] = [];
   for (const bucket of byConflict.values()) {
-    if (bucket.length < 2) continue;
+    if (bucket.length < 2 || fallsThrough(bucket)) continue;
     const first = bucket[0] as EndpointEntry;
     const sites = bucket
       .map((entry) => `${entry.source.file}:${entry.source.line ?? 1}`)

@@ -190,6 +190,24 @@ describe('synthesis planner on an Express application', () => {
     expect(files(unit(units, 'setup'))).toEqual(expect.arrayContaining(['README.md', 'package.json']));
   });
 
+  it('does not take a tool configuration for the application entrypoint', async () => {
+    // Mastodon's `.storybook/main.ts` sorted ahead of `config/application.rb` and
+    // was handed to both the architecture and the security page.
+    const units = await planSynthesisUnits(await contextFor(await makeRepo({
+      ...APP,
+      '.storybook/main.ts': 'export default { stories: [] };\n',
+      'docs/index.js': 'module.exports = {};\n',
+      'scripts/server.js': 'console.log(1);\n',
+    })));
+
+    for (const id of ['architecture', 'security']) {
+      expect(files(unit(units, id))).toContain('src/app.js');
+      expect(files(unit(units, id))).not.toEqual(
+        expect.arrayContaining([expect.stringMatching(/^(?:\.storybook|docs|scripts)\//)]),
+      );
+    }
+  });
+
   it('keeps each unit within the configured file limit', async () => {
     const context = await contextFor(await makeRepo(APP));
     const units = await planSynthesisUnits(context);

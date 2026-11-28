@@ -101,8 +101,16 @@ const MORPHS: Readonly<Record<string, { idType: string; nullable: boolean }>> = 
   nullableUlidMorphs: { idType: 'ulid', nullable: true },
 });
 
-/** Apply one statement. Returns false when it is not something this reader can fold. */
-export function applyBlueprintStatement(table: TableState, source: PhpSource, calls: readonly PhpCall[]): boolean {
+/**
+ * Apply one statement. Returns false when it is not something this reader can
+ * fold; `report` receives what was understood but could not be applied.
+ */
+export function applyBlueprintStatement(
+  table: TableState,
+  source: PhpSource,
+  calls: readonly PhpCall[],
+  report: (kind: string, message: string) => void = () => undefined,
+): boolean {
   const head = calls[0];
   if (head === undefined) return false;
   const modifiers = calls.slice(1);
@@ -163,6 +171,15 @@ export function applyBlueprintStatement(table: TableState, source: PhpSource, ca
   if (head.name === 'renameColumn') {
     const to = args[1] === undefined ? undefined : phpString(args[1]);
     if (firstName === undefined || to === undefined) return false;
+    // Renaming a column the folded schema lacks means an earlier change was
+    // missed or misapplied; carrying on silently hides that the table is wrong.
+    if (!table.fields.has(firstName)) {
+      report(
+        'laravel-migration-column-unknown',
+        `renameColumn('${firstName}', '${to}') on '${table.name}' renames a column the folded schema does not have, so '${to}' may be missing.`,
+      );
+      return true;
+    }
     renameColumn(table, firstName, to);
     return true;
   }

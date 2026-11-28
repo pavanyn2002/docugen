@@ -1,5 +1,5 @@
 import type { SchemaField, SchemaRelation } from '../../types/entries.js';
-import { stripPythonComments } from '../endpoints/python.js';
+import { readPythonImports, stripPythonComments } from '../endpoints/python.js';
 
 /**
  * The first of two passes over Python model files.
@@ -33,9 +33,13 @@ export interface RawClass {
   readonly appLabel?: string;
   /** Django `abstract = True` / `proxy = True`, or SQLAlchemy `__abstract__ = True`. */
   readonly createsNoTable: boolean;
+  /** The file's imports, name to module: which `OwnerMixin` a base means. */
+  readonly imports?: ReadonlyMap<string, string>;
 }
 
 const CLASS_HEADER = /^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?\s*:/;
+/** `class Order(` with its bases continuing on the following lines. */
+const OPEN_CLASS_HEADER = /^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
 const ATTRIBUTE_START = /^\s*[A-Za-z_][A-Za-z0-9_]*\s*[:=]/;
 const ATTRIBUTE =
   /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+?))?\s*(?:=(?!=)\s*([\s\S]+))?$/;
@@ -46,20 +50,38 @@ const NO_TABLE_META = /^\s*(?:abstract|proxy)\s*=\s*True\b/;
 const SQLALCHEMY_ABSTRACT = /^\s*__abstract__\s*=\s*True\b/;
 
 export function scanPythonClasses(file: string, rawContents: string): readonly RawClass[] {
-  const lines = stripPythonComments(rawContents.replace(/\r\n/g, '\n')).split('\n');
+  const stripped = stripPythonComments(rawContents.replace(/\r\n/g, '\n'));
+  const lines = stripped.split('\n');
+  const imports = readPythonImports(stripped);
   const classes: RawClass[] = [];
 
   let index = 0;
   while (index < lines.length) {
-    const header = CLASS_HEADER.exec(lines[index] as string);
+    // A header whose bases wrap (formatters do this once the list is long):
+    //   class Order(
+    //       MetadataMixin, RecordModel
+    //   ):
+    // Polar declares `orders`, `products` and `checkouts` this way. Join the
+    // lines until the brackets balance so the header reads as one line; the
+    // class still starts at the `class` line and its body after the `):`.
+    let headerText = lines[index] as string;
+    let headerEnd = index;
+    if (OPEN_CLASS_HEADER.test(headerText)) {
+      while (unbalanced(headerText) && headerEnd + 1 < lines.length) {
+        headerEnd += 1;
+        headerText += ` ${(lines[headerEnd] as string).trim()}`;
+      }
+    }
+    const header = matchClassHeader(headerText);
     if (header === null) {
       index += 1;
       continue;
     }
 
-    const classIndent = (header[1] as string).length;
-    const headerArgs = splitTopLevelCommas(header[3] ?? '');
+    const classIndent = header.indent;
+    const headerArgs = splitTopLevelCommas(header.args);
     const startLine = index + 1;
+    index = headerEnd;
 
     const attributes: RawAttribute[] = [];
     let tableName: string | undefined;
@@ -131,7 +153,7 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
 
     classes.push({
       file,
-      className: header[2] as string,
+      className: header.name,
       startLine,
       bases: headerArgs
         .filter((arg) => !/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(arg))
@@ -142,10 +164,42 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
       ...(tableName === undefined ? {} : { tableName }),
       ...(appLabel === undefined ? {} : { appLabel }),
       createsNoTable,
+      ...(imports.size === 0 ? {} : { imports }),
     });
   }
 
   return classes;
+}
+
+/**
+ * Matches a class header, reading its bases up to the bracket that closes
+ * them: a joined header can hold calls (`declarative_base()`) that the
+ * single-line pattern's `[^)]*` would stop inside.
+ */
+function matchClassHeader(text: string): { indent: number; name: string; args: string } | null {
+  const simple = CLASS_HEADER.exec(text);
+  if (simple !== null) {
+    return {
+      indent: (simple[1] as string).length,
+      name: simple[2] as string,
+      args: simple[3] ?? '',
+    };
+  }
+  const open = OPEN_CLASS_HEADER.exec(text);
+  if (open === null) return null;
+  let depth = 1;
+  let cursor = open[0].length;
+  for (; cursor < text.length && depth > 0; cursor += 1) {
+    const char = text[cursor];
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth -= 1;
+  }
+  if (depth !== 0 || !/^\s*:/.test(text.slice(cursor))) return null;
+  return {
+    indent: (open[1] as string).length,
+    name: open[2] as string,
+    args: text.slice(open[0].length, cursor - 1),
+  };
 }
 
 function splitTopLevelCommas(text: string): readonly string[] {

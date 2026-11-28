@@ -66,6 +66,8 @@ it('uses distinct sitemap IDs for wildcard and punctuation collisions', async ()
 it('discovers Vercel handlers at root and workspace roots, excluding helper and Next files', async () => {
   const root = await repo({
     'package.json': JSON.stringify({ private: true, workspaces: ['admin-ui'] }),
+    // An api/ directory alone is not Vercel evidence; the deployment config is.
+    'vercel.json': '{}',
     'admin-ui/package.json': '{}',
     'admin-ui/api/admin/[...path].js': 'module.exports = async function handler(req, res) { res.status(200).send("ok"); };',
     'admin-ui/api/users/[id].ts': 'export default async function handler(req, res) { res.end(); }',

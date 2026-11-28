@@ -7,7 +7,7 @@ import { extractFastApiEndpoints } from '../src/extract/endpoints/fastapi.js';
 import { extractDjangoEndpoints, methodsOfView, normaliseDjangoPath } from '../src/extract/endpoints/django.js';
 import { parseNestController } from '../src/extract/endpoints/nest.js';
 import { analyseFile, extractExpressEndpoints } from '../src/extract/endpoints/express.js';
-import { endpointsExtractor } from '../src/extract/endpoints/index.js';
+import { endpointsExtractor, resolveDuplicates } from '../src/extract/endpoints/index.js';
 import { loadConfig } from '../src/config/load.js';
 import { createLogger } from '../src/util/logger.js';
 import { extractAppRoutes, extractPagesRoutes } from '../src/extract/routes/next-fs.js';
@@ -194,7 +194,9 @@ describe('framework endpoint boundary declarations', () => {
       nestedAlias.use('/', unknown); nestedAlias.use('', unknown);
       express.Router().get('/inline', handler);
     `);
-    expect(analysis.registrations.map(registration => registration.path)).toEqual(['/param', '/typed', '/alias']);
+    expect(analysis.registrations.flatMap(registration => registration.path ?? [])).toEqual(['/param', '/typed', '/alias']);
+    // `get(dynamic, handler)` is kept for static evaluation rather than read as a path.
+    expect(analysis.registrations.flatMap(registration => registration.pathExpression?.getText() ?? [])).toEqual(['dynamic']);
     expect(analysis.registrations.find(registration => registration.path === '/typed')).toMatchObject({ middleware: ['guard()', 'validate()', 'validate()', 'validate()'], requestShape: { name: 'Dto', kind: 'validator-argument' } });
     expect(analysis.mounts).toEqual(expect.arrayContaining([
       expect.objectContaining({ symbol: 'unknown', prefix: '/' }),
@@ -250,10 +252,46 @@ describe('framework endpoint boundary declarations', () => {
     expect(result.entries.map(entry => entry.method)).toEqual(['POST', 'GET', 'OPTIONS']);
     expect(result.entries[0]).toMatchObject({ requestShape: { name: 'SaveDto', kind: 'typescript' }, middleware: ['Auth', 'Cache'] });
     expect(result.gaps).toEqual([expect.objectContaining({ kind: 'controller-prefix-not-literal' })]);
+    expect(result.entries.find(entry => entry.method === 'GET')?.path).toBe('/object');
+  });
+
+  it('reads Nest controller prefixes from options objects and arrays', () => {
+    const result = parseNestController('controller.ts', `
+      @Controller({ path: '/v2/bookings', version: API_VERSIONS }) class Bookings {
+        @Get('/') list() {}
+        @Delete('/:uid') remove() {}
+      }
+      @Controller({ path: ['/a', '/b'] }) class Many { @Post() create() {} }
+      @Controller({ version: '1' }) class Versioned { @Get('health') health() {} }
+      @Controller({ path: BASE }) class Computed { @Get('x') x() {} }
+      @Controller(['one', 'two']) class Listed { @Get() index() {} }
+    `);
+    expect(result.entries.map(entry => `${entry.method} ${entry.path}`)).toEqual([
+      'GET /v2/bookings',
+      'DELETE /v2/bookings/:uid',
+      'POST /a',
+      'POST /b',
+      'GET /health',
+      'GET /x',
+      'GET /one',
+      'GET /two',
+    ]);
+    expect(result.gaps.map(gap => gap.kind)).toEqual(['controller-prefix-not-literal']);
+    expect(result.entries.filter(entry => entry.requestConstrained === true).map(entry => entry.path)).toEqual(['/v2/bookings', '/v2/bookings/:uid', '/health']);
+  });
+
+  it('does not report Nest controllers that serve one path for different API versions as competing', () => {
+    const old = parseNestController('old.ts', "@Controller({ path: '/v2/bookings', version: ['2024-04-15'] }) class A { @Get() list() {} }");
+    const current = parseNestController('new.ts', "@Controller({ path: '/v2/bookings', version: '2024-08-13' }) class B { @Get() list() {} }");
+    const plain = parseNestController('plain.ts', "@Controller('/v2/bookings') class C { @Get() list() {} @Version('2') @Get('x') x() {} }");
+    const scoped = (entries: readonly EndpointEntry[]) => entries.map(entry => ({ ...entry, application: 'api' }));
+    expect(plain.entries.map(entry => entry.requestConstrained === true)).toEqual([false, true]);
+    expect(resolveDuplicates(scoped([...old.entries, ...current.entries])).duplicateGaps).toEqual([]);
+    expect(resolveDuplicates(scoped([...old.entries, ...plain.entries])).duplicateGaps).toHaveLength(1);
   });
 
   it('recognizes Next handler exports and ignores private and special route files', async () => {
-    expect(exportedHandlerMethods(parseSourceFile('route.ts', `function GET() {} export default function() {} export class Other {} export const { GET } = handler; export const PUT = handler, unknown = 1; export function POST() {}`))).toEqual([{ method: 'POST', line: 1 }, { method: 'PUT', line: 1 }]);
+    expect(exportedHandlerMethods(parseSourceFile('route.ts', `function GET() {} export default function() {} export class Other {} export const { GET } = handler; export const PUT = handler, unknown = 1; export function POST() {}`))).toEqual([{ method: 'GET', line: 1 }, { method: 'POST', line: 1 }, { method: 'PUT', line: 1 }]);
     const root = await repository({ 'app/route.ts': 'export const GET = handler;', 'app/_internal/route.ts': 'export function POST() {}', 'app/empty/route.ts': 'export default function() {}', 'pages/api/_ignored.ts': '', 'pages/api/index.ts': '' });
     const result = await extractNextApiEndpoints({ root, exclude: [], workspaces: [] });
     expect(result.entries.map(entry => `${entry.method} ${entry.path}`)).toEqual(['GET /', 'ALL /api']);
@@ -325,6 +363,47 @@ urlpatterns = [
     expect(methodsOfView(await fs.readFile(path.join(root, 'app/views.py'), 'utf8'), 'ignored')).toEqual([]);
     expect(methodsOfView('class Empty:\n    def helper(self): pass', 'Empty')).toEqual([]);
     expect(normaliseDjangoPath('^x/(abc)/$', true)).toBe('/x/<unnamed>/');
+  });
+
+  it('reads Django view verbs through wrapped imports, package re-exports and re-exported bases', async () => {
+    // The layout of a large Django codebase: views imported by name in a
+    // Black-wrapped block, from a package whose __init__.py only re-exports them,
+    // and base classes that are themselves re-exported.
+    const root = await repository({
+      'src/app/api/urls.py': `from django.urls import re_path
+from app.issues.endpoints import (
+    ActionableItemsEndpoint,
+    InheritedEndpoint,
+)
+from .endpoints.files import (
+    FilesEndpoint,
+)
+urlpatterns = [
+    re_path(r"^items/$", ActionableItemsEndpoint.as_view()),
+    re_path(r"^inherited/$", InheritedEndpoint.as_view()),
+    re_path(r"^files/$", FilesEndpoint.as_view()),
+]
+`,
+      'src/app/api/endpoints/__init__.py': '',
+      'src/app/api/endpoints/files.py': 'class FilesEndpoint(Endpoint):\n    def get(self, request): pass\n    def post(self, request): pass\n',
+      'src/app/issues/__init__.py': '',
+      'src/app/issues/endpoints/__init__.py': 'from .actionable import ActionableItemsEndpoint\nfrom .inherited import InheritedEndpoint\n__all__ = ("ActionableItemsEndpoint", "InheritedEndpoint")\n',
+      'src/app/issues/endpoints/actionable.py': 'from app.bases import ProjectEndpoint\nclass ActionableItemsEndpoint(ProjectEndpoint):\n    def get(self, request): pass\n',
+      'src/app/issues/endpoints/inherited.py': 'from app.bases import ReadOnly\nclass InheritedEndpoint(ReadOnly):\n    pass\n',
+      'src/app/bases/__init__.py': 'from .project import ProjectEndpoint, ReadOnly\n',
+      'src/app/bases/project.py': 'from django import views\nclass ProjectEndpoint(views.View):\n    pass\nclass ReadOnly(ProjectEndpoint):\n    def get(self, request): pass\n    def head(self, request): pass\n',
+      'src/app/cycle/__init__.py': 'from .a import Loop\n',
+      'src/app/cycle/a.py': 'from app.cycle import Loop\n',
+    });
+    const result = await extractDjangoEndpoints({ root, exclude: [] });
+    expect(result.entries.map(entry => `${entry.method} ${entry.path}`).sort()).toEqual([
+      'GET /files',
+      'GET /inherited',
+      'GET /items',
+      'HEAD /inherited',
+      'POST /files',
+    ]);
+    expect(result.gaps.filter(gap => gap.kind === 'view-methods-undetermined')).toEqual([]);
   });
 
   it('bounds recursive Django include graphs', async () => {

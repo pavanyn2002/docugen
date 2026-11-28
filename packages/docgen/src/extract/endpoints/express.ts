@@ -10,12 +10,16 @@ import type { ModuleBindings } from '../../util/modules.js';
 import { literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { compareStrings } from '../../util/sort.js';
 import { redactSecrets } from '../../privacy/redact.js';
-import { joinPath, paramsOf } from './paths.js';
+import { joinPath, paramsOf, stripParamPatterns } from './paths.js';
+import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
 import type { Workspace } from '../../detect/workspaces.js';
 import { applicationScope, owningWorkspace } from '../../detect/ownership.js';
 import { evaluateStaticString, type StaticModule } from './static-string.js';
 
-const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all']);
+// `search` is a real Express method (the WebDAV SEARCH verb): directus serves
+// every collection's batch read as `router.search('/', ...)`, 23 routes that
+// were dropped without a trace while it was missing here.
+const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'search', 'all']);
 const ROUTER_FACTORIES = new Set(['Router']);
 const APP_FACTORIES = new Set(['express']);
 const ROUTER_TYPE_NAMES = new Set(['Router', 'IRouter', 'express.Router', 'e.Router']);
@@ -27,7 +31,10 @@ const APP_TYPE_NAMES = new Set([
 interface Registration {
   readonly routerVariable: string;
   readonly method: HttpMethod;
-  readonly path: string;
+  /** The route path when written as a plain string literal. */
+  readonly path?: string;
+  /** Otherwise the expression that computes it, evaluated statically later. */
+  readonly pathExpression?: ts.Expression;
   readonly middleware: readonly string[];
   readonly requestShape?: ShapeRef;
   readonly line: number;
@@ -94,8 +101,10 @@ export async function extractExpressEndpoints(args: {
   exclude: readonly string[];
   workspaces?: readonly Workspace[];
 }): Promise<ExpressResult> {
+  // Test files build throwaway apps and routers; directus' *.test.ts files
+  // were documented as three endpoints nobody ships.
   const files = (await fg(['**/*.{ts,js,mjs}'], {
-    cwd: args.root, ignore: [...args.exclude], onlyFiles: true,
+    cwd: args.root, ignore: [...args.exclude, ...JS_TEST_SOURCE_GLOBS], onlyFiles: true,
   })).map(toPosix).sort(compareStrings);
   const fileSet = new Set(files);
   const aliases = await loadPathAliases(args.root);
@@ -125,7 +134,7 @@ export async function extractExpressEndpoints(args: {
     } catch {
       continue;
     }
-    if (!/\b(?:Router|express)\s*\(|\.(?:get|post|put|patch|delete|head|options|all|use)\s*\(/.test(contents)) continue;
+    if (!/\b(?:Router|express)\s*\(|\.(?:get|post|put|patch|delete|head|options|search|all|use)\s*\(/.test(contents)) continue;
     const analysis = analyseFile(relative, contents);
     moduleCache.set(relative, analysis);
     if (analysis.registrations.length === 0 && analysis.mounts.length === 0 && analysis.unconfirmedRouters.length === 0) continue;
@@ -236,13 +245,40 @@ export async function extractExpressEndpoints(args: {
   const entries: EndpointEntry[] = [];
   for (const analysis of analyses.values()) {
     if (analysis.registrations.length === 0) continue;
+    // Paths written as template literals or constants — directus writes
+    // `/:pk(${UUID_REGEX})` on 11 routes — are evaluated with the same reader
+    // as mount prefixes. One that cannot be evaluated is reported, not dropped.
+    const routePaths = new Map<Registration, string>();
+    for (const registration of analysis.registrations) {
+      if (registration.path !== undefined) {
+        routePaths.set(registration, registration.path);
+        continue;
+      }
+      if (registration.pathExpression === undefined) continue;
+      const evaluated = await evaluateStaticString({
+        module: analysis, expression: registration.pathExpression, files: fileSet, aliases, loadModule,
+      });
+      const stripped = stripParamPatterns(evaluated.value);
+      // An unknown piece inside a parameter's pattern does not change the path.
+      if ((evaluated.complete || !stripped.includes('{')) && stripped.startsWith('/')) {
+        routePaths.set(registration, stripped);
+      } else if (!evaluated.complete) {
+        gaps.push({
+          extractor: 'endpoints', kind: 'route-path-unresolved',
+          message: `A ${registration.method} route's path '${redactSecrets(evaluated.original).text}' could not be evaluated statically, so the route is not documented.`,
+          source: { file: analysis.file, line: registration.line },
+        });
+      }
+    }
+    // Only routes that will be documented decide whether to warn about them.
+    const documented = [...routePaths.keys()];
     const mountedVariables = new Set(
-      analysis.registrations
+      documented
         .map((registration) => registration.routerVariable)
         .filter((variable) => (locationsByRouter.get(routerKey(analysis.file, variable))?.size ?? 0) > 0),
     );
     const unmountedVariables = new Set(
-      analysis.registrations
+      documented
         .map((registration) => registration.routerVariable)
         .filter((variable) => analysis.routerVariables.has(variable) && !mountedVariables.has(variable)),
     );
@@ -254,13 +290,15 @@ export async function extractExpressEndpoints(args: {
       });
     }
     for (const registration of analysis.registrations) {
+      const routePath = routePaths.get(registration);
+      if (routePath === undefined) continue;
       const locations = locationsByRouter.get(routerKey(analysis.file, registration.routerVariable)) ?? new Map();
       const effective = locations.size === 0
         ? [{ application: undefined, prefix: '', resolved: false }]
         : [...locations.entries()].flatMap(([application, values]) => [...values.values()].map((value) => ({ application, ...value })))
             .sort((a, b) => compareStrings(a.application ?? '', b.application ?? '') || compareStrings(a.prefix, b.prefix));
       for (const location of effective) {
-        const fullPath = joinPath(location.prefix, registration.path);
+        const fullPath = joinPath(location.prefix, routePath);
         const workspace = owningWorkspace(analysis.file, workspaces);
         entries.push({
           id: `endpoint:${registration.method}:${fullPath}`,
@@ -407,8 +445,13 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       return;
     }
     if (!HTTP_METHODS.has(methodName)) return;
-    const routePath = literalString(node.arguments[0]);
-    if (routePath === undefined || !routePath.startsWith('/')) return;
+    const pathArgument = node.arguments[0];
+    if (pathArgument === undefined) return;
+    const literalPath = literalString(pathArgument);
+    if (literalPath !== undefined && !literalPath.startsWith('/')) return;
+    // `app.get('env')` reads a setting: a route always has a handler after its
+    // path, and a computed path is never itself a function.
+    if (literalPath === undefined && (node.arguments.length < 2 || isFunctionExpression(pathArgument))) return;
     const middleware: string[] = [];
     let requestShape: ShapeRef | undefined;
     const handlerArguments = node.arguments.slice(1);
@@ -424,7 +467,9 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       }
     }
     registrations.push({
-      routerVariable, method: methodName.toUpperCase() as HttpMethod, path: routePath, middleware,
+      routerVariable, method: methodName.toUpperCase() as HttpMethod,
+      ...(literalPath === undefined ? { pathExpression: pathArgument } : { path: stripParamPatterns(literalPath) }),
+      middleware,
       ...(requestShape === undefined ? {} : { requestShape }), line: position.line, column: position.column,
     });
   });
@@ -438,6 +483,10 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
     file, source, bindings, routerVariables, applicationRoots: [...appRoots.values()].sort((a, b) => compareStrings(a.owner, b.owner)),
     registrations, mounts, unconfirmedRouters: [...unconfirmed].sort(compareStrings),
   };
+}
+
+function isFunctionExpression(expression: ts.Expression): boolean {
+  return ts.isFunctionExpression(expression) || ts.isArrowFunction(expression);
 }
 
 function classifyTyped(

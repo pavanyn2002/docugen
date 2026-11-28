@@ -57,6 +57,25 @@ export async function findWorkspaces(
     dot: false,
   });
 
+  // An ASP.NET host project is its own deployable application. Only web SDK
+  // projects count: class libraries (`Core`, `Infrastructure`) are not apps, and
+  // making them workspaces would split one service's code across labels.
+  // bitwarden/server runs Api, Billing, Identity, Scim and more as separate
+  // hosts; as one "application" their shared `/alive` routes read as conflicts.
+  const projects = await fg(['**/*.csproj'], {
+    cwd: root,
+    ignore: [...exclude],
+    deep: maxDepth + 1,
+    onlyFiles: true,
+    dot: false,
+  });
+  for (const project of projects.map(toPosix)) {
+    const contents = await readIfPresent(path.join(root, project));
+    if (contents !== undefined && /<Project\s[^>]*Sdk\s*=\s*["']Microsoft\.NET\.Sdk\.Web["']/i.test(contents)) {
+      matches.push(project);
+    }
+  }
+
   const byDir = new Map<string, Set<string>>();
   for (const match of matches.map(toPosix)) {
     const dir = path.posix.dirname(match);

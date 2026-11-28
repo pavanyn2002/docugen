@@ -134,7 +134,14 @@ export class PythonIndex {
    * `alsoTry` lists further files to look in, for the Django convention of a
    * `views.py` beside the urlconf.
    */
-  resolveClass(fromFile: string, reference: string, alsoTry: readonly string[] = []): PyClass | undefined {
+  resolveClass(
+    fromFile: string,
+    reference: string,
+    alsoTry: readonly string[] = [],
+    visited: Set<string> = new Set(),
+  ): PyClass | undefined {
+    if (visited.has(`${fromFile}\0${reference}`)) return undefined;
+    visited.add(`${fromFile}\0${reference}`);
     const parts = reference.split('.');
     const name = parts[parts.length - 1] as string;
     const candidates: string[] = [];
@@ -155,8 +162,17 @@ export class PythonIndex {
       }
     }
 
-    for (const candidate of [...candidates, ...alsoTry]) {
+    const searched = [...candidates, ...alsoTry];
+    for (const candidate of searched) {
       const found = this.classesOf(candidate).get(name);
+      if (found !== undefined) return found;
+    }
+    // A package `__init__.py` (or any module) that only re-exports the name,
+    // `from .actionable_items import ActionableItemsEndpoint`, is followed to the
+    // module that defines it. Bounded by `visited`, so import cycles terminate.
+    for (const candidate of searched) {
+      if (candidate === fromFile || !this.importsOf(candidate).has(name)) continue;
+      const found = this.resolveClass(candidate, name, [], visited);
       if (found !== undefined) return found;
     }
     return undefined;
@@ -413,9 +429,39 @@ interface Registration {
 interface Router {
   readonly trailingSlash: boolean;
   readonly registrations: readonly Registration[];
+  /** A router class defined in this repository on top of DRF's, which may add routes of its own. */
+  readonly customClass?: { readonly name: string; readonly file: string; readonly line: number };
 }
 
-const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*(?:\w+\.)*(?:Default|Simple)Router[ \t]*\(([^)]*)\)/gm;
+/** `router = DefaultRouter(...)`, `routers.SimpleRouter()`, or any class call, checked below. */
+const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*((?:\w+\.)*(\w+Router))[ \t]*\(([^)]*)\)/gm;
+const DRF_ROUTERS: ReadonlySet<string> = new Set(['DefaultRouter', 'SimpleRouter']);
+
+/**
+ * Whether a router class is DRF's, or a class in this repository that extends
+ * it (`class NetBoxRouter(DefaultRouter)`). Returns the subclass when there is one.
+ */
+function drfRouterClass(
+  index: PythonIndex,
+  file: string,
+  reference: string,
+): { readonly drf: boolean; readonly custom?: PyClass } {
+  const name = reference.split('.').pop() as string;
+  if (DRF_ROUTERS.has(name)) return { drf: true };
+  const custom = index.resolveClass(file, reference);
+  if (custom === undefined) return { drf: false };
+  const seen = new Set<PyClass>();
+  const extendsDrf = (cls: PyClass): boolean => {
+    if (seen.has(cls)) return false;
+    seen.add(cls);
+    return cls.bases.some((base) => {
+      if (DRF_ROUTERS.has(base.split('.').pop() as string)) return true;
+      const parent = index.resolveClass(cls.file, base);
+      return parent !== undefined && extendsDrf(parent);
+    });
+  };
+  return extendsDrf(custom) ? { drf: true, custom } : { drf: false };
+}
 const REGISTER = /^[ \t]*(\w+)\.register[ \t]*\(/gm;
 
 /** Routers declared in a file, with what is registered on each. */
@@ -437,9 +483,14 @@ export function routersOf(index: PythonIndex, file: string): ReadonlyMap<string,
 
   ROUTER_DECL.lastIndex = 0;
   while ((match = ROUTER_DECL.exec(source)) !== null) {
+    const kind = drfRouterClass(index, file, match[2] as string);
+    if (!kind.drf) continue;
     routers.set(match[1] as string, {
-      trailingSlash: !/\btrailing_slash\s*=\s*False\b/.test(match[2] as string),
+      trailingSlash: !/\btrailing_slash\s*=\s*False\b/.test(match[4] as string),
       registrations: registrations.get(match[1] as string) ?? [],
+      ...(kind.custom === undefined
+        ? {}
+        : { customClass: { name: kind.custom.name, file: kind.custom.file, line: kind.custom.line } }),
     });
   }
   return routers;
@@ -525,6 +576,17 @@ export function expandRouter(
   const gaps: Gap[] = [];
   const slash = router.trailingSlash ? '/' : '';
   const siblingViews = [path.posix.join(path.posix.dirname(routerFile), 'views.py')];
+
+  if (router.customClass !== undefined && router.registrations.length > 0) {
+    gaps.push({
+      extractor: 'endpoints',
+      kind: 'drf-custom-router',
+      message:
+        `${router.customClass.name} (${router.customClass.file}:${router.customClass.line}) extends DRF's ` +
+        'router. The standard ViewSet routes are listed; any routes it adds or changes in its own code are not.',
+      source: { file: routerFile, line: router.registrations[0]?.line ?? 1 },
+    });
+  }
 
   for (const registration of router.registrations) {
     const source = { file: routerFile, line: registration.line };

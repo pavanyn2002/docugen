@@ -104,6 +104,19 @@ describe('workspace discovery', () => {
     expect(workspaces.map((workspace) => workspace.dir)).toEqual(['', 'backend', 'frontend']);
   });
 
+  it('treats each ASP.NET web project as its own workspace, but not class libraries', async () => {
+    // bitwarden/server: Api, Billing, Identity... are separate hosts; as one
+    // application their shared `/alive` routes were reported as conflicts.
+    const root = await makeRepo({
+      'src/Api/Api.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+      'src/Billing/Billing.csproj': "<Project Sdk='Microsoft.NET.Sdk.Web'>\n</Project>",
+      'src/Core/Core.csproj': '<Project Sdk="Microsoft.NET.Sdk"></Project>',
+    });
+    const workspaces = await findWorkspaces(root, ALWAYS_EXCLUDE);
+    expect(workspaces.map((workspace) => workspace.dir)).toEqual(['', 'src/Api', 'src/Billing']);
+    expect(workspaces.find((workspace) => workspace.dir === 'src/Api')?.manifests).toEqual(['Api.csproj']);
+  });
+
   it('always includes the root even with no manifest there', async () => {
     const root = await makeRepo({ 'sub/package.json': '{}' });
     const workspaces = await findWorkspaces(root, ALWAYS_EXCLUDE);

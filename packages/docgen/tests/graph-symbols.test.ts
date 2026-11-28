@@ -59,6 +59,32 @@ describe('TypeScript symbol graph', () => {
     ]);
   });
 
+  it('gives same-named declarations in one scope distinct ids instead of failing the graph', async () => {
+    // dub: a component passes `{ onSuccess() {} }` to two hooks. Both methods were
+    // `ConfirmEmailChangePageClient.onSuccess`, and the whole index aborted.
+    const root = await makeRepo({
+      'page-client.tsx': [
+        'export function Page() {',
+        '  useAction({',
+        '    async onSuccess() { done(); },',
+        '  });',
+        '  useOther({',
+        '    onSuccess() {},',
+        '  });',
+        '}',
+        'function done() {}',
+      ].join('\n'),
+    });
+
+    const graph = await enrichGraphWithTypeScriptSymbols({ graph: new EvidenceGraphBuilder().build(), root, exclude: [] });
+    const ids = graph.nodes.filter((node) => node.kind === 'symbol').map((node) => node.id);
+    expect(ids).toEqual(expect.arrayContaining([
+      'symbol:page-client.tsx#method:Page.onSuccess',
+      'symbol:page-client.tsx#method:Page.onSuccess@6:5',
+    ]));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it('resolves direct named imports into cross-file call edges', async () => {
     const root = await makeRepo({
       'src/checkout.ts': "import { charge } from './payments';\nexport const checkout = () => charge();\n",
