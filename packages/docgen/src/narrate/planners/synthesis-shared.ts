@@ -87,6 +87,18 @@ export function findManifests(context: PlanContext, limit = 5): Promise<readonly
   return findFiles(context, [...MANIFEST_NAMES, ...MANIFEST_NAMES.map((name) => `*/${name}`)], { limit });
 }
 
+/**
+ * Directories whose `main.*` / `index.*` configures a tool rather than starting
+ * the application: `.storybook/main.ts`, `docs/index.js`, `scripts/server.js`.
+ * Any hidden directory counts, since none holds an application's entrypoint.
+ */
+const TOOLING_DIRECTORY =
+  /(?:^|\/)(?:\.[^/]+|stories|storybook|docs?|examples?|samples?|scripts|bench(?:marks?)?|vendor|third[-_]party|mocks?|__mocks__)\//i;
+
+export function isToolingPath(file: string): boolean {
+  return TOOLING_DIRECTORY.test(toPosix(file));
+}
+
 /** Application entrypoints, found by each stack's naming convention. */
 export async function findEntrypoints(context: PlanContext, limit = 4): Promise<readonly string[]> {
   const bases = ['main', 'index', 'app', 'server'];
@@ -116,7 +128,7 @@ export async function findEntrypoints(context: PlanContext, limit = 4): Promise<
     ],
     { limit: 40, deep: 8 },
   );
-  return found.filter(isCodeFile).slice(0, limit);
+  return found.filter((file) => isCodeFile(file) && !isToolingPath(file)).slice(0, limit);
 }
 
 export function findComposeFiles(context: PlanContext, limit = 2): Promise<readonly string[]> {

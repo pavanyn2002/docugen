@@ -265,8 +265,9 @@ export async function extractDjangoEndpoints(args: {
     }
     sources.set(relative, contents);
     if (!/\burlpatterns\b/.test(contents)) continue;
-    // A urlconf that is nothing but `urlpatterns = router.urls` imports only DRF.
-    if (!/django|rest_framework/.test(contents)) continue;
+    // A urlconf that is nothing but `urlpatterns = router.urls` imports only DRF,
+    // or only a router class the project derives from DRF's.
+    if (!/django|rest_framework|\w+\.urls\b/.test(contents)) continue;
     urlFiles.set(relative, analyseUrlFile(relative, contents));
   }
 

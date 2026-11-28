@@ -53,6 +53,7 @@ export const pythonModelsProvider: SchemaProvider = {
 
     const scanned: RawClass[] = [];
     const coreTables: RawCoreTable[] = [];
+    const sqlalchemyFiles = new Set<string>();
     for (const relative of files) {
       let contents: string;
       try {
@@ -61,11 +62,12 @@ export const pythonModelsProvider: SchemaProvider = {
         continue;
       }
       if (!MODEL_FILE_HINT.test(contents)) continue;
+      if (SQLALCHEMY_FILE_HINT.test(contents)) sqlalchemyFiles.add(relative);
       scanned.push(...scanPythonClasses(relative, contents));
       coreTables.push(...scanCoreTables(relative, contents));
     }
 
-    const built = buildPythonModels(scanned, coreTables);
+    const built = buildPythonModels(scanned, coreTables, sqlalchemyFiles);
     const gaps: Gap[] = [...built.gaps];
     const classes = built.classes;
     const entries = built.entries;
@@ -113,6 +115,9 @@ export const pythonModelsProvider: SchemaProvider = {
 const MODEL_FILE_HINT =
   /models\.[A-Z]|declarative_base|DeclarativeBase|__tablename__|\bColumn\s*\(|mapped_column\s*\(|\bSQLModel\b|\.Model\b/;
 
+/** A file that could declare SQLAlchemy models against a base it does not define. */
+const SQLALCHEMY_FILE_HINT = /sqlalchemy|sqlmodel|declarative_base|DeclarativeBase|__tablename__|mapped_column/i;
+
 export type PythonOrm = 'django' | 'sqlalchemy' | 'sqlmodel';
 
 /**
@@ -158,6 +163,8 @@ interface Classification {
 export function buildPythonModels(
   scanned: readonly RawClass[],
   coreTables: readonly RawCoreTable[] = [],
+  /** Files that mention SQLAlchemy; when given, only their classes may lean on the `Base` convention. */
+  sqlalchemyFiles?: ReadonlySet<string>,
 ): PythonModelParse {
   const byName = new Map<string, RawClass[]>();
   for (const raw of scanned) byName.set(raw.className, [...(byName.get(raw.className) ?? []), raw]);
@@ -185,9 +192,18 @@ export function buildPythonModels(
       if (parent !== undefined) result = classify(parent, next);
       if (result !== undefined) break;
     }
-    // An unresolved `Base`-like name is the declarative base by convention.
-    // Harmless when wrong: a SQLAlchemy class with no columns yields nothing.
-    if (result === undefined && raw.bases.some((base) => /Base/.test(base) && !/BaseModel$/.test(base))) {
+    // An unresolved `Base`-like name is the declarative base by convention
+    // (`Base = declarative_base()` is an assignment, not a class). A base that
+    // resolves to a class in this repository was classified above: if that
+    // found no ORM, it is not one. NetBox's django-tables2 `BaseTable` was
+    // otherwise read as a declarative base and every UI table became a "table".
+    // The class's own file must also mention SQLAlchemy: Sentry's
+    // `OrganizationEventsEndpointBase` is defined in a file never scanned.
+    if (
+      result === undefined &&
+      (sqlalchemyFiles === undefined || sqlalchemyFiles.has(raw.file)) &&
+      raw.bases.some((base) => /Base/.test(base) && !/BaseModel$/.test(base) && resolveBase(raw, base) === undefined)
+    ) {
       result = { orm: 'sqlalchemy', flask: false };
     }
     classified.set(raw, result);

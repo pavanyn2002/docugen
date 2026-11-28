@@ -312,3 +312,50 @@ describe('a model base written with a type parameter', () => {
     expect(fieldNames(table(result.entries, 'shop_tag'))).toEqual(expect.arrayContaining(['owner', 'name']));
   });
 });
+
+describe('classes whose base merely has Base in its name', () => {
+  it('does not read a django-tables2 table as a SQLAlchemy model', async () => {
+    // NetBox: `BaseTable(tables.Table)` resolved in the repository and classified as
+    // nothing, yet the name matched the declarative-base convention, so 135 UI table
+    // classes were listed as database tables.
+    const result = await pythonModelsProvider.run({
+      root: await makeRepo({
+        'netbox/netbox/tables/tables.py':
+          'import django_tables2 as tables\nfrom django.db.models.fields.related import RelatedField\n' +
+          'class BaseTable(tables.Table):\n    exempt_columns = ()\n' +
+          'class NetBoxTable(BaseTable):\n    id = tables.Column(linkify=True)\n',
+        'netbox/ipam/tables/asn.py':
+          'import django_tables2 as tables\nfrom django.db.models import Q\nfrom netbox.tables import NetBoxTable\n' +
+          'class ASNTable(NetBoxTable):\n    asn = tables.Column()\n' +
+          'class ASNRangeTable(NetBoxTable):\n    name = tables.Column(linkify=True)\n',
+        'netbox/ipam/models.py':
+          'from django.db import models\nclass ASN(models.Model):\n    asn = models.BigIntegerField()\n',
+        'app/db.py':
+          'from sqlalchemy.orm import declarative_base\nfrom sqlalchemy import Column, Integer\nBase = declarative_base()\n' +
+          'class Account(Base):\n    __tablename__ = "accounts"\n    id = Column(Integer, primary_key=True)\n',
+      }),
+      exclude: [],
+    });
+    expect(result.entries.map((entry) => entry.name).sort()).toEqual(['accounts', 'ipam_asn']);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('sqlalchemy-single-table-inheritance');
+  });
+
+  it('does not lean on the Base convention in a file that never mentions SQLAlchemy', async () => {
+    // Sentry: an API endpoint deriving from `OrganizationEventsEndpointBase`, defined in a
+    // file the model scan skips, in a module that happens to use `.Model`.
+    const result = await pythonModelsProvider.run({
+      root: await makeRepo({
+        'src/sentry/api/endpoints/profiles.py':
+          'from sentry.api.bases import OrganizationEventsEndpointBase\nfrom sentry.models import Project\n' +
+          'class ProfilingBaseEndpoint(OrganizationEventsEndpointBase):\n    owner = Project.Model\n' +
+          'class FlamegraphEndpoint(ProfilingBaseEndpoint):\n    pass\n',
+        'app/models.py':
+          'from app.database import Base\nfrom sqlalchemy import Column, Integer\n' +
+          'class Item(Base):\n    __tablename__ = "items"\n    id = Column(Integer, primary_key=True)\n',
+      }),
+      exclude: [],
+    });
+    expect(result.entries.map((entry) => entry.name)).toEqual(['items']);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('sqlalchemy-single-table-inheritance');
+  });
+});
