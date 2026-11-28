@@ -2,6 +2,13 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.3.1 — 2026-11-28
+
+### Changed
+
+- The MIT licence names pavanyn as the copyright holder, in the repository and
+  in the published package. The licence terms are unchanged.
+
 ## 1.3.0 — 2026-11-28
 
 ### Added
