@@ -138,3 +138,26 @@ describe('FastAPI guards declared as dependencies', () => {
     });
   });
 });
+
+describe('FastAPI parameter dependencies', () => {
+  it('counts a parameter Depends as a guard only when the same callable guards something elsewhere', async () => {
+    // FastAPI's documented style is `user: User = Depends(get_current_user)`.
+    // It is a guard when `get_current_user` is shown to be one (here in a
+    // router's dependencies=); `Depends(get_db)` never is.
+    const result = await extract({
+      'app/main.py':
+        'from fastapi import FastAPI, APIRouter, Depends\nfrom app import deps\napp = FastAPI()\n' +
+        'private = APIRouter(prefix="/private", dependencies=[Depends(deps.get_current_user)])\n' +
+        '@private.get("/x")\ndef x(): pass\n' +
+        'app.include_router(private)\n' +
+        '@app.get("/me")\ndef me(user = Depends(get_current_user), db = Depends(get_db)): pass\n' +
+        '@app.get("/items")\ndef items(db = Depends(get_db), page = Depends(Pagination)): pass\n',
+    });
+    const middleware = Object.fromEntries(result.entries.map((entry) => [`${entry.method} ${entry.path}`, entry.middleware]));
+    expect(middleware).toEqual({
+      'GET /private/x': ['deps.get_current_user'],
+      'GET /me': ['get_current_user'],
+      'GET /items': [],
+    });
+  });
+});

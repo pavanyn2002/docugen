@@ -57,6 +57,11 @@ interface Registration {
   readonly handler?: string;
   /** `dependencies=[Depends(x)]` on the decorator, and `Security(x)` parameters. */
   readonly guards?: readonly string[];
+  /**
+   * Callables named in parameter `Depends(x)`. A guard only when the same
+   * callable is shown to be one elsewhere in the repository (see below).
+   */
+  readonly parameterDependencies?: readonly string[];
   /** `router.get("/x")(handler)`: only trusted on a router declared in the file. */
   readonly callStyle?: boolean;
   /** The handler also carries an API-version decorator such as Polar's `@version(starting_from=...)`. */
@@ -327,12 +332,16 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       stackedDecorators(contents, match.index, argsEnd, argsEnd + definition.index).some((name) =>
         VERSION_DECORATOR.test(name.split('.').pop() ?? ''),
       );
+    const parameterDependencies = new Set<string>();
     if (definition !== null) {
       const paramsStart = argsEnd + definition.index + definition[0].length;
       const paramsEnd = closeOf(contents, paramsStart);
       const params = paramsEnd === undefined ? '' : contents.slice(paramsStart, paramsEnd - 1);
       for (const security of params.matchAll(/\bSecurity\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/g)) {
         guards.add(security[1] as string);
+      }
+      for (const dependency of params.matchAll(/\bDepends\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/g)) {
+        parameterDependencies.add(dependency[1] as string);
       }
     }
 
@@ -341,6 +350,9 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       method: verb.toUpperCase() as HttpMethod,
       routePath,
       ...(guards.size === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
+      ...(parameterDependencies.size === 0
+        ? {}
+        : { parameterDependencies: [...parameterDependencies].sort(compareStrings) }),
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
       ...(versionGated ? { versionGated: true } : {}),
@@ -614,6 +626,21 @@ export async function extractFastApiEndpoints(args: {
     if (!changed) break;
   }
 
+  // Callables shown to be guards somewhere in the repository: in a
+  // `dependencies=[...]` list (a router, router class, include or decorator) or
+  // a `Security(...)` parameter. FastAPI's documented style for authentication,
+  // `user: User = Depends(get_current_user)`, then counts as a guard on that
+  // route; a parameter `Depends(get_db)` does not, as nothing shows `get_db`
+  // guarding anything. No name is guessed at.
+  const provenGuards = new Set<string>();
+  for (const analysis of analyses.values()) {
+    for (const decl of analysis.routers.values()) for (const guard of decl.guards ?? []) provenGuards.add(lastSegment(guard));
+    for (const include of analysis.includes) for (const guard of include.guards ?? []) provenGuards.add(lastSegment(guard));
+    for (const registration of analysis.registrations) {
+      for (const guard of registration.guards ?? []) provenGuards.add(lastSegment(guard));
+    }
+  }
+
   const entries: EndpointEntry[] = [];
   // Per file, method and path: is any handler there version-gated, and which ones are not.
   const versionGroups = new Map<string, { gated: boolean; fallbacks: number[] }>();
@@ -649,6 +676,7 @@ export async function extractFastApiEndpoints(args: {
               ...(inheritedGuards.get(key(analysis.file, registration.variable)) ?? []),
               ...(analysis.routers.get(registration.variable)?.guards ?? []),
               ...(registration.guards ?? []),
+              ...(registration.parameterDependencies ?? []).filter((name) => provenGuards.has(lastSegment(name))),
             ]),
           ].sort(compareStrings),
           ...(tainted.has(key(analysis.file, registration.variable)) ? { finalPathResolved: false } : {}),
@@ -863,6 +891,11 @@ class RouterClassResolver {
     }
     return this.sources.get(file);
   }
+}
+
+/** `deps.get_current_user` -> `get_current_user`; a call written as text is kept whole. */
+function lastSegment(name: string): string {
+  return /^[\w.]+$/.test(name) ? (name.split('.').pop() as string) : name;
 }
 
 /** `.routers.items` -> `.routers`, so a module import can be resolved. */
