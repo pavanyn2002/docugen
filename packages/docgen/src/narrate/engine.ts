@@ -30,7 +30,7 @@ import type {
 
 /** Bumped whenever a prompt changes, so stored units are regenerated. */
 export const UNIT_PROMPT_VERSION = 'doc-unit.v3';
-export const VERIFY_PROMPT_VERSION = 'doc-verify.v2';
+export const VERIFY_PROMPT_VERSION = 'doc-verify.v3';
 
 /** After this many backend failures in a row, the rest of the run is not attempted. */
 export const MAX_CONSECUTIVE_BACKEND_FAILURES = 3;
@@ -628,39 +628,18 @@ async function verifyClaims(args: {
   for (const [sectionId, claims] of args.bySection) {
     for (const claim of claims) numbered.push({ n: numbered.length + 1, sectionId, claim });
   }
-
-  // Chosen now, so nothing written earlier can contain it: not the repository,
-  // not the statements. Only a reply carrying it is the checker's own answer.
-  const nonce = randomUUID();
-  // The pieces are redacted, never the assembled prompt: a redactor that took
-  // the run code for a token would leave the checker unable to return it.
-  const clean = (text: string): string => (args.redactSecrets ? redactSecrets(text).text : text);
-  const template = await loadPrompt(VERIFY_PROMPT_VERSION);
-  const raw = fill(template, {
-    NONCE: nonce,
-    FACTS: asData(clean(args.spec.facts.trim() === '' ? '_None._' : args.spec.facts)),
-    CLAIMS: numbered
-      .map(
-        (item) =>
-          `${item.n}. ${asData(clean(item.claim.text))}\n   cites: ${item.claim.evidence
-            .map((evidence) => `${evidence.file}:${evidence.line ?? '?'}`)
-            .join(', ')}`,
-      )
-      .join('\n'),
-    EVIDENCE: asData(args.evidenceText),
-  });
-  const prompt = raw;
-
-  const outcome = await args.backend.run({
-    prompt,
-    cwd: args.root,
+  const outcome = await verifyStatements({
+    facts: args.spec.facts,
+    statements: numbered.map((item) => item.claim),
+    evidenceText: args.evidenceText,
+    backend: args.backend,
+    root: args.root,
     timeoutMs: args.timeoutMs,
     ...(args.model === undefined ? {} : { model: args.model }),
+    redactSecrets: args.redactSecrets,
   });
-  if (!outcome.ok) return { ok: false, reason: outcome.reason };
-
-  const verdicts = parseVerdicts(outcome.text, nonce);
-  if (verdicts === undefined) return { ok: false, reason: 'The checker returned no readable verdicts.' };
+  if (!outcome.ok) return outcome;
+  const verdicts = outcome.verdicts;
 
   const kept = new Map<string, GuideClaim[]>();
   const removed: RemovedClaim[] = [];
@@ -683,6 +662,61 @@ async function verifyClaims(args: {
     });
   }
   return { ok: true, kept, removed };
+}
+
+/**
+ * The second-pass checker for any list of cited statements: the guide's units
+ * and `bootstrap`'s feature cards alike. Statement n (1-based) gets the verdict
+ * keyed n; a statement with no verdict has not been confirmed.
+ */
+export async function verifyStatements(args: {
+  facts: string;
+  statements: readonly { readonly text: string; readonly evidence: readonly { readonly file: string; readonly line?: number | undefined }[] }[];
+  evidenceText: string;
+  backend: AgentBackend;
+  root: string;
+  timeoutMs: number;
+  model?: string;
+  redactSecrets: boolean;
+}): Promise<
+  | { readonly ok: true; readonly verdicts: ReadonlyMap<number, { verdict: string; reason: string }> }
+  | { readonly ok: false; readonly reason: string }
+> {
+  const numbered = args.statements.map((claim, index) => ({ n: index + 1, claim }));
+
+  // Chosen now, so nothing written earlier can contain it: not the repository,
+  // not the statements. Only a reply carrying it is the checker's own answer.
+  const nonce = randomUUID();
+  // The pieces are redacted, never the assembled prompt: a redactor that took
+  // the run code for a token would leave the checker unable to return it.
+  const clean = (text: string): string => (args.redactSecrets ? redactSecrets(text).text : text);
+  const template = await loadPrompt(VERIFY_PROMPT_VERSION);
+  const raw = fill(template, {
+    NONCE: nonce,
+    FACTS: asData(clean(args.facts.trim() === '' ? '_None._' : args.facts)),
+    CLAIMS: numbered
+      .map(
+        (item) =>
+          `${item.n}. ${asData(clean(item.claim.text))}\n   cites: ${item.claim.evidence
+            .map((evidence) => `${evidence.file}:${evidence.line ?? '?'}`)
+            .join(', ')}`,
+      )
+      .join('\n'),
+    EVIDENCE: asData(args.evidenceText),
+  });
+  const prompt = raw;
+
+  const outcome = await args.backend.run({
+    prompt,
+    cwd: args.root,
+    timeoutMs: args.timeoutMs,
+    ...(args.model === undefined ? {} : { model: args.model }),
+  });
+  if (!outcome.ok) return { ok: false, reason: outcome.reason };
+
+  const verdicts = parseVerdicts(outcome.text, nonce);
+  if (verdicts === undefined) return { ok: false, reason: 'The checker returned no readable verdicts.' };
+  return { ok: true, verdicts };
 }
 
 /**

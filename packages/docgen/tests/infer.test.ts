@@ -355,7 +355,7 @@ describe('inference run', () => {
     const root = await makeRepo({ 'src/checkout.tsx': 'export const Checkout = () => null;\n' });
     const backend = fakeBackend([{ ok: true, text: JSON.stringify(VALID_CARD) }]);
 
-    const result = await inferCards({
+    const result = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -377,7 +377,7 @@ describe('inference run', () => {
     const backend = fakeBackend([{ ok: true, text: JSON.stringify(VALID_CARD) }]);
     const messages: string[] = [];
     const disclosureLogger = { ...quiet, info: (message: string) => messages.push(message) };
-    await inferCards({ root, surfaces: [surface()], bundle: {}, answers: new Map(), backend, limits, timeoutMs: 1000, logger: disclosureLogger });
+    await inferCards({ verify: false, root, surfaces: [surface()], bundle: {}, answers: new Map(), backend, limits, timeoutMs: 1000, logger: disclosureLogger });
     expect(backend.calls[0]?.prompt).not.toContain('sk-abcdefghijklmnopqrstuvwxyz123456');
     expect(messages.some((message) => message.includes('provider=fake') && message.includes('redactions=1'))).toBe(true);
     expect(messages).toContain('    files: src/checkout.tsx');
@@ -387,7 +387,7 @@ describe('inference run', () => {
     const root = await makeRepo({ 'src/checkout.tsx': 'export const Checkout = () => null;\n' });
     const backend = fakeBackend([{ ok: true, text: JSON.stringify(VALID_CARD) }]);
 
-    const first = await inferCards({
+    const first = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -398,7 +398,7 @@ describe('inference run', () => {
       logger: quiet,
     });
 
-    const second = await inferCards({
+    const second = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -420,7 +420,7 @@ describe('inference run', () => {
     const response: AgentOutcome = { ok: true, text: JSON.stringify(VALID_CARD) };
     const backend = fakeBackend([response, response]);
 
-    const first = await inferCards({
+    const first = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -431,7 +431,7 @@ describe('inference run', () => {
       logger: quiet,
     });
 
-    await inferCards({
+    await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -452,7 +452,7 @@ describe('inference run', () => {
     const response: AgentOutcome = { ok: true, text: JSON.stringify(VALID_CARD) };
     const backend = fakeBackend([response, response]);
 
-    const first = await inferCards({
+    const first = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -482,7 +482,7 @@ describe('inference run', () => {
       ],
     ]);
 
-    const second = await inferCards({
+    const second = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -503,7 +503,7 @@ describe('inference run', () => {
     const root = await makeRepo({ 'src/checkout.tsx': 'export const Checkout = () => null;\n' });
     const backend = fakeBackend([{ ok: false, reason: 'rate limited' }]);
 
-    const result = await inferCards({
+    const result = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -524,7 +524,7 @@ describe('inference run', () => {
       { ok: true, text: JSON.stringify({ summary: { text: 'It does checkout.', evidence: [] } }) },
     ]);
 
-    const result = await inferCards({
+    const result = await inferCards({ verify: false,
       root,
       surfaces: [surface()],
       bundle: {},
@@ -545,7 +545,7 @@ describe('inference run', () => {
       ...VALID_CARD,
       summary: { text: 'Invented.', evidence: [{ file: 'src/secret.ts', line: 1 }] },
     }) }]);
-    const result = await inferCards({
+    const result = await inferCards({ verify: false,
       root, surfaces: [surface()], bundle: {}, answers: new Map(), backend,
       limits, timeoutMs: 1000, logger: quiet,
     });
@@ -574,7 +574,7 @@ describe('inference run', () => {
     });
     const backend = fakeBackend([{ ok: true, text: JSON.stringify(VALID_CARD) }]);
 
-    await inferCards({
+    await inferCards({ verify: false,
       root,
       surfaces: [
         surface(),

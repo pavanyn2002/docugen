@@ -104,7 +104,7 @@ describe('inference context and trusted evidence', () => {
   it('rejects inferred citations and reports missing prompt files without using backend', async () => {
     const root = await repo({ 'a.ts': 'hello' });
     const backend = { id: 'test', name: 'Test', setupHint: '', isAvailable: async () => true, run: vi.fn(async () => ({ ok: true as const, text: JSON.stringify({ summary: { text: 'unseen', evidence: [{ file: 'outside.ts', line: 1 }] } }) })) };
-    const options = { root, surfaces: [surface], bundle: {}, answers: new Map(), backend, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 100 }, timeoutMs: 1000, logger: createLogger({ level: 'silent' }), redactSecrets: false, model: 'test-model' };
+    const options = { verify: false, root, surfaces: [surface], bundle: {}, answers: new Map(), backend, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 100 }, timeoutMs: 1000, logger: createLogger({ level: 'silent' }), redactSecrets: false, model: 'test-model' };
     expect((await inferCards(options)).failures[0]?.reason).toContain('not included');
     backend.run.mockClear();
     vi.spyOn(fs, 'readFile').mockRejectedValue(new Error('prompt missing'));
@@ -121,7 +121,7 @@ describe('inference context and trusted evidence', () => {
   it('includes omission disclosure and canonical ordering when inferring multiple surfaces', async () => {
     const root = await repo({ 'a.ts': 'hello', 'b.ts': 'hello' });
     const backend = { id: 'test', name: 'Test', setupHint: '', isAvailable: async () => true, run: vi.fn(async () => ({ ok: true as const, text: JSON.stringify(body) })) };
-    const options = { root, surfaces: [{ ...surface, slug: 'z', sourceFiles: ['a.ts', 'b.ts'] }, { ...surface, id: 'api:second', slug: 'a', sourceFiles: ['a.ts'] }], bundle: {}, answers: new Map(), backend, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 100 }, timeoutMs: 1000, logger: createLogger({ level: 'silent' }) };
+    const options = { verify: false, root, surfaces: [{ ...surface, slug: 'z', sourceFiles: ['a.ts', 'b.ts'] }, { ...surface, id: 'api:second', slug: 'a', sourceFiles: ['a.ts'] }], bundle: {}, answers: new Map(), backend, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 100 }, timeoutMs: 1000, logger: createLogger({ level: 'silent' }) };
     expect((await inferCards(options)).cards.map(card => card.slug)).toEqual(['a', 'z']);
     const bounded = await buildSurfaceContext({ root, surface, bundle: {}, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 0 } });
     expect(bounded.omittedFiles).toEqual(['a.ts']);
@@ -132,7 +132,7 @@ describe('inference context and trusted evidence', () => {
     const root = await repo({ 'a.ts': 'hello' });
     const answers = new Map([[surface.id, { surfaceId: surface.id, slug: surface.slug, answers: [{ questionId: 'q', question: '', answer: 'Reviewed', answeredBy: 'owner', answeredAt: '', note: 'Review note' }] }]]);
     const backend = { id: 'test', name: 'Test', setupHint: '', isAvailable: async () => true, run: vi.fn(async () => ({ ok: true as const, text: JSON.stringify({ summary: { text: 'A', evidence: [{ file: 'a.ts' }] } }) })) };
-    const options = { root, surfaces: [surface], bundle: {}, answers, backend, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 100 }, timeoutMs: 1000, logger: createLogger({ level: 'silent' }) };
+    const options = { verify: false, root, surfaces: [surface], bundle: {}, answers, backend, limits: { maxFiles: 1, maxBytesPerFile: 100, maxTotalBytes: 100 }, timeoutMs: 1000, logger: createLogger({ level: 'silent' }) };
     // Stored cards from older versions may omit evidence lines; the renderer must still display them.
     expect(renderBehaviourPage({ card: { ...card, body: featureCardSchema.parse({ summary: { text: 'A', evidence: [{ file: 'a.ts' }] } }) }, answers: answers.get(surface.id), context, outDir: 'docs/generated' })).toContain('Review note');
     backend.run.mockResolvedValue({ ok: true, text: JSON.stringify(body) });

@@ -26,6 +26,15 @@ Specifically, do not:
   shows only the part after its mount prefix. Write every endpoint with its
   method and full path exactly as the facts list it: `POST /api/auth/token`,
   not `POST /token`.
+- Refer to the excerpts, the facts or these instructions in a statement
+  ("the fields shown in the excerpt are"). Write about the code itself.
+- Paraphrase an error message, status text or other literal. Quote it exactly
+  as the code writes it, or leave it out.
+- Describe what goes over the wire unless the code that decides it is in an
+  excerpt: the body a framework sends for an exception, or the JSON name a field
+  is serialised under. Name fields as the code declares them.
+- Present a partial list as complete. When you list fields, values or steps,
+  list every one the excerpts show, or say the list is partial.
 - Fill in what a system "probably" does. Probably is an unknown.
 
 ## What to produce

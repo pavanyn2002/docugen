@@ -37,12 +37,12 @@ describe('bounded inference commands', () => {
     await saveCards(root, [{ ...homeCard(), surfaceId: 'screen:/other', slug: 'other', body: { ...homeCard().body, summary: { text: 'Other', evidence: [{ file: 'app/other/page.tsx', line: 1 }] } } }]);
     await write('app/other/page.tsx', 'export default function Other() { return null; }');
     await configuration({ infer: { model: 'fixture-model' }, privacy: { allowedModels: ['fixture-model'] } });
-    await runBootstrapCommand({ ...options(), configFile: 'docgen.config.json', limit: 1, force: true });
+    await runBootstrapCommand({ ...options(), configFile: 'docgen.config.json', limit: 1, force: true, noVerify: true });
     expect(await loadCards(root)).toHaveProperty('size', 2);
     expect(run).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ model: 'fixture-model' }));
     expect(messages.join('\n')).toContain('questions');
-    await runBootstrapCommand({ ...options(), limit: 1 });
+    await runBootstrapCommand({ ...options(), limit: 1, noVerify: true });
     expect(run).toHaveBeenCalledTimes(1);
     expect(messages.join('\n')).toContain('reused unchanged');
   });
