@@ -2,6 +2,68 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.5.0 — 2026-11-29
+
+Found by running the published 1.4.1 on large codebases and checking it
+against ground truth that docugen did not produce: immich's OpenAPI spec,
+generated from its running server; mealie's syntax tree, read by a separate
+program; and an independent reviewer reading AI statements against the code.
+
+### Changed
+
+- **`bootstrap` verifies every feature card statement** with the same second
+  pass `document` uses: unconfirmed statements are removed, and a card whose
+  check cannot run is not published. This doubles bootstrap's model calls;
+  `bootstrap --no-verify` skips it. On a full mealie bootstrap the check
+  removed 92 of 352 statements, and an independent review of 40 published
+  statements found all 40 supported, up from 35 of 40 without it.
+- **Prompt packs v3** (`feature-card.v3`, `doc-unit.v3`, `doc-verify.v3`):
+  endpoints are named by their full mounted path (88 of 179 mentions used the
+  router file's relative path before; 0 of 217 after); literals are quoted,
+  not paraphrased; wire formats the code shown does not decide are not
+  described; partial lists are not presented as complete. Cached cards and
+  guide units are regenerated once.
+- **NestJS global guards** (`APP_GUARD` providers, `useGlobalGuards`) appear
+  on every route of their application as `<Guard> (global)`.
+- New gap kinds: `nest-global-prefix-unresolved`,
+  `nest-global-prefix-exclude-unresolved`, `sql-migration-template-interpolated`,
+  `deps-component-files-not-read`.
+
+### Fixed
+
+**NestJS** (immich: 249 → 291 of 291 spec operations, 0 gaps)
+
+- `app.setGlobalPrefix('api', { exclude })` was never read, so every
+  endpoint of a Nest app with a global prefix lacked its first segment.
+- `@Controller(RouteKey.Asset)` and other enum or constant prefixes are
+  evaluated; the static evaluator reads enum members.
+- Controllers are scoped to the root module that boots them, so a
+  maintenance-mode application's routes no longer read as duplicates.
+- tsconfig `paths` in a package's own tsconfig apply to that package.
+
+**SQL and schema**
+
+- Raw SQL in TypeScript and JavaScript migrations (Kysely `sql\`...\``,
+  `sql.raw`) is read from the up step, with loops over literal arrays
+  expanded. immich went from 0 tables to all 72.
+
+**FastAPI, Express, Go, ASP.NET, Laravel**
+
+- FastAPI: a parameter `Depends(get_current_user)` counts as a guard when the
+  same callable guards something elsewhere; version-gated handler twins
+  (polar's `@version`) no longer read as duplicates (24 → 0).
+- Express: routers built by factory functions hang under their mount, and a
+  terminal `use(path, handler)` is documented (directus: 7 false mount gaps
+  → 0, `/graphql` found).
+- Go: Gin and Echo `Any`, Fiber `All` and method-less `HandleFunc` routes are
+  documented as `ALL` instead of only a gap (photoprism +9 endpoints).
+- ASP.NET: routes registered in different branches of one if/else chain are
+  not duplicates.
+- Laravel: routes in a `foreach` over a literal array are expanded (koel +102
+  endpoints).
+- Module graph: imports of `.vue`, `.svelte` and `.astro` components are no
+  longer counted as unresolved imports.
+
 ## 1.4.1 — 2026-11-29
 
 Found by testing the published 1.4.0 on mealie-recipes/mealie, a FastAPI and
