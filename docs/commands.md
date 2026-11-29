@@ -967,6 +967,6 @@ Repeat runs are no-ops.
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Any error — bad config, missing root, drift found by `check`, gaps under `trace --strict`, unreadable input. |
+| `1` | Any error — bad config, missing root, drift found by `check`, gaps under `trace --strict`, unreadable input. Also `bootstrap` or `document` when every surface or unit it attempted failed (`inference-failed`), so a CI job cannot pass with nothing written. Some failing and some succeeding still exits `0`, with the failures listed. |
 
 Errors print what went wrong, the file involved when there is one, and a specific remedy.

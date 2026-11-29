@@ -13,7 +13,7 @@ import { loadUnits, saveUnits } from '../narrate/store.js';
 import { GUIDE_PAGE_TITLES } from '../narrate/types.js';
 import type { DocUnit, GuidePageId, UnitSpec } from '../narrate/types.js';
 import { GUIDE_DIR } from '../narrate/render.js';
-import { assertInferenceAllowed, reportBackends } from './inference-policy.js';
+import { assertInferenceAllowed, assertSomethingWasProduced, reportBackends } from './inference-policy.js';
 
 export interface DocumentCommandOptions {
   readonly cwd: string;
@@ -214,6 +214,8 @@ export async function runDocumentCommand(options: DocumentCommandOptions): Promi
   }
 
   logger.info(`\n  ${colors().dim(`Open ${outDir}/${GUIDE_DIR}/README.md. Run \`docgen ask\` for the open questions.`)}`);
+
+  assertSomethingWasProduced({ produced: written.length, failures, noun: 'unit' });
 }
 
 function countByPage(specs: readonly UnitSpec[]): readonly (readonly [GuidePageId, number])[] {

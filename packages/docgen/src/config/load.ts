@@ -64,7 +64,9 @@ async function importConfigModule(file: string): Promise<unknown> {
   if (file.endsWith('.json')) {
     const raw = await fs.readFile(file, 'utf8');
     try {
-      return JSON.parse(raw);
+      // A UTF-8 byte-order mark is not part of the JSON text. Windows PowerShell
+      // 5.1 and several editors write one, and JSON.parse rejects it.
+      return JSON.parse(raw.replace(/^\uFEFF/, ''));
     } catch (cause) {
       throw new DocgenError({
         code: 'config-unparseable',

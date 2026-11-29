@@ -51,6 +51,11 @@ const cursorBackend = createCliBackend({
     ...(request.model === undefined ? [] : ['--model', request.model]),
   ],
   setupHint: 'Install cursor-agent and sign in to Cursor.',
+  hint: (output) =>
+    /workspace trust required/i.test(output)
+      ? 'To fix: run `agent` once in this directory and choose to trust it, then run docgen again. ' +
+        'docgen never passes --trust, because that lets Cursor Agent execute code in your repository.'
+      : undefined,
 });
 
 export function getBackends(): readonly AgentBackend[] {

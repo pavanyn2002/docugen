@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 1.5.1
-evidence_fingerprint: sha256:c60ed32649ad2ddec58c77a4e15bab6ebfc7170d0b4dc9a5f46cd2d4158b444f
+engine_version: 1.5.2
+evidence_fingerprint: sha256:88e83bcc8dc45d39e2087d433cb88ec5b03ff24f9c0c5c6d9055a999608e9dbe
 confidence: verified
 ---
 
@@ -81,7 +81,7 @@ Read by the code but present in no .env file. They may be supplied by the deploy
 
 | Item | Detail | Source |
 | --- | --- | --- |
-| `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:139](../../packages/docgen/src/agents/cli-backend.ts#L139) |
+| `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:145](../../packages/docgen/src/agents/cli-backend.ts#L145) |
 
 ## How to read this
 

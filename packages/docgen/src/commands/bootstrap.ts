@@ -3,7 +3,7 @@ import { loadConfig } from '../config/load.js';
 import { runExtraction } from '../pipeline.js';
 import { chunkSurfaces } from '../surface/chunk.js';
 import { resolveBackend } from '../agents/registry.js';
-import { assertInferenceAllowed, reportBackends } from './inference-policy.js';
+import { assertInferenceAllowed, assertSomethingWasProduced, reportBackends } from './inference-policy.js';
 import { inferCards } from '../infer/cards.js';
 import { loadCards, saveCards } from '../infer/store.js';
 import { syncGenerated } from '../verify/write.js';
@@ -177,4 +177,11 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
       `\n  ${colors().dim('Next: run `docgen ask` to work through the open questions.')}`,
     );
   }
+
+  // Reused cards were not attempted, so they do not count as this run's output.
+  assertSomethingWasProduced({
+    produced: result.cards.length - result.reused.length,
+    failures: result.failures,
+    noun: 'surface',
+  });
 }

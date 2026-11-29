@@ -56,6 +56,16 @@ Also deliberate. A surface docgen could not describe gets no page, rather than a
 - **Timeouts** — raise `infer.timeoutMs`, or lower `infer.maxFilesPerSurface` so there is less to read.
 - **Schema mismatch** — the model returned a claim with no citation, which is rejected by design. Usually transient; re-run with `--force` for that surface. If it persists on one surface, it is normally too large or too tangled to reason about — narrow it with a `surfaces.overrides` entry.
 
+If every surface fails, the command exits `1` (`inference-failed`) after listing them. Some failing and some succeeding exits `0`.
+
+### Cursor Agent: `Workspace Trust Required`
+
+```
+warn    health — Cursor Agent failed: … Workspace Trust Required … Do you trust the contents of this directory?
+```
+
+Cursor Agent refuses to work in a directory it has not trusted before. Run `agent` once in the repository and choose to trust it, then run docgen again. docgen never passes `--trust` for you, because that lets Cursor Agent execute code in your repository. A project you have already opened in Cursor is normally trusted already.
+
 ## `docgen check` fails and I did not touch the docs
 
 That is the gate working. Either the code changed, or something hand-edited a generated file.

@@ -190,7 +190,7 @@ describe('behavior cache lifecycle', () => {
     await syncGenerated({ config: await loadConfig({ root }), logger });
     vi.spyOn(registry, 'resolveBackend').mockResolvedValue({ id: 'fake', name: 'Fake', setupHint: '', isAvailable: async () => true,
       run: async () => ({ ok: false, reason: 'test failure' }) });
-    await runBootstrapCommand({ cwd: root, force: true, noVerify: true, logger });
+    await expect(runBootstrapCommand({ cwd: root, force: true, noVerify: true, logger })).rejects.toMatchObject({ code: 'inference-failed' });
     expect((await loadCards(root)).size).toBe(0);
     await expect(runCheckCommand({ cwd: root, logger })).resolves.toBeUndefined();
   });
