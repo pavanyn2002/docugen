@@ -333,7 +333,9 @@ line number, or cites a line outside the transmitted excerpt.
 The disclosure immediately before a backend call reports its provider, model,
 prompt bytes, redactions, files, and graph node/edge counts. Prompt pack
 `feature-card.v2` introduced this contract, so cards produced by v1 are
-regenerated once on the next `bootstrap` run.
+regenerated once on the next `bootstrap` run. `feature-card.v3` (1.4.2) asks for
+every endpoint by its full mounted path, as the facts list it, rather than the
+path written in its router file; v2 cards are regenerated once for that.
 
 Note that the cache key does **not** include the backend, so switching from Codex to Claude will not regenerate on its own. Use `--force` if you want that.
 

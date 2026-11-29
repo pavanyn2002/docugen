@@ -20,7 +20,7 @@ import type { FeatureCardBody } from './types.js';
 import { toPosix } from '../util/paths.js';
 
 /** Bumped whenever the prompt changes, so old cards are regenerated. */
-export const PROMPT_VERSION = 'feature-card.v2';
+export const PROMPT_VERSION = 'feature-card.v3';
 
 export interface InferOptions {
   readonly root: string;

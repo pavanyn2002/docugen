@@ -10,7 +10,7 @@ import { writeNewPlanRecord } from '../../src/plans/store.js';
 export function homeCard(): FeatureCard {
   return {
     surfaceId: 'screen:/', slug: 'home', title: 'Home', kind: 'screen',
-    producedBy: 'fixture', inputHash: 'fixture', promptVersion: 'feature-card.v2', answered: [],
+    producedBy: 'fixture', inputHash: 'fixture', promptVersion: 'feature-card.v3', answered: [],
     body: {
       summary: { text: 'Shows the home page.', evidence: [{ file: 'app/page.tsx', line: 1 }] },
       userVisibleBehaviour: [], states: [], edgeCases: [],
