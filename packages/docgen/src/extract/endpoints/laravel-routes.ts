@@ -14,7 +14,7 @@ import {
   readPhpSource,
   splitPhpArgs,
 } from '../php-source.js';
-import type { PhpCall, PhpSource, PhpSpan } from '../php-source.js';
+import type { PhpArrayItem, PhpCall, PhpSource, PhpSpan } from '../php-source.js';
 import { joinPath } from './paths.js';
 
 /**
@@ -81,6 +81,12 @@ const VERBS: Readonly<Record<string, HttpMethod>> = Object.freeze({
   any: 'ALL',
 });
 
+/**
+ * A `foreach` over a literal array is unrolled at most this many times; a
+ * longer list is left alone, and its routes get the usual computed-path gap.
+ */
+const MAX_LOOP_ITERATIONS = 500;
+
 const RESOURCE_ACTIONS = ['index', 'create', 'store', 'show', 'edit', 'update', 'destroy'] as const;
 const API_RESOURCE_ACTIONS = ['index', 'store', 'show', 'update', 'destroy'] as const;
 
@@ -125,12 +131,23 @@ export function evaluateLaravelRoutes(
     readonly imports: ReadonlyMap<string, string>;
   }
 
+  // Depth of `foreach` unrolling in progress. Every iteration evaluates the same
+  // source lines, so a gap they raise is reported once, not once per element.
+  let unrolling = 0;
+
   const gap = (context: FileContext, kind: string, message: string, offset: number): void => {
+    const line = phpLineOf(context.source.code, offset);
+    if (
+      unrolling > 0 &&
+      gaps.some((seen) => seen.kind === kind && seen.source?.file === context.file && seen.source.line === line)
+    ) {
+      return;
+    }
     gaps.push({
       extractor: 'endpoints',
       kind,
       message,
-      source: { file: context.file, line: phpLineOf(context.source.code, offset) },
+      source: { file: context.file, line },
     });
   };
 
@@ -164,7 +181,7 @@ export function evaluateLaravelRoutes(
   const scan = (context: FileContext, span: PhpSpan, scope: LaravelScope): void => {
     const { masked } = context.source;
     const pattern =
-      /(?<![\w$>\\])(\\?Route\s*::|Auth\s*::\s*routes\s*\(|(?:require|include)(?:_once)?\b|\$this\s*->\s*loadRoutesFrom\s*\()/g;
+      /(?<![\w$>\\])(\\?Route\s*::|Auth\s*::\s*routes\s*\(|(?:require|include)(?:_once)?\b|\$this\s*->\s*loadRoutesFrom\s*\(|foreach\s*\()/g;
     pattern.lastIndex = span.start;
     let cursor = span.start;
     let match: RegExpExecArray | null;
@@ -180,6 +197,17 @@ export function evaluateLaravelRoutes(
         if (close === -1 || close > span.end) continue;
         include(context, context.source.code.slice(open + 1, close), scope, match.index);
         cursor = close;
+        continue;
+      }
+
+      if (head.startsWith('foreach')) {
+        // Unrolled: continue after the loop body. Otherwise the body is scanned
+        // as ordinary code, and a route built from the loop variable gets a gap.
+        const end = unrollLoop(context, match.index + head.length - 1, span, scope);
+        if (end !== undefined) {
+          cursor = end;
+          pattern.lastIndex = end;
+        }
         continue;
       }
 
@@ -207,6 +235,64 @@ export function evaluateLaravelRoutes(
       pattern.lastIndex = chain.end;
       evaluateChain(context, chain.calls, scope);
     }
+  };
+
+  /**
+   * `foreach (['ping' => PingController::class, ...] as $endpoint => $controller) { Route::... }`
+   * declares the routes in the body once per element. koel's routes/subsonic.php
+   * registers its whole Subsonic API this way, from an array assigned to a
+   * variable at the top of the file. When the subject is such a literal, each
+   * iteration evaluates the body with the loop variables replaced by the
+   * element's literal text, so interpolation (`"{$endpoint}.view"`),
+   * concatenation and `X::class` actions resolve. Returns the offset after the
+   * body, or undefined when the loop was not unrolled.
+   */
+  const unrollLoop = (
+    context: FileContext,
+    open: number,
+    span: PhpSpan,
+    scope: LaravelScope,
+  ): number | undefined => {
+    const { code, masked } = context.source;
+    const close = phpMatching(masked, open);
+    if (close === -1 || close > span.end) return undefined;
+    const header = /^([\s\S]+?)\s+as\s+(?:\$([A-Za-z_]\w*)\s*=>\s*)?\$([A-Za-z_]\w*)\s*$/.exec(
+      masked.slice(open + 1, close),
+    );
+    if (header === null) return undefined;
+    const subject: PhpSpan = { start: open + 1, end: open + 1 + (header[1] as string).length };
+    const keyName = header[2];
+    const valueName = header[3] as string;
+
+    const bodyOpen = close + 1 + ((/^\s*/.exec(masked.slice(close + 1)) as RegExpExecArray)[0].length);
+    if (masked[bodyOpen] !== '{') return undefined;
+    const bodyClose = phpMatching(masked, bodyOpen);
+    if (bodyClose === -1 || bodyClose > span.end) return undefined;
+
+    const items = loopItems(context.source, subject, open);
+    if (items === undefined || items.length > MAX_LOOP_ITERATIONS) return undefined;
+    // Positional and keyed elements mixed: the implicit keys are not worth guessing.
+    const keyed = items.filter((item) => item.key !== undefined).length;
+    if (keyName !== undefined && keyed !== 0 && keyed !== items.length) return undefined;
+
+    const iterations: Map<string, string>[] = [];
+    for (const [index, item] of items.entries()) {
+      const value = literalExpression(code.slice(item.value.start, item.value.end));
+      if (value === undefined) return undefined;
+      const bindings = new Map<string, string>([[valueName, value]]);
+      if (keyName !== undefined) bindings.set(keyName, item.key === undefined ? String(index) : quotePhp(item.key));
+      iterations.push(bindings);
+    }
+
+    unrolling += 1;
+    for (const bindings of iterations) {
+      const body = substituteVariables(context.source, { start: bodyOpen + 1, end: bodyClose }, bindings);
+      // Values never hold a newline, so every line keeps its number.
+      const source = readPhpSource(code.slice(0, bodyOpen + 1) + body + code.slice(bodyClose));
+      scan({ ...context, source }, { start: bodyOpen + 1, end: bodyOpen + 1 + body.length }, scope);
+    }
+    unrolling -= 1;
+    return bodyClose + 1;
   };
 
   const evaluateChain = (context: FileContext, calls: readonly PhpCall[], outer: LaravelScope): void => {
@@ -298,7 +384,7 @@ export function evaluateLaravelRoutes(
       actionArg = args[1];
     }
 
-    const routePath = pathArg === undefined ? undefined : phpString(text(context, pathArg));
+    const routePath = pathArg === undefined ? undefined : phpLiteral(text(context, pathArg));
     if (routePath === undefined) {
       gap(
         context,
@@ -323,7 +409,7 @@ export function evaluateLaravelRoutes(
     const first = args[0];
 
     if (call.name === 'prefix') {
-      const prefix = first === undefined ? undefined : phpString(text(context, first));
+      const prefix = first === undefined ? undefined : phpLiteral(text(context, first));
       if (prefix !== undefined) return { ...scope, prefix: joinPath(scope.prefix, prefix) };
       gap(
         context,
@@ -433,7 +519,7 @@ export function evaluateLaravelRoutes(
         declared.push({ name: item.key, ...(controller === undefined ? {} : { controller }) });
       }
     } else {
-      const name = args[0] === undefined ? undefined : phpString(text(context, args[0]));
+      const name = args[0] === undefined ? undefined : phpLiteral(text(context, args[0]));
       if (name === undefined) {
         gap(
           context,
@@ -500,14 +586,14 @@ export function evaluateLaravelRoutes(
     const pair = phpArrayItems(context.source, span);
     if (pair !== undefined) {
       const className = pair[0] === undefined ? undefined : classReference(context.imports, text(context, pair[0].value));
-      const method = pair[1] === undefined ? undefined : phpString(text(context, pair[1].value));
+      const method = pair[1] === undefined ? undefined : phpLiteral(text(context, pair[1].value));
       return className === undefined ? undefined : { className, ...(method === undefined ? {} : { method }) };
     }
 
     const invokable = classReference(context.imports, written);
     if (invokable !== undefined) return { className: invokable, method: '__invoke' };
 
-    const literal = phpString(written);
+    const literal = phpLiteral(written);
     if (literal === undefined) return undefined;
     const at = literal.indexOf('@');
     if (at === -1) {
@@ -519,13 +605,120 @@ export function evaluateLaravelRoutes(
 
   const controllerOf = (context: FileContext, span: PhpSpan, scope: LaravelScope): string | undefined => {
     const written = text(context, span);
-    const literal = phpString(written);
+    const literal = phpLiteral(written);
     return literal === undefined ? classReference(context.imports, written) : qualify(scope, literal);
   };
 
   const source = readPhpSource(contents);
   scan({ file, source, imports: phpImports(source) }, { start: 0, end: source.masked.length }, root);
   return { routes, gaps, loaded };
+}
+
+/**
+ * Elements of a loop subject: an array literal, or a variable assigned an
+ * array literal exactly once, earlier in the file, and never otherwise written.
+ */
+function loopItems(source: PhpSource, subject: PhpSpan, before: number): readonly PhpArrayItem[] | undefined {
+  const { masked } = source;
+  const variable = /^\$([A-Za-z_]\w*)$/.exec(masked.slice(subject.start, subject.end).trim())?.[1];
+  if (variable === undefined) return phpArrayItems(source, subject);
+
+  const name = `\\$${variable}(?!\\w)`;
+  const writes = [
+    ...masked.matchAll(new RegExp(`(?<![\\w$])${name}\\s*(\\[[^\\]]*\\]\\s*)?(=(?![=>])|\\.=|\\+=|\\?\\?=)`, 'g')),
+  ];
+  // By reference, as another loop's variable, or handed to a function that changes it.
+  const aliased = new RegExp(
+    `&\\s*${name}|\\bas\\s+(?:&?\\$\\w+\\s*=>\\s*)?&?${name}|\\b(?:list|array_push|array_unshift|array_splice|unset)\\s*\\([^;]*${name}`,
+  ).test(masked);
+  const write = writes[0];
+  if (writes.length !== 1 || write === undefined || aliased || write[1] !== undefined || write[2] !== '=') return undefined;
+  if (write.index > before) return undefined;
+
+  const start = write.index + write[0].length;
+  const opener = /^\s*(?:\[|array\s*\()/.exec(masked.slice(start));
+  if (opener === null) return undefined;
+  const close = phpMatching(masked, start + opener[0].length - 1);
+  if (close === -1 || !/^\s*;/.test(masked.slice(close + 1))) return undefined;
+  return phpArrayItems(source, { start, end: close + 1 });
+}
+
+/**
+ * A string literal, or literals and integers joined with `.`, such as
+ * `'/' . 'users' . '/' . 0` once an unrolled loop has bound its variables.
+ */
+function phpLiteral(expression: string): string | undefined {
+  const whole = phpString(expression);
+  if (whole !== undefined) return whole;
+  const operand = /\s*('(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|\d+)\s*(?:\.(?![.=])|$)/y;
+  const parts: string[] = [];
+  let match: RegExpExecArray | null;
+  while (operand.lastIndex < expression.length && (match = operand.exec(expression)) !== null) {
+    const written = match[1] as string;
+    const value = /^\d+$/.test(written) ? written : phpString(written);
+    if (value === undefined) return undefined;
+    parts.push(value);
+  }
+  return parts.length > 1 && operand.lastIndex === expression.length && !/\.\s*$/.test(expression)
+    ? parts.join('')
+    : undefined;
+}
+
+/** A loop element that can stand in for its variable: a string, an integer or `X::class`. */
+function literalExpression(written: string): string | undefined {
+  const expression = written.trim();
+  const string = phpString(expression);
+  if (string !== undefined) return string.includes('\n') ? undefined : quotePhp(string);
+  if (/^\d+$/.test(expression) || phpClassConstant(expression) !== undefined) return expression;
+  return undefined;
+}
+
+function quotePhp(value: string): string {
+  return `'${value.replace(/[\\']/g, '\\$&')}'`;
+}
+
+/**
+ * The code of `span` with each bound variable replaced: by its literal outside
+ * strings, and by its value inside a double-quoted string, where PHP would
+ * interpolate it (`"$name"`, `"{$name}"`).
+ */
+function substituteVariables(source: PhpSource, span: PhpSpan, bindings: ReadonlyMap<string, string>): string {
+  const { code, masked } = source;
+  let out = '';
+  let index = span.start;
+  while (index < span.end) {
+    const char = masked[index] as string;
+    if (char === '"' || char === "'") {
+      let end = masked.indexOf(char, index + 1);
+      if (end === -1 || end >= span.end) end = span.end - 1;
+      const inner = code.slice(index + 1, end);
+      out += char + (char === '"' ? interpolate(inner, bindings) : inner) + code.slice(end, end + 1);
+      index = end + 1;
+      continue;
+    }
+    const variable = char === '$' ? /^\$([A-Za-z_]\w*)/.exec(masked.slice(index, index + 200)) : null;
+    if (variable !== null) {
+      out += bindings.get(variable[1] as string) ?? variable[0];
+      index += variable[0].length;
+      continue;
+    }
+    out += code[index] as string;
+    index += 1;
+  }
+  return out;
+}
+
+function interpolate(inner: string, bindings: ReadonlyMap<string, string>): string {
+  return inner.replace(
+    /\{\$([A-Za-z_]\w*)\}|(?<!\\)\$([A-Za-z_]\w*)(?![\w[]|->)/g,
+    (whole: string, braced: string | undefined, bare: string | undefined) => {
+      const literal = bindings.get((braced ?? bare) as string);
+      if (literal === undefined) return whole;
+      const value = /^\d+$/.test(literal) ? literal : phpString(literal);
+      // A class constant does not interpolate to its name; leave the string computed.
+      return value === undefined ? whole : value.replace(/[\\"$]/g, '\\$&');
+    },
+  );
 }
 
 /** A string controller name under the group's namespace; undefined when that namespace was unreadable. */

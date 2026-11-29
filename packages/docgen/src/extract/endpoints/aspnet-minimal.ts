@@ -5,8 +5,8 @@ import { evaluateCSharpString } from '../csharp-constants.js';
 import type { CSharpConstants } from '../csharp-constants.js';
 import { compact, enclosingType, topLevelRanges } from '../csharp-source.js';
 import type { CSharpSource } from '../csharp-source.js';
-import { chainRootBefore, enclosingFunction, readChainAt, readFunctions } from './aspnet-chains.js';
-import type { Chain, ChainCall, CSharpFunction } from './aspnet-chains.js';
+import { chainRootBefore, enclosingFunction, readChainAt, readExclusiveBranches, readFunctions } from './aspnet-chains.js';
+import type { Chain, ChainCall, CSharpFunction, ExclusiveBranch } from './aspnet-chains.js';
 import { aspNetParams } from './aspnet-routes.js';
 import { joinPath } from './paths.js';
 
@@ -42,6 +42,8 @@ interface Route {
   readonly file: string;
   readonly line: number;
   readonly middleware: string[];
+  /** The if/else branches the registration runs under, including those around the registrar calls that reached it. */
+  readonly branches: readonly string[];
 }
 
 type Value = { readonly kind: 'router'; readonly router: Router } | { readonly kind: 'routes'; readonly routes: Route[] };
@@ -186,6 +188,9 @@ class Evaluation {
   private readonly entered = new Set<CSharpFunction>();
   private readonly stack = new Set<CSharpFunction>();
   private evaluations = 0;
+  /** Branches around the registrar calls being followed. */
+  private branchContext: readonly string[] = [];
+  private readonly branchCache = new Map<FileModel, readonly ExclusiveBranch[]>();
 
   constructor(
     private readonly models: readonly FileModel[],
@@ -267,6 +272,7 @@ class Evaluation {
         params: aspNetParams(fullPath),
         middleware,
         ...(chain.every((router) => router.resolved) ? {} : { finalPathResolved: false }),
+        ...(route.branches.length === 0 ? {} : { exclusiveBranches: route.branches }),
       };
     });
     // One registrar reached from two programs reports the same thing twice.
@@ -428,7 +434,15 @@ class Evaluation {
       // the endpoint exactly as a chained RequireAuthorization() does.
       const guards = this.handlerGuards(model, args[args.length - 1]);
       const added = methods.map(
-        (method): Route => ({ router, method, path: routePath, file: source.file, line: call.line, middleware: [...guards] }),
+        (method): Route => ({
+          router,
+          method,
+          path: routePath,
+          file: source.file,
+          line: call.line,
+          middleware: [...guards],
+          branches: [...this.branchContext, ...this.branchesAt(model, call.start)],
+        }),
       );
       this.routes.push(...added);
       return { kind: 'routes', routes: added };
@@ -520,7 +534,11 @@ class Evaluation {
     if (bound.size === 0) return undefined;
     this.entered.add(target);
     const targetModel = this.modelOf(target);
+    // A registrar called in one branch of an if/else registers its routes only when that branch runs.
+    const outerContext = this.branchContext;
+    this.branchContext = [...outerContext, ...this.branchesAt(model, call.start)];
     this.evaluateScope(targetModel, target, bound, depth + 1);
+    this.branchContext = outerContext;
 
     // What the registrar hands back decides what a chained convention covers:
     // `orders.MapOrdersApi().RequireAuthorization()` protects the returned
@@ -541,6 +559,18 @@ class Evaluation {
       }),
     );
     return returned.size === 1 ? bound.get([...returned][0] as string) : undefined;
+  }
+
+  /** `<file>@<chain>#<branch>` for each if/else branch around `offset`. */
+  private branchesAt(model: FileModel, offset: number): readonly string[] {
+    let branches = this.branchCache.get(model);
+    if (branches === undefined) {
+      branches = readExclusiveBranches(model.source.masked);
+      this.branchCache.set(model, branches);
+    }
+    return branches
+      .filter((branch) => offset >= branch.start && offset < branch.end)
+      .map((branch) => `${model.source.file}@${branch.chain}#${branch.branch}`);
   }
 
   private unresolved(what: string, where: { file: string; line: number }): void {
