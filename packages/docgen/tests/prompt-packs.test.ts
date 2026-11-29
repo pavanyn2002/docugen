@@ -18,11 +18,14 @@ describe('active prompt packs', () => {
     // The error patterns an independent review of mealie's cards found.
     expect(text).toContain('Quote it exactly');
     expect(text).toContain('Present a partial list as complete');
+    // The cross-cutting review of mealie's guide: one example stated as the rule.
+    expect(text).toContain('Turn one example into a rule');
   });
 
   it('the checker rejects paraphrased literals, unseen wire formats and partial lists', () => {
     const text = fs.readFileSync(path.join(PROMPTS, `${VERIFY_PROMPT_VERSION}.md`), 'utf8');
     expect(text).toContain('paraphrases a');
+    expect(text).toContain('claims all of them');
     expect(text).toContain('{{NONCE}}');
   });
 });
