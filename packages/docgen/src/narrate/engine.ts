@@ -29,8 +29,8 @@ import type {
 } from './types.js';
 
 /** Bumped whenever a prompt changes, so stored units are regenerated. */
-export const UNIT_PROMPT_VERSION = 'doc-unit.v3';
-export const VERIFY_PROMPT_VERSION = 'doc-verify.v3';
+export const UNIT_PROMPT_VERSION = 'doc-unit.v4';
+export const VERIFY_PROMPT_VERSION = 'doc-verify.v4';
 
 /** After this many backend failures in a row, the rest of the run is not attempted. */
 export const MAX_CONSECUTIVE_BACKEND_FAILURES = 3;

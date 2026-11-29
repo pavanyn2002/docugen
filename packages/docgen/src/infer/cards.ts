@@ -21,7 +21,7 @@ import { toPosix } from '../util/paths.js';
 import { VERIFY_PROMPT_VERSION, verifyStatements } from '../narrate/engine.js';
 
 /** Bumped whenever the prompt changes, so old cards are regenerated. */
-export const PROMPT_VERSION = 'feature-card.v3';
+export const PROMPT_VERSION = 'feature-card.v4';
 
 export interface InferOptions {
   readonly root: string;

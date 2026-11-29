@@ -56,7 +56,7 @@ function initGit(root: string): void {
 function card(surfaceId = 'screen:/', slug = 'home', file = 'app/page.tsx'): FeatureCard {
   return {
     surfaceId, slug, title: slug, kind: 'screen', producedBy: 'fake', inputHash: 'old',
-    promptVersion: 'feature-card.v3', answered: [],
+    promptVersion: 'feature-card.v4', answered: [],
     body: { summary: { text: `The ${slug} page.`, evidence: [{ file, line: 1 }] },
       userVisibleBehaviour: [], states: [], edgeCases: [], unknowns: [] },
   };
