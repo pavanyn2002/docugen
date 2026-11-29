@@ -2,6 +2,19 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.5.1 — 2026-11-29
+
+### Fixed
+
+- **AI mode no longer turns one example into a rule** (prompt packs v4).
+  An independent review of mealie's cross-cutting guide pages found
+  statements such as "Handlers are methods on controller classes", true of
+  one controller only, and branches summarised with a loose "otherwise".
+  The writing prompts forbid both, and the checker rejects them. On the
+  regenerated architecture, overview and security pages, 55 of 57 statements
+  were judged supported, up from 33 of 36 across the cross-cutting pages.
+  Cached cards and guide units are regenerated once.
+
 ## 1.5.0 — 2026-11-29
 
 Found by running the published 1.4.1 on large codebases and checking it
