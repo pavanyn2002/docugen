@@ -123,6 +123,18 @@ describe('backend policy selection', () => {
     expect((await probeBackends()).map((item) => item.available)).toEqual([true, true, true, true]);
     expect(() => getBackend('missing' as AgentId)).toThrow("Unknown agent backend 'missing'");
   });
+  it('tells the user how to trust the directory when Cursor Agent refuses an untrusted one', async () => {
+    mockProcess({ path: 'cursor-agent.exe', error: new Error('Command failed'), stderr: '⚠ Workspace Trust Required\n  Pass --trust, --yolo, or -f if you trust this directory' });
+    const outcome = await getBackend('cursor').run(request);
+    const reason = outcome.ok ? '' : outcome.reason;
+    expect(reason).toContain('run `agent` once');
+    expect(reason).toContain('never passes --trust');
+  });
+  it('adds no trust advice to an unrelated Cursor Agent failure', async () => {
+    mockProcess({ path: 'cursor-agent.exe', error: new Error('Command failed'), stderr: 'usage limit reached' });
+    const outcome = await getBackend('cursor').run(request);
+    expect(outcome.ok ? '' : outcome.reason).not.toContain('trust');
+  });
   it.each(['claude', 'codex', 'cursor'] as const)('passes optional model arguments to %s', async (id) => {
     mockProcess();
     const backend = getBackend(id);

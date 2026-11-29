@@ -50,10 +50,31 @@ describe('bounded inference commands', () => {
     await fs.rm(path.join(root, 'app/page.tsx'));
     for (let index = 0; index < 11; index++) await write(`app/surface${index}/page.tsx`, `export default function Page${index}() { return null; }`);
     vi.spyOn(registry, 'resolveBackend').mockResolvedValue({ id: 'fixture', name: 'Fixture', setupHint: '', isAvailable: async () => true, run: vi.fn().mockResolvedValue({ ok: false, reason: 'Service unavailable' }) });
-    await runBootstrapCommand(options());
+    // Every surface failed, so the command must not exit 0 and let a CI job pass with no documentation.
+    await expect(runBootstrapCommand(options())).rejects.toMatchObject({ code: 'inference-failed', message: expect.stringContaining('Service unavailable') });
     expect((await loadCards(root)).size).toBe(0);
     expect(messages.join('\n')).toContain('11 surface(s) could not be described');
     expect(messages.join('\n')).toContain('and 1 more');
+  });
+  it('fails when the only surface it had to describe failed, however complete the cached rest is', async () => {
+    const run = vi.fn().mockResolvedValue({ ok: true, text: JSON.stringify(homeCard().body) });
+    vi.spyOn(registry, 'resolveBackend').mockResolvedValue({ id: 'fixture', name: 'Fixture', setupHint: '', isAvailable: async () => true, run });
+    await runBootstrapCommand({ ...options(), noVerify: true });
+    expect((await loadCards(root)).size).toBe(1);
+    await write('app/other/page.tsx', 'export default function Other() { return null; }');
+    run.mockResolvedValue({ ok: false, reason: 'Service unavailable' });
+    await expect(runBootstrapCommand({ ...options(), noVerify: true })).rejects.toMatchObject({ code: 'inference-failed' });
+    expect((await loadCards(root)).size).toBe(1);
+  });
+  it('still succeeds when only some surfaces could not be described', async () => {
+    await write('app/other/page.tsx', 'export default function Other() { return null; }');
+    const run = vi.fn(async (request: { prompt: string }) => request.prompt.includes('app/other/page.tsx')
+      ? { ok: false as const, reason: 'Service unavailable' }
+      : { ok: true as const, text: JSON.stringify(homeCard().body) });
+    vi.spyOn(registry, 'resolveBackend').mockResolvedValue({ id: 'fixture', name: 'Fixture', setupHint: '', isAvailable: async () => true, run });
+    await expect(runBootstrapCommand({ ...options(), force: true, noVerify: true })).resolves.toBeUndefined();
+    expect((await loadCards(root)).size).toBe(1);
+    expect(messages.join('\n')).toContain('1 surface(s) could not be described');
   });
   it('reports empty repositories before resolving model backends', async () => {
     await fs.rm(path.join(root, 'app'), { recursive: true });

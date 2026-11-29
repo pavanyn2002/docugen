@@ -228,7 +228,10 @@ describe('docgen document', () => {
       isAvailable: async () => true,
       run: async () => ({ ok: false as const, reason: 'usage limit reached' }),
     };
-    await runDocumentCommand({ cwd: root, pages: ['overview'], force: true, logger: quiet });
+    await expect(runDocumentCommand({ cwd: root, pages: ['overview'], force: true, logger: quiet })).rejects.toMatchObject({
+      code: 'inference-failed',
+      message: expect.stringContaining('usage limit reached'),
+    });
 
     expect(await fs.readFile(path.join(root, 'docs/generated/guide/overview.md'), 'utf8')).toBe(before);
     expect(await drift(root)).toEqual([]);

@@ -2,6 +2,32 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.5.2 — 2026-11-29
+
+Found by running `bootstrap --limit 1` live against Claude Code, Codex CLI and
+Cursor Agent on a small FastAPI fixture. Claude Code and Codex wrote accurate
+cards; every claim and cited line matched the source. The Cursor Agent run
+exposed the first two problems below, and the config file the test needed
+exposed the third.
+
+### Fixed
+
+- **`bootstrap` and `document` no longer exit 0 when nothing worked.** If every
+  surface (or unit) the run attempted failed, for example because the backend
+  was signed out, out of quota or untrusted, the failures were listed and the
+  command still exited 0, so a CI job passed with no documentation. It now
+  exits 1 (`inference-failed`) after listing the failures and keeping whatever
+  was already stored. Some failing and some succeeding still exits 0.
+- **Cursor Agent's workspace-trust refusal now says what to do.** In a
+  directory Cursor has not trusted, `cursor-agent -p` stops at "Workspace Trust
+  Required", and docugen reported only the start of that message. The failure
+  now says to run `agent` once in the repository and trust it. docgen still
+  never passes `--trust`, because that lets Cursor Agent execute code in the
+  repository.
+- **A byte-order mark no longer breaks `docgen.config.json`.** Windows
+  PowerShell 5.1 and some editors write one, and the file was rejected as
+  invalid JSON.
+
 ## 1.5.1 — 2026-11-29
 
 ### Fixed

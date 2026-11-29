@@ -121,6 +121,12 @@ describe('loadConfig', () => {
     await expect(loadConfig({ root })).rejects.toMatchObject({ code: 'config-unparseable' });
   });
 
+  it('reads a JSON config that starts with a byte-order mark', async () => {
+    // Windows PowerShell 5.1 and some editors write one; it is not a syntax error.
+    const root = await makeRepo({ 'docgen.config.json': '\uFEFF' + JSON.stringify({ infer: { agent: 'codex' } }) });
+    await expect(loadConfig({ root })).resolves.toMatchObject({ infer: { agent: 'codex' } });
+  });
+
   it('rejects a config that exports a non-object', async () => {
     const root = await makeRepo({ 'docgen.config.mjs': 'export default 42;\n' });
     await expect(loadConfig({ root })).rejects.toMatchObject({ code: 'config-invalid' });

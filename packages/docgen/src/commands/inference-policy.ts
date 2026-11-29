@@ -36,6 +36,35 @@ export function assertInferenceAllowed(config: ResolvedConfig): void {
   }
 }
 
+/**
+ * Fail the command when it attempted work and none of that work succeeded.
+ *
+ * `produced` counts what this run newly wrote. Items reused from the cache were
+ * not attempted, so they are not counted: a run whose only attempted item
+ * failed has failed, however complete the cached rest is.
+ *
+ * A partial failure is reported and the run still succeeds, because what was
+ * written is real. But a run where nothing it tried worked (signed out, out of
+ * quota, an untrusted directory, or output the checks rejected) must not exit
+ * 0, or a CI job passes with no documentation. Call it after the failures have
+ * been listed and after what was produced has been saved.
+ */
+export function assertSomethingWasProduced(args: {
+  readonly produced: number;
+  readonly failures: readonly { readonly reason: string }[];
+  readonly noun: string;
+}): void {
+  const first = args.failures[0];
+  if (args.produced > 0 || first === undefined) return;
+  throw new DocgenError({
+    code: 'inference-failed',
+    message: `Every ${args.noun} this run attempted failed, so nothing new was written. First failure listed: ${first.reason}`,
+    remedy:
+      'Fix the cause listed above, then run the command again. It is usually the backend (sign-in, quota, ' +
+      'trust, a timeout), or output the statement checks rejected.',
+  });
+}
+
 export async function reportBackends(logger: Logger, allowed: readonly string[], localOnly: boolean): Promise<void> {
   logger.heading('Available backends');
   for (const backend of await probeBackends()) {

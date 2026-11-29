@@ -20,6 +20,12 @@ export interface CliBackendSpec {
   readonly setupHint: string;
   /** Extracts the model's text from the CLI's output. */
   readonly parseOutput?: (stdout: string) => string;
+  /**
+   * Advice for a failure this CLI is known to cause, given what it printed.
+   * Appended to the failure reason, so a user is told the fix and not only
+   * the symptom.
+   */
+  readonly hint?: (output: string) => string | undefined;
 }
 
 /** Output cap. A runaway CLI must not exhaust memory. */
@@ -80,7 +86,7 @@ export function createCliBackend(spec: CliBackendSpec): AgentBackend {
                 ok: false,
                 reason: timedOut
                   ? `${spec.name} timed out after ${request.timeoutMs}ms`
-                  : `${spec.name} failed: ${describeUnknownError(error)}${failureDetail(stderr, stdout)}`,
+                  : `${spec.name} failed: ${describeUnknownError(error)}${failureDetail(stderr, stdout)}${failureHint(spec, stderr, stdout)}`,
               });
               return;
             }
@@ -182,6 +188,12 @@ export function pickExecutable(output: string, platform: string = process.platfo
 
   const runnable = candidates.filter((candidate) => path.extname(candidate).length > 0);
   return runnable.find((candidate) => path.extname(candidate).toLowerCase() === '.exe') ?? runnable[0];
+}
+
+/** The backend's advice for this failure, from both streams, or nothing. */
+function failureHint(spec: CliBackendSpec, stderr: string, stdout: string): string {
+  const advice = spec.hint?.(`${stderr}\n${stdout}`);
+  return advice === undefined ? '' : ` ${advice}`;
 }
 
 /**
