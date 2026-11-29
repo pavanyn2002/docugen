@@ -332,6 +332,26 @@ describe('module dependency graph', () => {
 
 // ── determinism ──────────────────────────────────────────────────────────────
 
+describe('module graph and component files', () => {
+  it('reports single-file component imports once, not as unresolved imports', async () => {
+    // directus and koel: imports of .vue files and .pcss stylesheets made up
+    // most of their ~680 "unresolved" imports, burying any that mattered.
+    const os = await import('node:os');
+    const fs = await import('node:fs/promises');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'docgen-deps-components-'));
+    try {
+      await fs.mkdir(path.join(root, 'src'), { recursive: true });
+      await fs.writeFile(path.join(root, 'src/app.ts'), "import App from './App.vue';\nimport './app.pcss';\nimport Card from './Card.svelte';\nimport { gone } from './missing';\n");
+      const result = await deps(root);
+      expect(result.gaps.map((gap) => gap.kind).sort()).toEqual(['deps-component-files-not-read', 'import-unresolved']);
+      expect(result.gaps.find((gap) => gap.kind === 'import-unresolved')?.message).toContain('./missing');
+      expect(result.gaps.find((gap) => gap.kind === 'deps-component-files-not-read')?.message).toContain('2 import(s) of .svelte, .vue');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('determinism', () => {
   it.each([
     ['jobs', 'jobs-service'],

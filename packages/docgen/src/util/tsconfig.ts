@@ -1,3 +1,4 @@
+import fg from 'fast-glob';
 import path from 'node:path';
 import { ts } from './ts-ast.js';
 import { toPosix } from './paths.js';
@@ -29,6 +30,11 @@ export interface PathAlias {
    * A pattern may map to several targets; TypeScript tries them in order.
    */
   readonly targets: readonly { readonly prefix: string; readonly suffix: string }[];
+  /**
+   * Repo-relative directory of the tsconfig that declared the alias, when it is
+   * not the repository root's: the alias applies only to files inside it.
+   */
+  readonly scope?: string;
 }
 
 /** How deep an `extends` chain may go before we stop following it. */
@@ -50,8 +56,35 @@ interface RawCompilerOptions {
  * enhancement to the import graph; a repo without it must still extract.
  */
 export async function loadPathAliases(root: string): Promise<readonly PathAlias[]> {
+  const rootAliases = aliasesOf(root, root);
+  // A monorepo package with its own tsconfig `paths` (immich's `server/` maps
+  // `src/*`) resolves its imports through that config, not the root one. Read
+  // only from the root, every such import was unresolved: enum-named
+  // controller prefixes, shared constants and the module graph all broke.
+  const nested = (
+    await fg(CONFIG_NAMES.map((name) => `**/${name}`), {
+      cwd: root,
+      ignore: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/.git/**', '**/vendor/**'],
+      onlyFiles: true,
+      deep: 5,
+    })
+  )
+    .map(toPosix)
+    .map((file) => path.posix.dirname(file))
+    .filter((dir) => dir !== '.')
+    .sort();
+  const scoped: PathAlias[] = [];
+  for (const dir of [...new Set(nested)]) {
+    for (const alias of aliasesOf(root, path.join(root, dir))) scoped.push({ ...alias, scope: dir });
+  }
+  // Deepest scope first, so the nearest package's config is tried first.
+  scoped.sort((a, b) => (b.scope?.length ?? 0) - (a.scope?.length ?? 0));
+  return [...scoped, ...rootAliases];
+}
+
+function aliasesOf(root: string, dir: string): readonly PathAlias[] {
   for (const name of CONFIG_NAMES) {
-    const configPath = path.join(root, name);
+    const configPath = path.join(dir, name);
     const resolved = readConfigChain(configPath, 0);
     if (resolved === undefined) continue;
 
@@ -66,7 +99,6 @@ export async function loadPathAliases(root: string): Promise<readonly PathAlias[
 
     return buildAliases(paths as Record<string, unknown>, root, baseDir);
   }
-
   return [];
 }
 
@@ -167,10 +199,13 @@ function splitPattern(pattern: string): { prefix: string; suffix: string; hasWil
 export function aliasCandidates(
   specifier: string,
   aliases: readonly PathAlias[],
+  /** The importing file; a scoped alias applies only inside its scope. */
+  fromFile?: string,
 ): readonly string[] {
   const candidates: string[] = [];
 
   for (const alias of aliases) {
+    if (alias.scope !== undefined && (fromFile === undefined || !toPosix(fromFile).startsWith(`${alias.scope}/`))) continue;
     if (!specifier.startsWith(alias.prefix)) continue;
 
     let matched: string;

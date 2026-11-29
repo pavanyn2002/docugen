@@ -293,7 +293,13 @@ function withOwnership(
     return {
       ...entry,
       ...(workspaces.length > 1 ? { workspace } : {}),
-      application: applicationScope(workspace, kind, workspace || '.'),
+      // A provider may already know the runtime application within the
+      // workspace (a Nest root module booted by NestFactory.create); keep it.
+      application: applicationScope(
+        workspace,
+        kind,
+        entry.application === undefined ? workspace || '.' : `${workspace || '.'} (${entry.application})`,
+      ),
       // A provider that could not establish where a router is mounted says so;
       // overwriting that would make an orphan route look resolved.
       finalPathResolved: entry.finalPathResolved ?? true,

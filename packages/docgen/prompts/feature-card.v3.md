@@ -35,6 +35,9 @@ Specifically, do not:
   is serialised under. Name fields as the code declares them.
 - Present a partial list as complete. When you list fields, values or steps,
   list every one the excerpts show, or say the list is partial.
+- Say a route requires a login because a guard marked "(global)" is listed
+  against it. A global guard runs for every route of its application and may
+  let a route through on its own metadata (a `@Public()` decorator, say).
 - Fill in what a system "probably" does. Probably is an unknown.
 
 ## What to produce

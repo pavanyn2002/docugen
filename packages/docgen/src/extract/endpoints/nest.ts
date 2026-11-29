@@ -4,7 +4,12 @@ import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
+import { compareStrings } from '../../util/sort.js';
 import { getProperty, literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
+import { readModuleBindings } from '../../util/modules.js';
+import { loadPathAliases } from '../../util/tsconfig.js';
+import type { PathAlias } from '../../util/tsconfig.js';
+import { evaluateStaticString, type StaticModule } from './static-string.js';
 import { joinPath, paramsOf } from './paths.js';
 import { applyNestMiddleware, parseNestMiddleware } from './nest-middleware.js';
 import type { MiddlewareBinding } from './nest-middleware.js';
@@ -49,6 +54,8 @@ export async function extractNestEndpoints(args: {
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
   const bindings: MiddlewareBinding[] = [];
+  const evaluation = await staticEvaluation(args.root, files);
+  const globalPrefixes: GlobalPrefix[] = [];
   /** Controller class by the file and line of each endpoint it declares. */
   const controllers = new Map<string, string>();
   let found = false;
@@ -60,6 +67,9 @@ export async function extractNestEndpoints(args: {
     } catch {
       continue;
     }
+    if (contents.includes('.setGlobalPrefix(')) {
+      globalPrefixes.push(...(await readGlobalPrefixes(relative, contents, evaluation)));
+    }
     if (contents.includes('.forRoutes(')) {
       const scan = parseNestMiddleware(relative, contents);
       bindings.push(...scan.bindings);
@@ -68,7 +78,8 @@ export async function extractNestEndpoints(args: {
     if (!contents.includes('@Controller')) continue;
 
     found = true;
-    const parsed = parseNestController(relative, contents);
+    const resolvedPrefixes = await resolveControllerPrefixes(relative, evaluation);
+    const parsed = parseNestController(relative, contents, resolvedPrefixes);
     entries.push(...parsed.entries);
     gaps.push(...parsed.gaps);
     for (const [key, controller] of parsed.controllers) controllers.set(key, controller);
@@ -93,12 +104,19 @@ export async function extractNestEndpoints(args: {
   const bound = applyNestMiddleware(entries, bindings, (entry) =>
     controllers.get(endpointKey(entry.source.file, entry.source.line)),
   );
-  return { entries: bound, gaps, found };
+  const prefixed = await applyGlobalPrefixes(args.root, bound, globalPrefixes, gaps);
+  const scoped = await applyRootModules(args.root, files, prefixed, controllers, evaluation);
+  return { entries: scoped, gaps, found };
 }
 
 export function parseNestController(
   file: string,
   contents: string,
+  /**
+   * Prefixes already evaluated for controllers whose argument is not a literal,
+   * keyed by the `@Controller(...)` call's start offset (see resolveControllerPrefixes).
+   */
+  resolvedPrefixes: ReadonlyMap<number, readonly string[]> = new Map(),
 ): {
   entries: readonly EndpointEntry[];
   gaps: readonly Gap[];
@@ -115,7 +133,9 @@ export function parseNestController(
     const controller = findDecorator(node, 'Controller');
     if (controller === undefined) return;
 
-    const { prefixes, computed } = controllerPrefixes(controller.arguments[0]);
+    const literal = controllerPrefixes(controller.arguments[0]);
+    const resolved = literal.computed ? resolvedPrefixes.get(controller.getStart(source)) : undefined;
+    const { prefixes, computed } = resolved === undefined ? literal : { prefixes: resolved, computed: false };
     if (computed) {
       gaps.push({
         extractor: 'endpoints',
@@ -254,4 +274,433 @@ function decoratorArgumentNames(decorator: ts.CallExpression | undefined): reado
   return decorator.arguments
     .map((argument) => (ts.isIdentifier(argument) ? argument.text : undefined))
     .filter((name): name is string => name !== undefined);
+}
+
+interface Evaluation {
+  readonly files: ReadonlySet<string>;
+  readonly aliases: readonly PathAlias[];
+  readonly loadModule: (file: string) => Promise<StaticModule | undefined>;
+}
+
+async function staticEvaluation(root: string, files: readonly string[]): Promise<Evaluation> {
+  const cache = new Map<string, StaticModule | undefined>();
+  return {
+    files: new Set(files),
+    aliases: await loadPathAliases(root),
+    loadModule: async (file) => {
+      if (cache.has(file)) return cache.get(file);
+      let module: StaticModule | undefined;
+      try {
+        const source = parseSourceFile(file, await fs.readFile(path.join(root, file), 'utf8'));
+        module = { file, source, bindings: readModuleBindings(source) };
+      } catch {
+        module = undefined;
+      }
+      cache.set(file, module);
+      return module;
+    },
+  };
+}
+
+/** A string expression's value when it is completely known, else undefined. */
+async function staticString(module: StaticModule, expression: ts.Expression, evaluation: Evaluation): Promise<string | undefined> {
+  const value = await evaluateStaticString({ module, expression, ...evaluation });
+  return value.complete ? value.value : undefined;
+}
+
+/**
+ * Evaluate `@Controller(RouteKey.Asset)`, `@Controller(PREFIX)` or
+ * `@Controller({ path: ROUTES.users })`: names that lead, through constants,
+ * enums and imports, to a string. immich names its asset and user controllers
+ * with an enum; read as computed, their endpoints lost the prefix and 13 read
+ * as duplicates of each other.
+ */
+async function resolveControllerPrefixes(
+  file: string,
+  evaluation: Evaluation,
+): Promise<ReadonlyMap<number, readonly string[]>> {
+  const resolved = new Map<number, readonly string[]>();
+  const module = await evaluation.loadModule(file);
+  if (module === undefined) return resolved;
+  const calls: ts.CallExpression[] = [];
+  walk(module.source, (node) => {
+    if (!ts.isClassDeclaration(node)) return;
+    const call = findDecorator(node, 'Controller');
+    if (call !== undefined && controllerPrefixes(call.arguments[0]).computed) calls.push(call);
+  });
+  for (const call of calls) {
+    let argument = call.arguments[0];
+    if (argument === undefined) continue;
+    if (ts.isObjectLiteralExpression(argument)) argument = getProperty(argument, 'path');
+    if (argument === undefined) continue;
+    const items = ts.isArrayLiteralExpression(argument) ? [...argument.elements] : [argument];
+    const values: string[] = [];
+    for (const item of items) {
+      const value = await staticString(module, item, evaluation);
+      if (value === undefined) break;
+      values.push(value);
+    }
+    if (values.length === items.length && values.length > 0) resolved.set(call.getStart(module.source), [...new Set(values)]);
+  }
+  return resolved;
+}
+
+interface GlobalPrefix {
+  readonly file: string;
+  readonly line: number;
+  /** Undefined when the prefix could not be evaluated. */
+  readonly prefix?: string;
+  readonly expression: string;
+  /** `exclude:` entries: a path, optionally limited to one method. */
+  readonly exclude: readonly { readonly path: string; readonly method?: string }[];
+  /** True when `exclude:` was given but could not be read in full. */
+  readonly excludeUnresolved: boolean;
+}
+
+/** `app.setGlobalPrefix('api', { exclude: [...] })`. */
+async function readGlobalPrefixes(file: string, contents: string, evaluation: Evaluation): Promise<readonly GlobalPrefix[]> {
+  const module = await evaluation.loadModule(file);
+  if (module === undefined || !contents.includes('setGlobalPrefix')) return [];
+  const calls: ts.CallExpression[] = [];
+  walk(module.source, (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'setGlobalPrefix') {
+      calls.push(node);
+    }
+  });
+  const found: GlobalPrefix[] = [];
+  for (const call of calls) {
+    const first = call.arguments[0];
+    if (first === undefined) continue;
+    const prefix = await staticString(module, first, evaluation);
+    const exclude: { path: string; method?: string }[] = [];
+    let excludeUnresolved = false;
+    const options = call.arguments[1];
+    if (options !== undefined) {
+      const optionsObject = ts.isObjectLiteralExpression(options) ? options : undefined;
+      const excludeExpression = optionsObject === undefined ? undefined : getProperty(optionsObject, 'exclude');
+      if (optionsObject === undefined) excludeUnresolved = true;
+      if (excludeExpression !== undefined) {
+        const list = await arrayInitializer(module, excludeExpression, evaluation);
+        if (list === undefined) excludeUnresolved = true;
+        for (const element of list?.elements ?? []) {
+          if (ts.isObjectLiteralExpression(element)) {
+            const pathNode = getProperty(element, 'path');
+            const methodNode = getProperty(element, 'method');
+            const value = pathNode === undefined ? undefined : await staticString(list!.module, pathNode, evaluation);
+            if (value === undefined) {
+              excludeUnresolved = true;
+              continue;
+            }
+            const method = methodNode !== undefined && ts.isPropertyAccessExpression(methodNode) ? methodNode.name.text : undefined;
+            exclude.push({ path: value, ...(method === undefined || method === 'ALL' ? {} : { method }) });
+            continue;
+          }
+          const value = await staticString(list!.module, element, evaluation);
+          if (value === undefined) excludeUnresolved = true;
+          else exclude.push({ path: value });
+        }
+      }
+    }
+    found.push({
+      file,
+      line: positionOf(module.source, call, file).line ?? 1,
+      ...(prefix === undefined ? {} : { prefix }),
+      expression: first.getText(module.source),
+      exclude,
+      excludeUnresolved,
+    });
+  }
+  return found;
+}
+
+/** An array literal, directly or through a constant (immich: `exclude: excludePaths`). */
+async function arrayInitializer(
+  module: StaticModule,
+  expression: ts.Expression,
+  evaluation: Evaluation,
+  depth = 0,
+): Promise<{ module: StaticModule; elements: readonly ts.Expression[] } | undefined> {
+  if (depth > 6) return undefined;
+  if (ts.isArrayLiteralExpression(expression)) return { module, elements: [...expression.elements] };
+  if (!ts.isIdentifier(expression)) return undefined;
+  let local: ts.Expression | undefined;
+  walk(module.source, (node) => {
+    if (local === undefined && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === expression.text && node.initializer !== undefined) {
+      local = node.initializer;
+    }
+  });
+  if (local !== undefined) return arrayInitializer(module, local, evaluation, depth + 1);
+  const specifier = module.bindings.imports.get(expression.text);
+  if (specifier === undefined) return undefined;
+  const { resolveSymbolToFile } = await import('../../util/modules.js');
+  const target = await resolveSymbolToFile({
+    fromFile: module.file,
+    symbol: expression.text,
+    loadBindings: async (file) => (await evaluation.loadModule(file))?.bindings,
+    files: evaluation.files,
+    aliases: evaluation.aliases,
+  });
+  const targetModule = target === undefined ? undefined : await evaluation.loadModule(target.file);
+  if (target === undefined || targetModule === undefined) return undefined;
+  return arrayInitializer(targetModule, ts.factory.createIdentifier(target.exportedName), evaluation, depth + 1);
+}
+
+/** The nearest directory at or above `file` that holds a package.json: the application's root. */
+async function packageRoot(root: string, file: string): Promise<string> {
+  let dir = path.posix.dirname(file);
+  for (;;) {
+    try {
+      await fs.access(path.join(root, dir, 'package.json'));
+      return dir === '.' ? '' : dir;
+    } catch {
+      if (dir === '.' || dir === '') return '';
+      dir = path.posix.dirname(dir);
+    }
+  }
+}
+
+function excluded(entry: EndpointEntry, exclude: GlobalPrefix['exclude']): boolean {
+  return exclude.some((item) => {
+    if (item.method !== undefined && item.method !== entry.method) return false;
+    const pattern = joinPath('', item.path);
+    if (!/[*(]/.test(pattern)) return pattern === entry.path;
+    const regex = new RegExp(
+      `^${pattern.replace(/[.+?^${}|[\]\\]/g, '\\$&').replace(/\(\.\*\)|\*/g, '.*')}$`,
+    );
+    return regex.test(entry.path);
+  });
+}
+
+/**
+ * `app.setGlobalPrefix('api')` puts every controller route of that application
+ * under `/api` (minus `exclude:`). It was never read, so every endpoint of such
+ * a Nest app, immich's included, was documented without its first segment.
+ * Applied to the endpoints in the package that makes the call.
+ */
+async function applyGlobalPrefixes(
+  root: string,
+  entries: readonly EndpointEntry[],
+  prefixes: readonly GlobalPrefix[],
+  gaps: Gap[],
+): Promise<readonly EndpointEntry[]> {
+  if (prefixes.length === 0) return entries;
+  const scoped: { dir: string; prefix: GlobalPrefix }[] = [];
+  for (const prefix of prefixes) {
+    scoped.push({ dir: await packageRoot(root, prefix.file), prefix });
+    if (prefix.prefix === undefined) {
+      gaps.push({
+        extractor: 'endpoints',
+        kind: 'nest-global-prefix-unresolved',
+        message:
+          `setGlobalPrefix(${prefix.expression}) sets a prefix that could not be evaluated statically, so this ` +
+          "application's endpoints are listed without it.",
+        source: { file: prefix.file, line: prefix.line },
+      });
+    } else if (prefix.excludeUnresolved) {
+      gaps.push({
+        extractor: 'endpoints',
+        kind: 'nest-global-prefix-exclude-unresolved',
+        message:
+          `setGlobalPrefix('${prefix.prefix}') excludes paths that could not all be read, so some endpoints listed ` +
+          'under the prefix may be served without it.',
+        source: { file: prefix.file, line: prefix.line },
+      });
+    }
+  }
+  const output: EndpointEntry[] = [];
+  for (const entry of entries) {
+    const matches = scoped.filter(({ dir }) => dir === '' || entry.source.file.startsWith(`${dir}/`));
+    // Two calls for one application cannot both apply; prefer none over a guess.
+    if (matches.length !== 1) {
+      output.push(matches.length > 1 ? { ...entry, finalPathResolved: false } : entry);
+      continue;
+    }
+    const { prefix } = matches[0]!;
+    if (prefix.prefix === undefined) {
+      output.push({ ...entry, finalPathResolved: false });
+      continue;
+    }
+    if (excluded(entry, prefix.exclude)) {
+      output.push(entry);
+      continue;
+    }
+    const fullPath = joinPath(prefix.prefix, entry.path);
+    output.push({
+      ...entry,
+      id: `endpoint:${entry.method}:${fullPath}`,
+      path: fullPath,
+      params: paramsOf(fullPath),
+      ...(prefix.excludeUnresolved ? { finalPathResolved: false } : {}),
+    });
+  }
+  return output;
+}
+
+/**
+ * Which Nest application serves each controller. A package can boot several:
+ * immich runs `NestFactory.create(ApiModule)` normally and
+ * `NestFactory.create(MaintenanceModule)` in maintenance mode, each with its
+ * own controllers on overlapping paths. Read as one application, 11 of its
+ * routes looked like competing duplicates. When a package has more than one
+ * root, a controller reachable from exactly one of them is labelled with it;
+ * one reachable from several, or none, keeps the package-wide scope.
+ */
+async function applyRootModules(
+  root: string,
+  files: readonly string[],
+  entries: readonly EndpointEntry[],
+  controllers: ReadonlyMap<string, string>,
+  evaluation: Evaluation,
+): Promise<readonly EndpointEntry[]> {
+  const modules = new Map<string, { controllers: string[]; imports: string[]; guards: string[] }>();
+  const roots: { module: string; file: string; guards: string[] }[] = [];
+  for (const file of files) {
+    let contents: string;
+    try {
+      contents = await fs.readFile(path.join(root, file), 'utf8');
+    } catch {
+      continue;
+    }
+    const hasModule = contents.includes('@Module');
+    const hasFactory = contents.includes('NestFactory.create');
+    if (!hasModule && !hasFactory) continue;
+    const module = await evaluation.loadModule(file);
+    if (module === undefined) continue;
+    const pending: Promise<void>[] = [];
+    walk(module.source, (node) => {
+      if (hasFactory && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'create' && node.expression.expression.getText(module.source) === 'NestFactory') {
+        const first = node.arguments[0];
+        if (first !== undefined && ts.isIdentifier(first)) {
+          // `app.useGlobalGuards(new JwtAuthGuard(reflector))` in the same bootstrap file.
+          const guards: string[] = [];
+          walk(module.source, (inner) => {
+            if (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) && inner.expression.name.text === 'useGlobalGuards') {
+              for (const argument of inner.arguments) {
+                const target = ts.isNewExpression(argument) ? argument.expression : argument;
+                if (ts.isIdentifier(target)) guards.push(target.text);
+              }
+            }
+          });
+          roots.push({ module: first.text, file, guards });
+        }
+      }
+      if (!hasModule || !ts.isClassDeclaration(node) || node.name === undefined) return;
+      const decorator = findDecorator(node, 'Module');
+      const options = decorator?.arguments[0];
+      if (options === undefined || !ts.isObjectLiteralExpression(options)) return;
+      const name = node.name.text;
+      pending.push(
+        (async () => {
+          modules.set(name, {
+            controllers: await classNames(module, getProperty(options, 'controllers'), evaluation),
+            imports: await classNames(module, getProperty(options, 'imports'), evaluation),
+            guards: await appGuards(module, getProperty(options, 'providers'), evaluation),
+          });
+        })(),
+      );
+    });
+    await Promise.all(pending);
+  }
+
+  const rootsByPackage = new Map<string, string[]>();
+  const bootstrapGuards = new Map<string, Set<string>>();
+  for (const entry of roots) {
+    const dir = await packageRoot(root, entry.file);
+    rootsByPackage.set(dir, [...new Set([...(rootsByPackage.get(dir) ?? []), entry.module])]);
+    const set = bootstrapGuards.get(entry.module) ?? new Set<string>();
+    for (const guard of entry.guards) set.add(guard);
+    bootstrapGuards.set(entry.module, set);
+  }
+
+  const reachable = (start: string): Set<string> => {
+    const seen = new Set<string>();
+    const stack = [start];
+    while (stack.length > 0) {
+      const next = stack.pop() as string;
+      if (seen.has(next)) continue;
+      seen.add(next);
+      for (const imported of modules.get(next)?.imports ?? []) stack.push(imported);
+    }
+    return seen;
+  };
+  const rootsOfController = new Map<string, Set<string>>();
+  /** Global guards of each root application: `APP_GUARD` providers anywhere in it, and useGlobalGuards. */
+  const guardsOfRoot = new Map<string, string[]>();
+  for (const list of rootsByPackage.values()) {
+    for (const rootModule of list) {
+      const guards = new Set(bootstrapGuards.get(rootModule) ?? []);
+      for (const moduleName of reachable(rootModule)) {
+        for (const guard of modules.get(moduleName)?.guards ?? []) guards.add(guard);
+        for (const controller of modules.get(moduleName)?.controllers ?? []) {
+          const set = rootsOfController.get(controller) ?? new Set<string>();
+          set.add(rootModule);
+          rootsOfController.set(controller, set);
+        }
+      }
+      guardsOfRoot.set(rootModule, [...guards].sort(compareStrings));
+    }
+  }
+  const multiRoot = new Set([...rootsByPackage.values()].filter((list) => list.length > 1).flat());
+
+  return entries.map((entry) => {
+    const controller = controllers.get(endpointKey(entry.source.file, entry.source.line));
+    const owners = controller === undefined ? undefined : rootsOfController.get(controller);
+    if (owners === undefined || owners.size === 0) return entry;
+    // Guards every owning application runs, so a guard is never claimed for an
+    // application that does not register it.
+    const shared = [...owners]
+      .map((owner) => guardsOfRoot.get(owner) ?? [])
+      .reduce((common, list) => common.filter((guard) => list.includes(guard)));
+    const owner = [...owners][0] as string;
+    return {
+      ...entry,
+      ...(owners.size === 1 && multiRoot.has(owner) ? { application: owner } : {}),
+      // Global guards run before the controller's own, so they come first.
+      // Labelled, because a global guard often lets a route through on its own
+      // metadata (`@Public()`, immich's `@Authenticated({ public: true })`);
+      // that it runs does not mean the route requires a login.
+      ...(shared.length === 0 ? {} : { middleware: [...new Set([...shared.map((guard) => `${guard} (global)`), ...entry.middleware])] }),
+    };
+  });
+}
+
+/**
+ * `{ provide: APP_GUARD, useClass: AuthGuard }` among a module's providers,
+ * following spreads of arrays defined elsewhere (immich: `...apiMiddleware`).
+ * Nest runs such a guard for every route of the application, which is how
+ * immich, and most Nest apps with a `@Public()` opt-out, declare authentication.
+ */
+async function appGuards(module: StaticModule, expression: ts.Expression | undefined, evaluation: Evaluation): Promise<string[]> {
+  if (expression === undefined) return [];
+  const list = await arrayInitializer(module, expression, evaluation);
+  if (list === undefined) return [];
+  const guards: string[] = [];
+  for (const element of list.elements) {
+    if (ts.isSpreadElement(element)) {
+      guards.push(...(await appGuards(list.module, element.expression, evaluation)));
+      continue;
+    }
+    if (!ts.isObjectLiteralExpression(element)) continue;
+    const provide = getProperty(element, 'provide');
+    const useClass = getProperty(element, 'useClass');
+    if (provide !== undefined && ts.isIdentifier(provide) && provide.text === 'APP_GUARD' &&
+      useClass !== undefined && ts.isIdentifier(useClass)) {
+      guards.push(useClass.text);
+    }
+  }
+  return guards;
+}
+
+/** Class names in an array property, following spreads of arrays defined elsewhere. */
+async function classNames(module: StaticModule, expression: ts.Expression | undefined, evaluation: Evaluation): Promise<string[]> {
+  if (expression === undefined) return [];
+  const list = await arrayInitializer(module, expression, evaluation);
+  if (list === undefined) return [];
+  const names: string[] = [];
+  for (const element of list.elements) {
+    if (ts.isIdentifier(element)) names.push(element.text);
+    else if (ts.isSpreadElement(element)) names.push(...(await classNames(list.module, element.expression, evaluation)));
+  }
+  return names;
 }
