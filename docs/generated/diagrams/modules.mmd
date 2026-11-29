@@ -3,8 +3,9 @@ graph LR
   %% 285 modules exceeded the 40-node budget;
   %% collapsed to top-level directories. See modules in deps output for detail.
   m_packages_docgen["packages/docgen"]
-  %% 4 import cycle(s) detected:
+  %% 5 import cycle(s) detected:
   %%   packages/docgen/src/adapters/hooks.ts -> packages/docgen/src/adapters/install.ts -> packages/docgen/src/adapters/hooks.ts
   %%   packages/docgen/src/extract/endpoints/js-router-ast.ts -> packages/docgen/src/extract/endpoints/js-routers.ts -> packages/docgen/src/extract/endpoints/js-router-ast.ts
   %%   packages/docgen/src/governance/expected.ts -> packages/docgen/src/render/index.ts -> packages/docgen/src/governance/expected.ts
+  %%   packages/docgen/src/infer/cards.ts -> packages/docgen/src/narrate/engine.ts -> packages/docgen/src/infer/cards.ts
   %%   packages/docgen/src/render/index.ts -> packages/docgen/src/walkthrough/render.ts -> packages/docgen/src/render/index.ts
