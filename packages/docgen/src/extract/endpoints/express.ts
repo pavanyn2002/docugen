@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
-import { readModuleBindings, resolveSymbolToFile } from '../../util/modules.js';
+import { readModuleBindings, resolveImport, resolveSymbolToFile } from '../../util/modules.js';
 import { loadPathAliases } from '../../util/tsconfig.js';
 import type { ModuleBindings } from '../../util/modules.js';
 import { literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
@@ -47,6 +47,33 @@ interface Mount {
   readonly prefixExpression?: ts.Expression;
   readonly symbol: string;
   readonly line: number;
+  /**
+   * Functions whose return value is what gets mounted: the callee of
+   * `use('/login', createLocalAuthRouter(...))`, or every call assigned to the
+   * mounted variable (`authRouter = createOAuth2AuthRouter(...)` in each
+   * `case`). Resolved later to the router each function builds and returns.
+   */
+  readonly factoryCalls?: readonly string[];
+  /** The mount is the call itself, so `symbol` names a function, not a router. */
+  readonly viaCall?: boolean;
+  /** Identifies the `use(...)` call the mount came from. */
+  readonly useCall?: string;
+}
+
+/**
+ * A `use(path, ...handlers)` call whose last handler may end the request. It
+ * becomes an `ALL path` endpoint once that handler is proven terminal.
+ */
+interface UseHandler {
+  readonly routerVariable: string;
+  readonly path?: string;
+  readonly pathExpression?: ts.Expression;
+  /** `true` when proven in this file; a symbol name when it must be resolved. */
+  readonly terminal: true | { readonly symbol: string };
+  readonly middleware: readonly string[];
+  readonly useCall: string;
+  readonly line: number;
+  readonly column: number;
 }
 
 interface ApplicationRoot {
@@ -60,6 +87,9 @@ interface FileAnalysis extends StaticModule {
   readonly registrations: readonly Registration[];
   readonly mounts: readonly Mount[];
   readonly unconfirmedRouters: readonly string[];
+  /** Functions that build a router and return it, by name: the router variable(s) returned. */
+  readonly routerFactories: ReadonlyMap<string, readonly string[]>;
+  readonly useHandlers: readonly UseHandler[];
 }
 
 export interface ExpressSourceOwnership {
@@ -137,7 +167,7 @@ export async function extractExpressEndpoints(args: {
     if (!/\b(?:Router|express)\s*\(|\.(?:get|post|put|patch|delete|head|options|search|all|use)\s*\(/.test(contents)) continue;
     const analysis = analyseFile(relative, contents);
     moduleCache.set(relative, analysis);
-    if (analysis.registrations.length === 0 && analysis.mounts.length === 0 && analysis.unconfirmedRouters.length === 0) continue;
+    if (analysis.registrations.length === 0 && analysis.mounts.length === 0 && analysis.useHandlers.length === 0 && analysis.unconfirmedRouters.length === 0) continue;
     analyses.set(relative, analysis);
   }
 
@@ -163,6 +193,64 @@ export async function extractExpressEndpoints(args: {
     return resolved.exportedName;
   };
 
+  // Follows a function name to the in-repo function that builds and returns a
+  // router, through imports, named re-exports and `export *` barrels (directus
+  // imports its auth router factories from api/src/auth/drivers/index.ts,
+  // which is five `export * from` lines).
+  const resolveFactory = async (fromFile: string, symbol: string, depth = 0): Promise<string[]> => {
+    if (depth > 4) return [];
+    const resolved = await resolveSymbolToFile({ fromFile, symbol, loadBindings, files: fileSet, aliases });
+    if (resolved === undefined) return [];
+    const target = analyses.get(resolved.file);
+    const binding = target?.bindings.exports.get(resolved.exportedName);
+    const localName = binding?.kind === 'local' ? binding.localName : resolved.exportedName;
+    const returned = target?.routerFactories.get(localName);
+    if (returned !== undefined) return returned.map((variable) => routerKey(resolved.file, variable));
+    // A name declared in the calling file itself is not looked up in its barrels.
+    if (depth === 0 && resolved.file === fromFile) return [];
+    const bindings = await loadBindings(resolved.file);
+    const matches: string[][] = [];
+    for (const specifier of bindings?.starExports ?? []) {
+      const next = resolveImport(resolved.file, specifier, fileSet, aliases);
+      if (next === undefined) continue;
+      const found = await resolveFactory(next, resolved.exportedName, depth + 1);
+      if (found.length > 0) matches.push(found);
+    }
+    // Two barrels exporting the same name make it ambiguous in JavaScript too.
+    return matches.length === 1 ? matches[0] as string[] : [];
+  };
+
+  // `use(path, ..., handler)` calls whose last handler provably ends the
+  // request become `ALL path` endpoints; their other arguments are that
+  // endpoint's middleware, not mount targets.
+  const terminalHandlerCache = new Map<string, Set<string>>();
+  const useRegistrations = new Map<string, Registration[]>();
+  const terminalUseCalls = new Set<string>();
+  for (const analysis of analyses.values()) {
+    for (const handler of analysis.useHandlers) {
+      let terminal = handler.terminal === true;
+      if (handler.terminal !== true) {
+        const resolved = await resolveSymbolToFile({
+          fromFile: analysis.file, symbol: handler.terminal.symbol, loadBindings, files: fileSet, aliases,
+        });
+        const module = resolved === undefined ? undefined : await loadModule(resolved.file);
+        if (resolved !== undefined && module !== undefined) {
+          const names = terminalHandlerCache.get(resolved.file) ?? terminalHandlerNames(module.source);
+          terminalHandlerCache.set(resolved.file, names);
+          const binding = module.bindings.exports.get(resolved.exportedName);
+          terminal = names.has(binding?.kind === 'local' ? binding.localName : resolved.exportedName);
+        }
+      }
+      if (!terminal) continue;
+      terminalUseCalls.add(`${analysis.file}\u0000${handler.useCall}`);
+      useRegistrations.set(analysis.file, [...(useRegistrations.get(analysis.file) ?? []), {
+        routerVariable: handler.routerVariable, method: 'ALL',
+        ...(handler.path === undefined ? { pathExpression: handler.pathExpression as ts.Expression } : { path: handler.path }),
+        middleware: handler.middleware, line: handler.line, column: handler.column,
+      }]);
+    }
+  }
+
   for (const analysis of analyses.values()) {
     for (const mount of analysis.mounts) {
       const evaluated = mount.prefixExpression === undefined
@@ -170,9 +258,35 @@ export async function extractExpressEndpoints(args: {
         : await evaluateStaticString({
             module: analysis, expression: mount.prefixExpression, files: fileSet, aliases, loadModule,
           });
+      const edge = {
+        prefix: evaluated.value, resolved: evaluated.complete,
+        ...(evaluated.complete ? {} : { original: redactSecrets(evaluated.original).text }),
+        sourceFile: analysis.file, line: mount.line, symbol: mount.symbol,
+      };
+      const from = routerKey(analysis.file, mount.routerVariable);
+      // Every router the mounted value may be — one per `case` that assigns
+      // it — so each factory's routes hang under this mount.
+      const factoryTargets = new Set<string>();
+      for (const callee of mount.factoryCalls ?? []) {
+        for (const target of await resolveFactory(analysis.file, callee)) factoryTargets.add(target);
+      }
+      if (factoryTargets.size > 0) {
+        mountEdges.set(from, [...(mountEdges.get(from) ?? []), ...[...factoryTargets].sort(compareStrings).map((to) => ({ to, ...edge }))]);
+        continue;
+      }
+      // A call that does not resolve to a router factory was never a mount
+      // this extractor understood (`use('/x', cors())`); stay silent as before.
+      if (mount.viaCall === true) continue;
       const resolved = await resolveSymbolToFile({
         fromFile: analysis.file, symbol: mount.symbol, loadBindings, files: fileSet, aliases,
       });
+      if (terminalUseCalls.has(`${analysis.file}\u0000${mount.useCall ?? ''}`)) {
+        // Middleware and the final handler of an endpoint written with `use`;
+        // only an argument that really is a router is still mounted.
+        const target = resolved === undefined ? undefined : analyses.get(resolved.file);
+        const variable = resolved === undefined ? undefined : targetVariable(resolved);
+        if (resolved === undefined || target === undefined || variable === undefined || !(target.routerVariables.has(variable) || variable === '$default')) continue;
+      }
       if (resolved === undefined || !analyses.has(resolved.file)) {
         if (evaluated.value !== '' && evaluated.value !== '/') {
           gaps.push({
@@ -183,13 +297,8 @@ export async function extractExpressEndpoints(args: {
         }
         continue;
       }
-      const from = routerKey(analysis.file, mount.routerVariable);
       const to = routerKey(resolved.file, targetVariable(resolved));
-      mountEdges.set(from, [...(mountEdges.get(from) ?? []), {
-        to, prefix: evaluated.value, resolved: evaluated.complete,
-        ...(evaluated.complete ? {} : { original: redactSecrets(evaluated.original).text }),
-        sourceFile: analysis.file, line: mount.line, symbol: mount.symbol,
-      }]);
+      mountEdges.set(from, [...(mountEdges.get(from) ?? []), { to, ...edge }]);
     }
     if (analysis.unconfirmedRouters.length > 0) {
       gaps.push({
@@ -244,12 +353,14 @@ export async function extractExpressEndpoints(args: {
 
   const entries: EndpointEntry[] = [];
   for (const analysis of analyses.values()) {
-    if (analysis.registrations.length === 0) continue;
+    const registrations = [...analysis.registrations, ...(useRegistrations.get(analysis.file) ?? [])]
+      .sort((a, b) => a.line - b.line || a.column - b.column);
+    if (registrations.length === 0) continue;
     // Paths written as template literals or constants — directus writes
     // `/:pk(${UUID_REGEX})` on 11 routes — are evaluated with the same reader
     // as mount prefixes. One that cannot be evaluated is reported, not dropped.
     const routePaths = new Map<Registration, string>();
-    for (const registration of analysis.registrations) {
+    for (const registration of registrations) {
       if (registration.path !== undefined) {
         routePaths.set(registration, registration.path);
         continue;
@@ -289,7 +400,7 @@ export async function extractExpressEndpoints(args: {
         source: { file: analysis.file },
       });
     }
-    for (const registration of analysis.registrations) {
+    for (const registration of registrations) {
       const routePath = routePaths.get(registration);
       if (routePath === undefined) continue;
       const locations = locationsByRouter.get(routerKey(analysis.file, registration.routerVariable)) ?? new Map();
@@ -403,6 +514,33 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
     if (ts.isExportAssignment(node) && node.isExportEquals !== true && isRouterChain(node.expression)) routerVariables.add('$default');
   });
 
+  // What each name is assigned from a call to, which functions build and
+  // return a router, and which handlers provably end the request. Scoping is
+  // by name, like the router variables above.
+  const assignedCalls = new Map<string, string[]>();
+  const noteAssignment = (name: string, value: ts.Expression): void => {
+    const call = unwrapExpression(value);
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) return;
+    const callees = assignedCalls.get(name) ?? [];
+    if (!callees.includes(call.expression.text)) callees.push(call.expression.text);
+    assignedCalls.set(name, callees);
+  };
+  walk(source, (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      noteAssignment(node.name.text, node.initializer);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
+      noteAssignment(node.left.text, node.right);
+    }
+  });
+  const localTerminals = terminalHandlerNames(source);
+  const routerFactories = new Map<string, string[]>();
+  for (const fn of namedFunctions(source)) {
+    const returned = returnedIdentifiers(fn.node).filter((name) => routerVariables.has(name));
+    if (returned.length > 0) routerFactories.set(fn.name, [...new Set(returned)].sort(compareStrings));
+  }
+  const useHandlers: UseHandler[] = [];
+
   // Resolve harmless aliases such as `const server = this.app` before calls are
   // inspected. Fixed-point iteration also handles alias-of-alias chains.
   let changed = true;
@@ -434,13 +572,56 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       const first = node.arguments[0];
       const hasPrefix = first !== undefined && node.arguments.length > 1 && isPrefixExpression(first, source, bindings);
       const mounted = hasPrefix ? node.arguments.slice(1) : node.arguments;
+      const useCall = `${position.line}:${position.column}`;
+      const prefixFields = {
+        prefix: hasPrefix ? literalString(first) ?? '' : '',
+        ...(hasPrefix && literalString(first) === undefined ? { prefixExpression: first } : {}),
+      };
       for (const argument of mounted) {
         const symbol = mountedSymbolName(argument);
-        if (symbol !== undefined) mounts.push({
-          routerVariable, prefix: hasPrefix ? literalString(first) ?? '' : '',
-          ...(hasPrefix && literalString(first) === undefined ? { prefixExpression: first } : {}),
-          symbol, line: position.line,
-        });
+        if (symbol !== undefined) {
+          // A variable that is not itself a router but holds what other
+          // functions return: directus api/src/controllers/auth.ts assigns
+          // `authRouter = createLocalAuthRouter(...)` (or the OAuth2/OpenID/
+          // LDAP/SAML variant) in a switch and mounts it at `/login/${name}`.
+          const callees = routerVariables.has(symbol) || appRoots.has(symbol) || aliases.has(symbol)
+            ? [] : (assignedCalls.get(symbol) ?? []);
+          mounts.push({
+            routerVariable, ...prefixFields, symbol, line: position.line, useCall,
+            ...(callees.length > 0 ? { factoryCalls: callees } : {}),
+          });
+          continue;
+        }
+        // `router.use('/login', createLocalAuthRouter(DEFAULT_AUTH_PROVIDER))`
+        // mounts whatever the function returns (directus controllers/auth.ts).
+        const callee = ts.isCallExpression(argument) && ts.isIdentifier(argument.expression)
+          ? argument.expression.text : undefined;
+        if (callee !== undefined && !ROUTER_FACTORIES.has(callee) && !APP_FACTORIES.has(callee)) {
+          mounts.push({
+            routerVariable, ...prefixFields, symbol: callee, line: position.line, useCall,
+            factoryCalls: [callee], viaCall: true,
+          });
+        }
+      }
+      // `use` with a path whose last handler cannot pass control on is an
+      // endpoint answering every method under that path, not a mount: directus
+      // api/src/controllers/graphql.ts serves /graphql/system as
+      // `router.use('/system', parseGraphQL, asyncHandler(fn), respond)`.
+      const last = mounted[mounted.length - 1];
+      if (hasPrefix && first !== undefined && last !== undefined) {
+        const terminal: UseHandler['terminal'] | undefined =
+          isTerminalHandlerExpression(last) || (ts.isIdentifier(last) && localTerminals.has(last.text)) ? true
+          : ts.isIdentifier(last) && bindings.imports.has(last.text) ? { symbol: last.text }
+          : undefined;
+        if (terminal !== undefined) {
+          const literalPath = literalString(first);
+          useHandlers.push({
+            routerVariable,
+            ...(literalPath === undefined ? { pathExpression: first } : { path: stripParamPatterns(literalPath) }),
+            terminal, middleware: mounted.slice(0, -1).flatMap(middlewareName), useCall,
+            line: position.line, column: position.column,
+          });
+        }
       }
       return;
     }
@@ -482,7 +663,98 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
   return {
     file, source, bindings, routerVariables, applicationRoots: [...appRoots.values()].sort((a, b) => compareStrings(a.owner, b.owner)),
     registrations, mounts, unconfirmedRouters: [...unconfirmed].sort(compareStrings),
+    routerFactories, useHandlers,
   };
+}
+
+function unwrapExpression(expression: ts.Expression): ts.Expression {
+  let current = expression;
+  while (ts.isAwaitExpression(current) || ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isNonNullExpression(current)) {
+    current = current.expression;
+  }
+  return current;
+}
+
+type FunctionLike = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
+
+/** `function f() {}` and `const f = () => {}` / `const f = function () {}`, anywhere in the file. */
+function namedFunctions(source: ts.SourceFile): Array<{ name: string; node: FunctionLike }> {
+  const found: Array<{ name: string; node: FunctionLike }> = [];
+  walk(source, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined) {
+      found.push({ name: node.name.text, node });
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      const initializer = unwrapExpression(node.initializer);
+      if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) found.push({ name: node.name.text, node: initializer });
+    }
+  });
+  return found;
+}
+
+/** Identifiers a function returns, ignoring returns of functions nested inside it. */
+function returnedIdentifiers(fn: FunctionLike): string[] {
+  if (fn.body === undefined) return [];
+  if (!ts.isBlock(fn.body)) {
+    const body = unwrapExpression(fn.body);
+    return ts.isIdentifier(body) ? [body.text] : [];
+  }
+  const names: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && node.expression !== undefined) {
+      const value = unwrapExpression(node.expression);
+      if (ts.isIdentifier(value)) names.push(value.text);
+    }
+    node.forEachChild(visit);
+  };
+  fn.body.forEachChild(visit);
+  return names;
+}
+
+/**
+ * Whether a handler provably ends the request rather than passing it on.
+ * Express hands control onward only through the third `next` parameter, so a
+ * function declared with fewer than three parameters (and no rest parameter or
+ * `arguments`) cannot call it. directus' `respond` is
+ * `asyncHandler(async (req, res) => {...})`; its `parseGraphQL` takes `next`
+ * and so stays middleware. A wrapper call counts only when its sole argument
+ * is such an inline function, as `asyncHandler(fn)` is.
+ */
+function isTerminalHandlerExpression(expression: ts.Expression): boolean {
+  const value = unwrapExpression(expression);
+  if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return isTerminalFunction(value);
+  if (ts.isCallExpression(value) && ts.isIdentifier(value.expression) && value.arguments.length === 1) {
+    const inner = unwrapExpression(value.arguments[0] as ts.Expression);
+    return (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) && isTerminalFunction(inner);
+  }
+  return false;
+}
+
+function isTerminalFunction(fn: FunctionLike): boolean {
+  if (fn.parameters.length >= 3 || fn.parameters.some((parameter) => parameter.dotDotDotToken !== undefined)) return false;
+  let usesArguments = false;
+  walk(fn, (node) => {
+    if (ts.isIdentifier(node) && node.text === 'arguments') usesArguments = true;
+  });
+  return !usesArguments;
+}
+
+/** Names in a file bound to a handler that provably ends the request. */
+function terminalHandlerNames(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  walk(source, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined && isTerminalFunction(node)) names.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined && isTerminalHandlerExpression(node.initializer)) {
+      names.add(node.name.text);
+    }
+  });
+  return names;
+}
+
+function middlewareName(argument: ts.Expression): string[] {
+  if (ts.isIdentifier(argument)) return [argument.text];
+  if (ts.isCallExpression(argument) && ts.isIdentifier(argument.expression)) return [`${argument.expression.text}()`];
+  return [];
 }
 
 function isFunctionExpression(expression: ts.Expression): boolean {
