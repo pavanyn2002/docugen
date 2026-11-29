@@ -62,6 +62,12 @@ export const pythonModelsProvider: SchemaProvider = {
         continue;
       }
       if (!MODEL_FILE_HINT.test(contents)) continue;
+      // An Alembic revision declares frozen stand-in models for its data
+      // migration (Mealie: `class Category(SqlAlchemyBase): __tablename__ =
+      // "categories"` with only an id). They are a snapshot, not the schema;
+      // read as models they listed 33 extra copies of real tables, some ahead
+      // of the real definition.
+      if (ALEMBIC_REVISION.test(contents) && ALEMBIC_DOWN_REVISION.test(contents)) continue;
       if (SQLALCHEMY_FILE_HINT.test(contents)) sqlalchemyFiles.add(relative);
       scanned.push(...scanPythonClasses(relative, contents));
       coreTables.push(...scanCoreTables(relative, contents));
@@ -110,6 +116,10 @@ export const pythonModelsProvider: SchemaProvider = {
     return entries.length === 0 && gaps.length === 0 ? EMPTY_RESULT : { entries, gaps };
   },
 };
+
+/** `revision = "abc"` and `down_revision = ...` at module level mark an Alembic revision file. */
+const ALEMBIC_REVISION = /^revision\s*(?::[^=\n]+)?=/m;
+const ALEMBIC_DOWN_REVISION = /^down_revision\s*(?::[^=\n]+)?=/m;
 
 /** Cheap pre-filter so files that cannot hold a model are never scanned. */
 const MODEL_FILE_HINT =

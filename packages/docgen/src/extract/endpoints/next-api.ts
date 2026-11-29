@@ -64,6 +64,37 @@ function candidateDirs(
   return [...dirs].sort();
 }
 
+/**
+ * Workspaces that may hold a Next.js app: those whose package.json declares
+ * `next`, and those with no package.json of their own (as before). A
+ * workspace whose manifest names other dependencies but not `next` is some
+ * other app. Mealie's Nuxt frontend has `app/lib/api/base/route.ts`, an API
+ * client, which was read as a route handler; Nuxt 4 puts everything in `app/`.
+ */
+async function nextWorkspaces(root: string, workspaces: readonly string[]): Promise<readonly string[]> {
+  const kept: string[] = [];
+  for (const workspace of workspaces.length === 0 ? [''] : workspaces) {
+    let manifest: string;
+    try {
+      manifest = await fs.readFile(path.join(root, workspace, 'package.json'), 'utf8');
+    } catch {
+      kept.push(workspace);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(manifest) as Record<string, unknown>;
+      const declares = ['dependencies', 'devDependencies', 'peerDependencies'].some((field) => {
+        const block = parsed[field];
+        return typeof block === 'object' && block !== null && 'next' in block;
+      });
+      if (declares) kept.push(workspace);
+    } catch {
+      kept.push(workspace); // An unreadable manifest proves nothing either way.
+    }
+  }
+  return kept;
+}
+
 export async function extractNextApiEndpoints(args: {
   root: string;
   exclude: readonly string[];
@@ -73,7 +104,7 @@ export async function extractNextApiEndpoints(args: {
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
   let found = false;
-  const workspaces = args.workspaces ?? [''];
+  const workspaces = await nextWorkspaces(args.root, args.workspaces ?? ['']);
 
   for (const appDir of candidateDirs(workspaces, APP_ROUTE_DIRS)) {
     const files = await fg(['**/route.{ts,tsx,js,mjs}'], {

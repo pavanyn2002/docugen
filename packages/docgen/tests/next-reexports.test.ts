@@ -119,3 +119,23 @@ describe('Next.js export * route handlers', () => {
     expect(result.gaps[0]?.message).toContain("'@/app/api/links/route'");
   });
 });
+
+describe('Next.js workspaces', () => {
+  it('reads route.ts only in workspaces that declare Next, or have no manifest', async () => {
+    // Mealie's Nuxt frontend has `app/lib/api/base/route.ts`, an API client; it
+    // was read as a Next.js route handler. Nuxt 4 keeps its whole app in `app/`.
+    const root = await repository({
+      'frontend/package.json': JSON.stringify({ dependencies: { nuxt: '^4.0.0' } }),
+      'frontend/app/lib/api/base/route.ts': 'export function GET() {}\n',
+      'web/package.json': JSON.stringify({ dependencies: { next: '15.0.0' } }),
+      'web/app/api/health/route.ts': 'export function GET() {}\n',
+      'app/api/legacy/route.ts': 'export function POST() {}\n',
+    });
+    const result = await extractNextApiEndpoints({ root, exclude: [], workspaces: ['', 'frontend', 'web'] });
+    expect(result.entries.map((entry) => `${entry.method} ${entry.path} ${entry.source.file}`).sort()).toEqual([
+      'GET /api/health web/app/api/health/route.ts',
+      'POST /api/legacy app/api/legacy/route.ts',
+    ]);
+    expect(result.gaps).toEqual([]);
+  });
+});

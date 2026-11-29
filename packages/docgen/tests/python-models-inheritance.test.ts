@@ -359,3 +359,27 @@ describe('classes whose base merely has Base in its name', () => {
     expect(result.gaps.map((gap) => gap.kind)).not.toContain('sqlalchemy-single-table-inheritance');
   });
 });
+
+describe('Alembic revision files', () => {
+  it('does not list the stand-in models a data migration declares as tables', async () => {
+    // Mealie's revisions declare `class Category(SqlAlchemyBase)` with only an id
+    // and `sa.Table("cookbooks_to_categories", ...)` to run data updates. They
+    // were listed as 33 extra copies of real tables, some before the real model.
+    const result = await pythonModelsProvider.run({
+      root: await makeRepo({
+        'app/db/models.py':
+          'from sqlalchemy import Column, Integer, String\nfrom sqlalchemy.orm import declarative_base\nBase = declarative_base()\n' +
+          'class Category(Base):\n    __tablename__ = "categories"\n    id = Column(Integer, primary_key=True)\n    name = Column(String)\n',
+        'app/alembic/versions/2024_add_filter.py':
+          '"""add filter"""\nimport sqlalchemy as sa\nfrom sqlalchemy import orm\n' +
+          'revision = "86054b40fd06"\ndown_revision: str | None = "602927e1013e"\n' +
+          'class SqlAlchemyBase(orm.DeclarativeBase):\n    pass\n' +
+          'class Category(SqlAlchemyBase):\n    __tablename__ = "categories"\n    id = sa.Column(sa.Integer, primary_key=True)\n' +
+          'links = sa.Table("cookbooks_to_categories", SqlAlchemyBase.metadata, sa.Column("cookbook_id", sa.Integer))\n',
+      }),
+      exclude: [],
+    });
+    expect(result.entries.map((entry) => `${entry.name}:${entry.source.file}`)).toEqual(['categories:app/db/models.py']);
+    expect(result.entries[0]?.fields.map((field) => field.name)).toEqual(['id', 'name']);
+  });
+});

@@ -148,3 +148,18 @@ a fair report or a reader bug. The bugs found are fixed in 1.4.0.
 
 Extraction took between 2 seconds (mall) and 95 seconds (Sentry), with a peak
 of about 2.4 GB of memory on Sentry under Node's default heap limit.
+
+#### Checked against an independent reader
+
+mealie-recipes/mealie (FastAPI, SQLAlchemy, 1,800 files) was not used while
+fixing 1.4.0. Its ground truth was computed separately, by walking mealie's
+Python syntax tree from the FastAPI app through every `include_router`,
+evaluating prefixes and carrying `dependencies=` the way FastAPI does, and by
+collecting every `__tablename__` and `Table(...)`.
+
+| | 1.4.0 | 1.4.1 |
+|---|---|---|
+| Endpoints at the exact path | 255 of 292 (37 wrong, no gap) | 292 of 292 |
+| Endpoint guards matching | 0 of 175 guarded endpoints | 292 of 292 |
+| Tables | 69 of 69, plus 33 migration-stub copies | 69 of 69 |
+| Columns on model tables | 488 of 488 | 488 of 488 |

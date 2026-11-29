@@ -2,6 +2,41 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.4.1 — 2026-11-29
+
+Found by testing the published 1.4.0 on mealie-recipes/mealie, a FastAPI and
+SQLAlchemy application not used while fixing 1.4.0. Every count was checked
+against an independent reading of mealie's syntax tree. 1.4.0 had found all
+292 endpoints but put 37 at the wrong path without a gap, and showed no
+guard on any of them. 1.4.1 matches on all 292 paths, all 292 guards, all
+69 tables and all 488 model columns.
+
+### Fixed
+
+- **FastAPI prefixes built from expressions.** `prefix=user_prefix` (a module
+  constant), `prefix=f"{base_prefix}/categories"`, and concatenations are
+  evaluated, for router declarations, `include_router` and decorator paths.
+  Only quoted literals were read; anything else was dropped without a gap. A
+  prefix or path that still cannot be evaluated is now reported
+  (`fastapi-prefix-unresolved`, `route-path-unresolved`), and the endpoints
+  beneath it are marked as not fully resolved.
+- **FastAPI routers included in the same file** were also listed at the
+  origin, a phantom copy of each endpoint, when the including router's mount
+  was not yet known.
+- **FastAPI guards.** `dependencies=[...]` on a router, on a router class's
+  constructor (mealie's `UserAPIRouter` and `AdminAPIRouter`), on
+  `include_router`, or on a route decorator, and `Security(...)` parameters,
+  are recorded as the endpoint's middleware and inherited down the include
+  chain, as FastAPI applies them. No FastAPI guard was read before: on polar,
+  67 admin-only endpoints showed none. A parameter `Depends(...)` is not taken
+  for a guard, since database sessions are declared the same way.
+- **Alembic revision files** are no longer read as models. Their frozen
+  stand-in classes listed 33 extra copies of mealie's tables, sometimes ahead
+  of the real model.
+- **Next.js route handlers** are read only in workspaces whose package.json
+  declares `next` (or that have none). A Nuxt client file named `route.ts`
+  was reported as a Next.js handler.
+
 ## 1.4.0 — 2026-11-29
 
 Found by running 1.3.2 on eleven large public repositories, one or more per

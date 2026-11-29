@@ -199,3 +199,118 @@ export function lineOf(source: string, index: number): number {
   }
   return line;
 }
+
+/**
+ * String constants assigned at module level: `user_prefix = "/users"`,
+ * `base = "/organizers"`, `full = f"{base}/categories"`. Evaluated in source
+ * order, so a constant may build on an earlier one.
+ */
+export function moduleStringConstants(source: string): ReadonlyMap<string, string> {
+  const constants = new Map<string, string>();
+  for (const match of source.matchAll(/^([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*([^\n]+)$/gm)) {
+    const value = evaluatePythonString(match[2] as string, constants);
+    if (value !== undefined) constants.set(match[1] as string, value);
+    else constants.delete(match[1] as string);
+  }
+  return constants;
+}
+
+/**
+ * The value of a Python string expression, when it is statically known: a
+ * literal, a name bound to a known constant, an f-string whose fields are such
+ * names, or a `+` concatenation of those. Anything else is `undefined`, so a
+ * caller can report it instead of guessing.
+ */
+export function evaluatePythonString(expression: string, constants: ReadonlyMap<string, string>): string | undefined {
+  const parts = splitTopLevel(expression.trim(), '+');
+  if (parts === undefined || parts.length === 0) return undefined;
+  let out = '';
+  for (const raw of parts) {
+    const part = raw.trim();
+    const literal = /^([rRuUbBfF]{0,2})(["'])((?:\\.|(?!\2).)*)\2$/s.exec(part);
+    if (literal !== null) {
+      const flags = (literal[1] as string).toLowerCase();
+      const body = literal[3] as string;
+      if (!flags.includes('f')) {
+        out += body;
+        continue;
+      }
+      let failed = false;
+      const value = body
+        .replace(/\{\{|\}\}|\{([^{}]*)\}/g, (whole: string, field: string | undefined) => {
+          if (whole === '{{') return '{';
+          if (whole === '}}') return '}';
+          const name = (field ?? '').trim();
+          const known = /^[A-Za-z_]\w*$/.test(name) ? constants.get(name) : undefined;
+          if (known === undefined) failed = true;
+          return known ?? '';
+        });
+      if (failed) return undefined;
+      out += value;
+      continue;
+    }
+    const known = /^[A-Za-z_]\w*$/.test(part) ? constants.get(part) : undefined;
+    if (known === undefined) return undefined;
+    out += known;
+  }
+  return out;
+}
+
+/** Split on `separator` outside quotes and brackets; undefined when unbalanced. */
+function splitTopLevel(text: string, separator: string): string[] | undefined {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | undefined;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i] as string;
+    if (quote !== undefined) {
+      if (char === '\\') i += 1;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth -= 1;
+    else if (char === separator && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+    if (depth < 0) return undefined;
+  }
+  if (quote !== undefined || depth !== 0) return undefined;
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/**
+ * The expression given for keyword `name` in a call's argument text, up to the
+ * next top-level comma: `prefix=f"{base}/x"` gives `f"{base}/x"`.
+ */
+export function keywordArgument(argumentText: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|[,(\\s])${name}\\s*=(?!=)\\s*`).exec(argumentText);
+  if (match === null) return undefined;
+  const rest = argumentText.slice(match.index + match[0].length);
+  return firstArgument(rest);
+}
+
+/** The text of the first top-level argument in `text` (up to `,` or the end). */
+export function firstArgument(text: string): string {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i] as string;
+    if (quote !== undefined) {
+      if (char === '\\') i += 1;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') {
+      if (depth === 0) return text.slice(0, i).trim();
+      depth -= 1;
+    } else if (char === ',' && depth === 0) return text.slice(0, i).trim();
+  }
+  return text.trim();
+}
