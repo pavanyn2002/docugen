@@ -190,6 +190,16 @@ describe('synthesis planner on an Express application', () => {
     expect(files(unit(units, 'setup'))).toEqual(expect.arrayContaining(['README.md', 'package.json']));
   });
 
+  it('shows the overview every router, not only the one with the most endpoints', async () => {
+    // With a single router file the overview described one endpoint group and then asked about the
+    // others, which the extracted facts already list.
+    const units = await planSynthesisUnits(await contextFor(await makeRepo(APP)));
+
+    expect(files(unit(units, 'overview'))).toEqual(
+      expect.arrayContaining(['src/routes/orders.js', 'src/routes/products.js']),
+    );
+  });
+
   it('does not take a tool configuration for the application entrypoint', async () => {
     // Mastodon's `.storybook/main.ts` sorted ahead of `config/application.rb` and
     // was handed to both the architecture and the security page.

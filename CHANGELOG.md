@@ -2,6 +2,39 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.5.3 — 2026-11-29
+
+Found by running `docgen document` live on a FastAPI and an Express fixture
+and checking every statement against the source. The Express fixture was
+built with traps: `auth` only checks that an `Authorization` header exists,
+and `validate(CreateOrderSchema)` is a no-op that calls `next()`. Nothing
+untrue was published on either, and Claude Code and Codex both described the
+FastAPI endpoints correctly. Two defects made the guide worse than the code
+allowed.
+
+### Fixed
+
+- **The fact-check deleted true statements about validation.** Its wording
+  rule for "access is not restricted" matched any "does not check/enforce/need
+  …", so "`validate` does not check the request, so `POST /orders` input is
+  not validated by it" was removed as "says POST /orders needs no
+  authentication". That was the most useful sentence on the security page. The
+  rule stays broad, because missing a real "needs no authentication" claim is
+  the dangerous direction, and now makes one exception: a sentence whose object
+  is plainly the request itself (request, body, payload, schema, argument,
+  input) and that names no access word anywhere ("does not check the request
+  body"). "Does not check the request for authentication" and every passive
+  form ("Authentication is not required") are still caught; more than thirty
+  such phrasings are pinned by tests. On the same fixture the checks removed 2 statements
+  instead of 10, and the page now says that `auth` calls `next()` without
+  examining the header's value and that `validate` performs no validation.
+- **The overview was shown one router file.** It described one endpoint group
+  and asked what the others were, which the extracted facts already list. It is
+  now shown up to three, as the architecture page is. On the FastAPI fixture
+  the overview now covers `/health`, the items endpoints with their mounted
+  paths and `/users/me`, and its open questions are only about intent.
+  Cached overview units are regenerated once.
+
 ## 1.5.2 — 2026-11-29
 
 Found by running `bootstrap --limit 1` live against Claude Code, Codex CLI and

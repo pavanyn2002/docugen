@@ -874,6 +874,62 @@ describe('access claims are checked in both directions', () => {
   ])('does not read "%s" as an access claim', (text) => {
     expect(check(text, open).kept).toHaveLength(1);
   });
+
+  // "does not check/enforce/need X" is an access claim only when X is access. A true statement that
+  // a validator checks nothing was once removed as "says it needs no authentication".
+  it.each([
+    'The validate middleware does not check the request, so input to DELETE /users/:id is not validated by it.',
+    'The handler does not need the request body and does not enforce a schema.',
+    'The function does not use its argument and does not check the payload shape.',
+  ])('keeps "%s" on a guarded endpoint: the thing not checked is not access', (text) => {
+    const result = check(text, guarded);
+    expect(result.questions).toEqual([]);
+    expect(result.kept).toHaveLength(1);
+  });
+
+  // The exclusion above must stay narrow: a missed "needs no authentication" claim is the dangerous
+  // direction. These are the phrasings an earlier, narrower rule let through on a guarded route.
+  it.each([
+    'The handler does not check who the caller is.',
+    'It does not enforce any access control.',
+    'The route does not need a token.',
+    "It doesn't check permissions.",
+    'It does not require credentials.',
+    // passive: the access noun is the subject
+    'Authentication is not required for DELETE /users/:id.',
+    'Authentication is not enforced on DELETE /users/:id.',
+    "Authentication isn't required to call DELETE /users/:id.",
+    'Login is not required for DELETE /users/:id.',
+    'A token is not required by DELETE /users/:id.',
+    'An API key is not needed for DELETE /users/:id.',
+    'Permissions are not checked on DELETE /users/:id.',
+    'Authorization is not enforced on DELETE /users/:id.',
+    'Credentials are not required for DELETE /users/:id.',
+    'Auth is not required for DELETE /users/:id.',
+    'Ownership is not checked on DELETE /users/:id.',
+    'Admin rights are not required for DELETE /users/:id.',
+    // active, with access words the first narrow rule did not know
+    'It does not require auth.',
+    'It does not need auth.',
+    'It does not enforce RBAC.',
+    'It does not enforce scopes.',
+    'It does not enforce privileges.',
+    'It does not check ownership of the order.',
+    'It does not check whether the user owns the order.',
+    'It does not check who the user is.',
+    "It doesn't check the user's rights.",
+    'It does not require any header.',
+    'It does not require an account.',
+    'It does not require the caller to be an admin.',
+    'It does not enforce any restrictions on who can call it.',
+    // a validator-style object, but the sentence is about access after all
+    'It does not check the request for authentication.',
+    'It does not check the request, so anyone can call it.',
+  ])('still questions "%s" when a guard is declared', (text) => {
+    const result = check(text, guarded);
+    expect(result.kept).toEqual([]);
+    expect(result.questions[0]?.id).toBe('public-delete-users-id');
+  });
 });
 
 describe('an endpoint that was not extracted', () => {
