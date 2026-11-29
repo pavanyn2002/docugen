@@ -7,6 +7,8 @@ import { toPosix } from '../../util/paths.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { compareStrings } from '../../util/sort.js';
+import { parseSourceFile, ts, walk } from '../../util/ts-ast.js';
+import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
 
 /**
  * SQL DDL in migration files.
@@ -54,14 +56,46 @@ export const sqlDdlProvider: SchemaProvider = {
       // schema's history, so it must be respected.
       .sort();
 
-    if (files.length === 0) return EMPTY_RESULT;
+    // Raw SQL in TypeScript and JavaScript migrations: Kysely's
+    // `sql\`CREATE TABLE ...\`.execute(db)`, postgres.js and Slonik read the
+    // same way. immich keeps its whole schema there; read only as .sql files,
+    // it had no tables at all and no gap saying why.
+    const codeMigrations = (
+      await fg(['**/migrations/**/*.{ts,mts,cts,js,mjs,cjs}', '**/migration/**/*.{ts,mts,cts,js,mjs,cjs}'], {
+        cwd: context.root,
+        ignore: [...context.exclude, ...JS_TEST_SOURCE_GLOBS, '**/*.d.ts'],
+        onlyFiles: true,
+      })
+    ).map(toPosix);
+
+    if (files.length === 0 && codeMigrations.length === 0) return EMPTY_RESULT;
 
     const tables = new Map<string, MutableTable>();
     const gaps: Gap[] = [];
 
-    for (const relative of files) {
+    // One history, in filename order across both kinds of file.
+    for (const relative of [...files, ...codeMigrations].sort()) {
       const contents = await fs.readFile(path.join(context.root, relative), 'utf8');
-      applyStatements(relative, contents, tables, gaps);
+      if (relative.endsWith('.sql')) {
+        applyStatements(relative, contents, tables, gaps);
+        continue;
+      }
+      if (!/\bsql(?:\s*`|\.(?:raw|unsafe)\s*\()/.test(contents) || !/\b(?:create|alter|drop)\s+table\b/i.test(contents)) continue;
+      const { blocks, interpolated } = upMigrationSql(relative, contents);
+      for (const block of blocks) {
+        // Padded so the parser's line numbers are the file's.
+        applyStatements(relative, `${'\n'.repeat(block.line - 1)}${block.text}`, tables, gaps);
+      }
+      if (interpolated > 0) {
+        gaps.push({
+          extractor: 'schema',
+          kind: 'sql-migration-template-interpolated',
+          message:
+            `${interpolated} SQL template(s) in this migration build their text with \${...} substitutions, ` +
+            'so the statements in them are not read.',
+          source: { file: relative },
+        });
+      }
     }
 
     const entries: SchemaEntry[] = [...tables.values()]
@@ -81,6 +115,129 @@ export const sqlDdlProvider: SchemaProvider = {
     return { entries, gaps };
   },
 };
+
+/**
+ * The SQL of each `sql\`...\`` template in a migration's `up` step (or, in a
+ * file with no `up`, everywhere but `down`), with the line it starts on.
+ * Templates with substitutions are counted, not guessed at.
+ */
+export function upMigrationSql(
+  file: string,
+  contents: string,
+): { blocks: readonly { text: string; line: number }[]; interpolated: number } {
+  const source = parseSourceFile(file, contents);
+  const functionName = (node: ts.Node): string | undefined => {
+    if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) return node.name?.getText(source);
+    if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && ts.isVariableDeclaration(node.parent)) {
+      return node.parent.name.getText(source);
+    }
+    if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && ts.isPropertyAssignment(node.parent)) {
+      return node.parent.name.getText(source);
+    }
+    return undefined;
+  };
+  let hasUp = false;
+  walk(source, (node) => {
+    if (functionName(node) === 'up') hasUp = true;
+  });
+  const blocks: { text: string; line: number }[] = [];
+  let interpolated = 0;
+  const visit = (node: ts.Node, inside: string | undefined): void => {
+    const name = functionName(node);
+    const scope = name === 'up' || name === 'down' ? name : inside;
+    // `sql\`...\`` tagged templates, and `sql.raw(\`...\`)` / `sql.unsafe('...')` calls.
+    let template: ts.TemplateLiteral | ts.StringLiteral | undefined;
+    if (ts.isTaggedTemplateExpression(node) && /^sql(?:\.\w+)?$/.test(node.tag.getText(source))) template = node.template;
+    if (ts.isCallExpression(node) && /^sql\.(?:raw|unsafe)$/.test(node.expression.getText(source))) {
+      const first = node.arguments[0];
+      if (first !== undefined && (ts.isTemplateLiteral(first) || ts.isStringLiteral(first))) template = first;
+    }
+    const wanted = hasUp ? scope === 'up' : scope !== 'down';
+    if (template !== undefined && wanted) {
+      const line = source.getLineAndCharacterOfPosition(template.getStart(source) + 1).line + 1;
+      if (ts.isNoSubstitutionTemplateLiteral(template) || ts.isStringLiteral(template)) {
+        blocks.push({ text: template.text, line });
+      } else if (/\b(?:create|alter|drop)\s+table\b/i.test(template.getText(source))) {
+        const expanded = expandLoopTemplate(template, source);
+        if (expanded === undefined) interpolated += 1;
+        else for (const text of expanded) blocks.push({ text, line });
+      }
+    }
+    node.forEachChild((child) => visit(child, scope));
+  };
+  visit(source, undefined);
+  return { blocks, interpolated };
+}
+
+/**
+ * A template whose substitutions are all variables of an enclosing
+ * `for (const x of LIST)` / `for (const { a, b } of LIST)` over an array
+ * literal of strings or objects of strings, expanded once per element. immich
+ * renames 35 tables this way in one migration; skipped, they kept the names
+ * they were created with.
+ */
+function expandLoopTemplate(template: ts.TemplateExpression, source: ts.SourceFile): readonly string[] | undefined {
+  let loop: ts.ForOfStatement | undefined;
+  for (let current: ts.Node | undefined = template.parent; current !== undefined; current = current.parent) {
+    if (ts.isForOfStatement(current)) {
+      loop = current;
+      break;
+    }
+  }
+  if (loop === undefined || !ts.isVariableDeclarationList(loop.initializer)) return undefined;
+  const declaration = loop.initializer.declarations[0];
+  if (declaration === undefined) return undefined;
+
+  let list: ts.Expression | undefined = loop.expression;
+  if (ts.isIdentifier(list)) {
+    const name = list.text;
+    list = undefined;
+    walk(source, (node) => {
+      if (list === undefined && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) {
+        list = node.initializer;
+      }
+    });
+  }
+  while (list !== undefined && (ts.isAsExpression(list) || ts.isSatisfiesExpression(list) || ts.isParenthesizedExpression(list))) {
+    list = list.expression;
+  }
+  if (list === undefined || !ts.isArrayLiteralExpression(list) || list.elements.length > 1000) return undefined;
+
+  const bindingsOf = (element: ts.Expression): Map<string, string> | undefined => {
+    const values = new Map<string, string>();
+    if (ts.isIdentifier(declaration.name)) {
+      if (!ts.isStringLiteralLike(element)) return undefined;
+      values.set(declaration.name.text, element.text);
+      return values;
+    }
+    if (!ts.isObjectBindingPattern(declaration.name) || !ts.isObjectLiteralExpression(element)) return undefined;
+    for (const binding of declaration.name.elements) {
+      if (!ts.isIdentifier(binding.name)) return undefined;
+      const key = binding.propertyName?.getText(source) ?? binding.name.text;
+      const property = element.properties.find(
+        (candidate) => ts.isPropertyAssignment(candidate) && candidate.name.getText(source).replace(/['"]/g, '') === key,
+      );
+      if (property === undefined || !ts.isPropertyAssignment(property) || !ts.isStringLiteralLike(property.initializer)) return undefined;
+      values.set(binding.name.text, property.initializer.text);
+    }
+    return values;
+  };
+
+  const texts: string[] = [];
+  for (const element of list.elements) {
+    const values = bindingsOf(element);
+    if (values === undefined) return undefined;
+    let text = template.head.text;
+    for (const span of template.templateSpans) {
+      if (!ts.isIdentifier(span.expression)) return undefined;
+      const value = values.get(span.expression.text);
+      if (value === undefined) return undefined;
+      text += value + span.literal.text;
+    }
+    texts.push(text);
+  }
+  return texts;
+}
 
 interface MutableTable {
   name: string;
