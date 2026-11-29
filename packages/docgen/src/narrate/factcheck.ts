@@ -43,9 +43,24 @@ const REQUEST_TO = new RegExp(
   'gi',
 );
 
+/** What a validator inspects. "does not check the request body" is about validation, not about access. */
+const VALIDATION_OBJECT = String.raw`(?:request|response|body|payload|input|schema|argument|arg|param|parameter|data|value|field|shape|format|type|content|query)`;
+/** Words that make a sentence about who may call a route. Deliberately wide; "user" is not here. */
+const ACCESS_WORD = String.raw`(?:(?:un)?auth\w*|log(?:ged)?[- ]?in|login|sign(?:ed)?[- ]?in|tokens?|jwts?|bearer|sessions?|permissions?|roles?|rbac|acls?|scopes?|privileges?|credentials?|api[- ]?keys?|passwords?|cookies?|guards?|sso|oauth\w*|access|identit\w*|callers?|clients?|admin\w*|owner\w*|ownership)`;
+
 /** Wording that says access is NOT restricted. Tested first, and removed before the next test. */
 const ASSERTS_PUBLIC: readonly RegExp[] = [
-  /\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:require|need|enforce|check|protected|guarded|secured|restricted|authenticated|gated)\w*[^.]*/i,
+  /\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:protected|guarded|secured|restricted|authenticated|gated)\w*[^.]*/i,
+  // "does not require/need/enforce/check ...". This stays broad on purpose: missing a real "needs no
+  // authentication" claim is the dangerous direction, so it is narrowed by a deny-list, not an
+  // allow-list. The one exclusion is a validator-style sentence, where what is not checked is
+  // plainly the request itself ("does not check the request body") and no access word appears later
+  // in the sentence. "does not check the request for authentication" is still a claim.
+  new RegExp(
+    String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:require|need|enforce|check)\w*\b` +
+      String.raw`(?!\s+(?:(?:the|its|any|an?|that|this|whether|if)\s+)*${VALIDATION_OBJECT}s?\b(?![^.]*\b${ACCESS_WORD}\b))[^.]*`,
+    'i',
+  ),
   /\b(?:needn't|need\s+not|doesn't\s+need|don't\s+need)\b[^.]*/i,
   /\b(?:requires?|needs?|has|have|with|performs?|applies|enforces?)\s+no\s+(?:auth\w*|log[- ]?in|login|tokens?|credentials?|guards?|session|api[- ]?keys?|permission\w*|access\s+control)\w*/i,
   /\bno\s+(?:auth\w*|log[- ]?in|login|tokens?|credentials?|guards?|session|api[- ]?keys?|permissions?)\s+(?:is\s+|are\s+)?(?:required|needed|necessary|enforced|checked|applied|declared)\b/i,

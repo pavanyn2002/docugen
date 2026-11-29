@@ -57,7 +57,9 @@ async function planOverview(context: PlanContext): Promise<UnitSpec | undefined>
     ...whole(await findReadmes(context)),
     ...whole(await findManifests(context)),
     ...whole(screenFiles),
-    ...whole(routerFiles(endpoints, 1)),
+    // Several routers, as the architecture page gets. One file made the overview describe one
+    // endpoint group and ask about the rest, which the extracted facts already list.
+    ...whole(routerFiles(endpoints, 3)),
   ];
 
   const groups = context.surfaces.filter((surface) => surface.kind === 'endpoint-group').map((surface) => surface.title);
