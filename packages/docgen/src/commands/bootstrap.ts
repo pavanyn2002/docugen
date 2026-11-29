@@ -28,6 +28,8 @@ export interface BootstrapCommandOptions {
   readonly limit?: number;
   /** Show what would run, and what it would cost, without calling a model. */
   readonly dryRun?: boolean;
+  /** Skip the second pass that re-checks every card statement. */
+  readonly noVerify?: boolean;
   readonly logger: Logger;
 }
 
@@ -130,6 +132,7 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     previous,
     ...(options.force === undefined ? {} : { force: options.force }),
     ...(options.limit === undefined ? {} : { maxSurfaces: options.limit }),
+    verify: options.noVerify !== true,
     logger: options.logger,
   });
 

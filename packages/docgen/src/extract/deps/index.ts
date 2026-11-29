@@ -20,7 +20,14 @@ import { compareStrings } from '../../util/sort.js';
  */
 /** Non-code imports: real in a bundler, but not edges in a module graph. */
 const ASSET_EXTENSION =
-  /\.(?:json|css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|md|txt|ya?ml|graphql|gql|wasm)$/i;
+  /\.(?:json|css|scss|sass|less|styl|pcss|postcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|md|mdx|txt|ya?ml|graphql|gql|wasm|html)$/i;
+
+/**
+ * Single-file components the graph does not parse. Importing one is an edge to
+ * a module the graph cannot see, not an unresolved import: on directus and koel
+ * these were 600 of 680 "unresolved" imports, burying the ones that matter.
+ */
+const COMPONENT_EXTENSION = /\.(?:vue|svelte|astro)$/i;
 
 export const depsExtractor: Extractor<ModuleEntry> = {
   id: 'deps',
@@ -48,6 +55,8 @@ export const depsExtractor: Extractor<ModuleEntry> = {
     }
 
     const fileSet = new Set(files);
+    let componentImports = 0;
+    const componentKinds = new Set<string>();
     const aliases = await loadPathAliases(context.root);
     const entries: ModuleEntry[] = [];
     const gaps: Gap[] = [];
@@ -71,7 +80,7 @@ export const depsExtractor: Extractor<ModuleEntry> = {
         // An aliased specifier looks external but points inside the repo.
         // Counting `@/lib/db` as a package called `@/lib` invents a dependency
         // that does not exist and drops a real edge from the import graph.
-        const isAliased = !isRelative && aliasCandidates(specifier, aliases).length > 0;
+        const isAliased = !isRelative && aliasCandidates(specifier, aliases, relative).length > 0;
 
         if (!isRelative && !isAliased) {
           // Trim a deep import to its package name: '@scope/pkg/sub' -> '@scope/pkg'.
@@ -81,6 +90,11 @@ export const depsExtractor: Extractor<ModuleEntry> = {
         // An imported stylesheet or image is not a module-graph edge, and
         // reporting it as unresolved would bury the imports that matter.
         if (ASSET_EXTENSION.test(specifier)) continue;
+        if (COMPONENT_EXTENSION.test(specifier)) {
+          componentImports += 1;
+          componentKinds.add((/\.(\w+)$/.exec(specifier)?.[1] ?? '').toLowerCase());
+          continue;
+        }
 
         const resolved = resolveImport(relative, specifier, fileSet, aliases);
         if (resolved === undefined) unresolved.push(specifier);
@@ -110,6 +124,16 @@ export const depsExtractor: Extractor<ModuleEntry> = {
         module: relative,
         imports: [...internal].sort(),
         externals: [...externals].sort(),
+      });
+    }
+
+    if (componentImports > 0) {
+      gaps.push({
+        extractor: 'deps',
+        kind: 'deps-component-files-not-read',
+        message:
+          `${componentImports} import(s) of ${[...componentKinds].sort().map((kind) => `.${kind}`).join(', ')} ` +
+          'components are not part of the module graph, which reads JavaScript and TypeScript files only.',
       });
     }
 

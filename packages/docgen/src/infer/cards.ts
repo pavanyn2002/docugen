@@ -18,9 +18,10 @@ import { redactSecrets } from '../privacy/redact.js';
 import type { EvidenceExcerpt } from './context.js';
 import type { FeatureCardBody } from './types.js';
 import { toPosix } from '../util/paths.js';
+import { VERIFY_PROMPT_VERSION, verifyStatements } from '../narrate/engine.js';
 
 /** Bumped whenever the prompt changes, so old cards are regenerated. */
-export const PROMPT_VERSION = 'feature-card.v2';
+export const PROMPT_VERSION = 'feature-card.v3';
 
 export interface InferOptions {
   readonly root: string;
@@ -40,6 +41,11 @@ export interface InferOptions {
   /** Stop after this many surfaces. Used by `--limit` to bound a first run. */
   readonly maxSurfaces?: number;
   readonly redactSecrets?: boolean;
+  /**
+   * Re-check every statement with a second model call, as `document` does.
+   * On by default; `bootstrap --no-verify` turns it off.
+   */
+  readonly verify?: boolean;
 }
 
 /**
@@ -80,7 +86,7 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       options.force !== true &&
       previous !== undefined &&
       previous.inputHash === inputHash &&
-      previous.promptVersion === PROMPT_VERSION
+      previous.promptVersion === cardPromptVersion(options.verify !== false)
     ) {
       cards.push({ ...previous, answered: surfaceAnswers.map((answer) => answer.questionId) });
       reused.push(surface.id);
@@ -147,15 +153,32 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       continue;
     }
 
+    // The second pass. On mealie, an independent review of 40 published card
+    // statements found 5 that overstated the code (a merge the code does not
+    // do, a 404 "with no detail" that has one, a field list missing a field it
+    // was shown). Cards never had the check the guide's units have.
+    let body = parsed.body;
+    if (options.verify !== false) {
+      const checked = await verifyCard(body, context, options);
+      if (!checked.ok) {
+        failures.push({ surfaceId: surface.id, slug: surface.slug, title: surface.title, reason: checked.reason });
+        continue;
+      }
+      body = checked.body;
+      if (checked.removed > 0) {
+        options.logger.info(`    verification: ${checked.removed} statement(s) removed as not supported by the excerpts`);
+      }
+    }
+
     cards.push({
       surfaceId: surface.id,
       slug: surface.slug,
       title: surface.title,
       kind: surface.kind,
-      body: parsed.body,
+      body,
       producedBy: options.backend.id,
       inputHash,
-      promptVersion: PROMPT_VERSION,
+      promptVersion: cardPromptVersion(options.verify !== false),
       answered: surfaceAnswers.map((answer) => answer.questionId),
     });
   }
@@ -165,6 +188,77 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
     failures: failures.sort((a, b) => compareStrings(a.slug, b.slug)),
     reused,
     backendId: options.backend.id,
+  };
+}
+
+/**
+ * The prompt identity a card is cached under. A verified card records the
+ * checker's prompt too, so turning verification on or off, or changing the
+ * checker, regenerates cards rather than reusing ones produced the other way.
+ */
+export function cardPromptVersion(verify: boolean): string {
+  return verify ? `${PROMPT_VERSION}+${VERIFY_PROMPT_VERSION}` : PROMPT_VERSION;
+}
+
+/**
+ * Keep only the statements the checker judges supported by the same excerpts.
+ * A rejected summary is replaced by the first confirmed behaviour statement; a
+ * card with nothing confirmed is not published. If the check cannot run, the
+ * card is not published either: an unchecked card was meant to be checked.
+ */
+async function verifyCard(
+  body: FeatureCardBody,
+  context: { readonly facts: string; readonly code: string },
+  options: InferOptions,
+): Promise<{ ok: true; body: FeatureCardBody; removed: number } | { ok: false; reason: string }> {
+  const lists = [body.userVisibleBehaviour, body.states, body.edgeCases];
+  const statements = [body.summary, ...lists.flat()];
+  const outcome = await verifyStatements({
+    facts: context.facts,
+    statements,
+    evidenceText: context.code,
+    backend: options.backend,
+    root: options.root,
+    timeoutMs: options.timeoutMs,
+    ...(options.model === undefined ? {} : { model: options.model }),
+    redactSecrets: options.redactSecrets !== false,
+  });
+  if (!outcome.ok) return { ok: false, reason: `Verification could not run: ${outcome.reason}` };
+
+  const supported = (n: number): boolean => outcome.verdicts.get(n)?.verdict === 'supported';
+  let n = 1;
+  const summaryKept = supported(n);
+  n += 1;
+  const keptLists = lists.map((list) =>
+    list.filter(() => {
+      const keep = supported(n);
+      n += 1;
+      return keep;
+    }),
+  );
+  const [behaviour = [], states = [], edgeCases = []] = keptLists;
+  const removed = statements.length - (summaryKept ? 1 : 0) - keptLists.reduce((sum, list) => sum + list.length, 0);
+
+  let summary = body.summary;
+  let userVisibleBehaviour = behaviour;
+  if (!summaryKept) {
+    const replacement = behaviour[0] ?? states[0] ?? edgeCases[0];
+    if (replacement === undefined) {
+      return { ok: false, reason: 'No statement on the card was confirmed by the verification pass.' };
+    }
+    summary = replacement;
+    if (behaviour[0] === replacement) userVisibleBehaviour = behaviour.slice(1);
+  }
+  return {
+    ok: true,
+    removed,
+    body: {
+      ...body,
+      summary,
+      userVisibleBehaviour,
+      states: summaryKept || behaviour.length > 0 ? states : states.filter((state) => state !== summary),
+      edgeCases: summaryKept || behaviour.length > 0 || states.length > 0 ? edgeCases : edgeCases.filter((edge) => edge !== summary),
+    },
   };
 }
 

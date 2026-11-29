@@ -163,3 +163,17 @@ collecting every `__tablename__` and `Table(...)`.
 | Endpoint guards matching | 0 of 175 guarded endpoints | 292 of 292 |
 | Tables | 69 of 69, plus 33 migration-stub copies | 69 of 69 |
 | Columns on model tables | 488 of 488 | 488 of 488 |
+
+immich-app/immich (NestJS, Kysely, 3,800 files) commits an OpenAPI spec that
+it generates from its running server: an exact list of every API operation.
+Its tables were checked against its 67 `@Table` declarations.
+
+| | 1.4.1 | 1.5.0 |
+|---|---|---|
+| Spec operations found at the exact path | 249 of 291, every path missing `/api` | 291 of 291 |
+| False duplicate-endpoint warnings | 13 | 0 |
+| Operations showing the global guard that protects them | 0 | all |
+| Tables | 0 (no gap) | 72 (all 67 `@Table` tables, plus 5 created by migrations; columns exact on those checked) |
+
+The 17 extra routes docgen lists are real: immich serves them outside `/api`
+or marks them `@ApiExcludeEndpoint()`, which keeps them out of its spec.

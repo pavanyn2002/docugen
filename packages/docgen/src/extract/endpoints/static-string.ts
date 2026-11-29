@@ -101,6 +101,16 @@ async function resolveExpression(
   }
 
   if (ts.isPropertyAccessExpression(expression)) {
+    // `RouteKey.Asset` where `enum RouteKey { Asset = 'assets' }`: immich names
+    // its controller prefixes this way.
+    if (ts.isIdentifier(expression.expression)) {
+      const member = await enumMemberInitializer(module, expression.expression.text, expression.name.text, context);
+      if (member !== undefined) {
+        const key = `${member.module.file}#${expression.expression.text}.${expression.name.text}`;
+        if (seen.has(key)) return undefined;
+        return evaluate(member.module, member.expression, context, new Set(seen).add(key), depth + 1);
+      }
+    }
     const root = await expressionInitializer(module, expression.expression, context, seen, depth + 1);
     if (root === undefined) return undefined;
     const property = objectProperty(root.expression, expression.name.text, root.module.source);
@@ -151,6 +161,44 @@ async function expressionInitializer(
   if (targetModule === undefined) return undefined;
   const targetExpression = exportedInitializer(targetModule.source, targetModule.bindings, target.exportedName);
   return targetExpression === undefined ? undefined : { module: targetModule, expression: unwrap(targetExpression) };
+}
+
+/** The initializer of `Name.Member` for an enum declared here or imported from a repository file. */
+async function enumMemberInitializer(
+  module: StaticModule,
+  enumName: string,
+  memberName: string,
+  context: Omit<Parameters<typeof evaluateStaticString>[0], 'module' | 'expression'>,
+): Promise<{ module: StaticModule; expression: ts.Expression } | undefined> {
+  const local = enumMember(module.source, enumName, memberName);
+  if (local !== undefined) return { module, expression: local };
+  if (module.bindings.imports.get(enumName) === undefined) return undefined;
+  const target = await resolveSymbolToFile({
+    fromFile: module.file,
+    symbol: enumName,
+    loadBindings: async (file) => (await context.loadModule(file))?.bindings,
+    files: context.files,
+    aliases: context.aliases,
+  });
+  if (target === undefined) return undefined;
+  const targetModule = await context.loadModule(target.file);
+  if (targetModule === undefined) return undefined;
+  const binding = targetModule.bindings.exports.get(target.exportedName);
+  const localName = binding?.kind === 'local' ? binding.localName : target.exportedName;
+  const found = enumMember(targetModule.source, localName, memberName);
+  return found === undefined ? undefined : { module: targetModule, expression: found };
+}
+
+function enumMember(source: ts.SourceFile, enumName: string, memberName: string): ts.Expression | undefined {
+  let found: ts.Expression | undefined;
+  walk(source, (node) => {
+    if (found !== undefined || !ts.isEnumDeclaration(node) || node.name.text !== enumName) return;
+    for (const member of node.members) {
+      const name = ts.isIdentifier(member.name) || ts.isStringLiteral(member.name) ? member.name.text : undefined;
+      if (name === memberName && member.initializer !== undefined) found = member.initializer;
+    }
+  });
+  return found;
 }
 
 function localInitializer(source: ts.SourceFile, name: string): ts.Expression | undefined {

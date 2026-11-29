@@ -58,7 +58,7 @@ export function resolveImport(
   if (relative !== undefined) return relative;
   if (specifier.startsWith('.')) return undefined;
 
-  for (const candidate of aliasCandidates(specifier, aliases)) {
+  for (const candidate of aliasCandidates(specifier, aliases, fromFile)) {
     const resolved = firstExisting(candidate, files);
     if (resolved !== undefined) return resolved;
   }

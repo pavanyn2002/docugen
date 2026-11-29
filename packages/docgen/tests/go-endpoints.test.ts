@@ -114,12 +114,12 @@ describe('Gin endpoint extraction', () => {
     expect(registrations[0]?.source.line).toBe(6);
   });
 
-  it('records Any() as a gap rather than inventing methods', async () => {
+  it('records Any() as one ALL endpoint rather than inventing methods', async () => {
     const result = await extractGoEndpoints({ root: FIXTURE, exclude: [] });
-    expect(result.entries.some((entry) => entry.path === '/api/admin/debug')).toBe(false);
-    const gap = result.gaps.find((item) => item.kind === 'go-route-any-method');
-    expect(gap?.source).toEqual({ file: 'main.go', line: 29 });
-    expect(gap?.message).toContain('/api/admin/debug');
+    const debug = result.entries.filter((entry) => entry.path === '/api/admin/debug');
+    expect(debug.map((entry) => entry.method)).toEqual(['ALL']);
+    expect(debug[0]?.source).toEqual({ file: 'main.go', line: 29 });
+    expect(result.gaps.some((item) => item.kind === 'go-route-any-method')).toBe(false);
   });
 
   it('records a computed path as a gap', async () => {
@@ -142,6 +142,7 @@ describe('Gin endpoint extraction', () => {
     const second = await extractGoEndpoints({ root: FIXTURE, exclude: [] });
     expect(second).toEqual(first);
     expect(first.entries.map((entry) => `${entry.method} ${entry.path}`)).toEqual([
+      'ALL /api/admin/debug',
       'DELETE /api/admin/users/:id',
       'GET /api/admin/files/*filepath',
       'GET /api/articles',
@@ -215,7 +216,7 @@ describe('other Go routers', () => {
     expect(result.entries[0]?.middleware).toEqual(['auth']);
   });
 
-  it('reads net/http method patterns and reports method-less ones', async () => {
+  it('reads net/http method patterns and documents method-less ones as ALL', async () => {
     const source = [
       'package main',
       'import "net/http"',
@@ -228,8 +229,8 @@ describe('other Go routers', () => {
     const { evaluateGoRoutes } = await import('../src/extract/endpoints/go-http.js');
     const analysis = analyseGoFile('main.go', source);
     const result = evaluateGoRoutes(analysis === undefined ? [] : [analysis]);
-    expect(result.entries.map((entry) => `${entry.method} ${entry.path}`)).toEqual(['GET /items/{id}']);
-    expect(result.gaps.map((gap) => gap.kind)).toEqual(['go-route-any-method']);
+    expect(result.entries.map((entry) => `${entry.method} ${entry.path}`).sort()).toEqual(['ALL /legacy', 'GET /items/{id}']);
+    expect(result.gaps).toEqual([]);
   });
 
   it('reports a registration call it cannot follow', async () => {

@@ -212,6 +212,14 @@ function fallsThrough(bucket: readonly EndpointEntry[]): boolean {
   return ordered.slice(0, -1).every((entry) => entry.requestConstrained === true);
 }
 
+/** True when the two registrations sit in different branches of the same if/else chain. */
+function exclusive(a: EndpointEntry, b: EndpointEntry): boolean {
+  const chainOf = (key: string): string => key.slice(0, key.lastIndexOf('#'));
+  return (a.exclusiveBranches ?? []).some((left) =>
+    (b.exclusiveBranches ?? []).some((right) => left !== right && chainOf(left) === chainOf(right)),
+  );
+}
+
 /**
  * Two handlers for the same method and final path inside one runtime can
  * compete. Registration order and middleware flow determine what executes.
@@ -229,7 +237,9 @@ export function resolveDuplicates(entries: readonly EndpointEntry[]): {
     else bucket.push(entry);
   }
   const duplicateGaps: Gap[] = [];
-  for (const bucket of byConflict.values()) {
+  for (const all of byConflict.values()) {
+    // Registrations that cannot both run (different branches of one if/else) do not compete.
+    const bucket = all.filter((entry) => all.some((other) => other !== entry && !exclusive(entry, other)));
     if (bucket.length < 2 || fallsThrough(bucket)) continue;
     const first = bucket[0] as EndpointEntry;
     const sites = bucket
@@ -283,7 +293,13 @@ function withOwnership(
     return {
       ...entry,
       ...(workspaces.length > 1 ? { workspace } : {}),
-      application: applicationScope(workspace, kind, workspace || '.'),
+      // A provider may already know the runtime application within the
+      // workspace (a Nest root module booted by NestFactory.create); keep it.
+      application: applicationScope(
+        workspace,
+        kind,
+        entry.application === undefined ? workspace || '.' : `${workspace || '.'} (${entry.application})`,
+      ),
       // A provider that could not establish where a router is mounted says so;
       // overwriting that would make an orphan route look resolved.
       finalPathResolved: entry.finalPathResolved ?? true,

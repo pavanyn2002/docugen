@@ -314,6 +314,7 @@ docgen bootstrap --force       # ignore the cache
 | `--dry-run` | Report surfaces and available backends. No model call, nothing written. |
 | `--limit <n>` | Only process the first N surfaces. |
 | `--force` | Regenerate every surface, even ones whose inputs are unchanged. |
+| `--no-verify` | Skip the second pass that re-checks every card statement. Halves the cost. |
 
 **Caching.** A surface is re-inferred only when its code or its recorded answers changed, or when the prompt version changed. Everything else is reused for free. This is what makes it affordable to run repeatedly.
 
@@ -321,6 +322,14 @@ A bounded run preserves cards and pages for live surfaces outside its limit.
 Failed targets lose their old generated card so a later `sync` cannot resurrect
 the failed result. Generated pages are synchronized from the complete live card
 set, and human answers are retained.
+
+**Verification.** As in `document`, a second model call is shown each card's
+statements and the same excerpts, and must judge each one supported. Anything it
+does not confirm is removed. If it rejects the summary, the first confirmed
+behaviour statement replaces it, and a card with nothing confirmed is not
+published. If the check cannot run, the card is not published either. Cards are
+cached under the writer's and the checker's prompt versions together, so turning
+`--no-verify` on or off regenerates them.
 
 **Grounding.** Before each call, Docugen starts at that surface in the static
 evidence graph and selects a deterministic, bounded neighborhood. Only
@@ -333,7 +342,9 @@ line number, or cites a line outside the transmitted excerpt.
 The disclosure immediately before a backend call reports its provider, model,
 prompt bytes, redactions, files, and graph node/edge counts. Prompt pack
 `feature-card.v2` introduced this contract, so cards produced by v1 are
-regenerated once on the next `bootstrap` run.
+regenerated once on the next `bootstrap` run. `feature-card.v3` (1.4.2) asks for
+every endpoint by its full mounted path, as the facts list it, rather than the
+path written in its router file; v2 cards are regenerated once for that.
 
 Note that the cache key does **not** include the backend, so switching from Codex to Claude will not regenerate on its own. Use `--force` if you want that.
 

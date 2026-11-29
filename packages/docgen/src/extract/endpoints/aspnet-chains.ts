@@ -300,3 +300,116 @@ export function enclosingFunction(
   }
   return best;
 }
+
+/**
+ * One branch of an `if / else if / else` chain. At most one branch of a chain
+ * runs each time the code around it does, so registrations in two different
+ * branches never both happen. bitwarden's util/Server/Startup.cs maps
+ * `GET /alive` in the first and in the last branch of one chain.
+ */
+export interface ExclusiveBranch {
+  /** Offset of the chain's first `if`: identifies the chain within its file. */
+  readonly chain: number;
+  readonly branch: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+const IF_HEAD = /(?<![\w@.])if\s*\(/g;
+const LOOP_HEAD = /(?<![\w@.])(?:for|foreach|while)\s*\(|(?<![\w@.])do\s*\{/g;
+
+/** The branches of every `if` chain in a masked file that has at least an `else`. */
+export function readExclusiveBranches(masked: string): readonly ExclusiveBranch[] {
+  // A chain inside a loop can take a different branch on each iteration, so its
+  // branches are not exclusive over the whole run; such chains are left out.
+  const loops: { start: number; end: number }[] = [];
+  LOOP_HEAD.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LOOP_HEAD.exec(masked)) !== null) {
+    const span = statementSpan(masked, match.index);
+    // A loop whose body cannot be delimited covers the rest of the file, conservatively.
+    loops.push({ start: match.index, end: span?.end ?? masked.length });
+  }
+
+  const branches: ExclusiveBranch[] = [];
+  IF_HEAD.lastIndex = 0;
+  while ((match = IF_HEAD.exec(masked)) !== null) {
+    const head = match.index;
+    // `else if` continues the chain read from its first `if`.
+    if (/\belse\s*$/.test(masked.slice(Math.max(0, head - 40), head))) continue;
+    if (loops.some((loop) => head > loop.start && head < loop.end)) continue;
+    const chain = readIfChain(masked, head);
+    if (chain !== undefined && chain.length >= 2) branches.push(...chain);
+  }
+  return branches;
+}
+
+function readIfChain(masked: string, head: number): ExclusiveBranch[] | undefined {
+  const chain: ExclusiveBranch[] = [];
+  let cursor = head;
+  for (;;) {
+    const condition = /^if\s*\(/.exec(masked.slice(cursor, cursor + 20));
+    let bodyFrom = cursor;
+    if (condition !== null) {
+      const close = matchingBracket(masked, cursor + condition[0].length - 1);
+      if (close === -1) return undefined;
+      bodyFrom = close + 1;
+    }
+    const body = statementSpan(masked, bodyFrom);
+    if (body === undefined) return undefined;
+    chain.push({ chain: head, branch: chain.length, start: body.start, end: body.end });
+    if (condition === null) return chain;
+    const otherwise = /^\s*else\b\s*/.exec(masked.slice(body.end, body.end + 200));
+    if (otherwise === null) return chain;
+    cursor = body.end + otherwise[0].length;
+  }
+}
+
+/**
+ * The span of the one statement that starts at `from` (after whitespace): a
+ * block, a control statement with its body, or a simple statement through its
+ * `;`. Undefined for anything this cannot delimit.
+ */
+function statementSpan(masked: string, from: number): { start: number; end: number } | undefined {
+  let start = from;
+  while (start < masked.length && /\s/.test(masked[start] as string)) start += 1;
+  if (masked[start] === '{') {
+    const close = matchingBracket(masked, start);
+    return close === -1 ? undefined : { start, end: close + 1 };
+  }
+  const head = masked.slice(start, start + 20);
+  const control = /^(if|for|foreach|while|lock|using|fixed)\s*\(/.exec(head);
+  if (control !== null) {
+    const close = matchingBracket(masked, start + control[0].length - 1);
+    if (close === -1) return undefined;
+    const body = statementSpan(masked, close + 1);
+    if (body === undefined) return undefined;
+    if (control[1] === 'if') {
+      const otherwise = /^\s*else\b/.exec(masked.slice(body.end, body.end + 200));
+      if (otherwise !== null) {
+        const alternative = statementSpan(masked, body.end + otherwise[0].length);
+        return alternative === undefined ? undefined : { start, end: alternative.end };
+      }
+    }
+    return { start, end: body.end };
+  }
+  if (/^do\b/.test(head)) {
+    const body = statementSpan(masked, start + 2);
+    const tail = body === undefined ? null : /^\s*while\s*\(/.exec(masked.slice(body.end, body.end + 200));
+    if (body === undefined || tail === null) return undefined;
+    const close = matchingBracket(masked, body.end + tail[0].length - 1);
+    const semicolon = close === -1 ? null : /^\s*;/.exec(masked.slice(close + 1));
+    return semicolon === null ? undefined : { start, end: close + 1 + semicolon[0].length };
+  }
+  if (/^(?:else|switch|try|catch|finally|case|default)\b/.test(head)) return undefined;
+  let depth = 0;
+  for (let index = start; index < masked.length; index += 1) {
+    const char = masked[index];
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') {
+      depth -= 1;
+      if (depth < 0) return undefined;
+    } else if (char === ';' && depth === 0) return { start, end: index + 1 };
+  }
+  return undefined;
+}

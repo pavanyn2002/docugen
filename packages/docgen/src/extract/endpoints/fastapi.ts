@@ -57,8 +57,15 @@ interface Registration {
   readonly handler?: string;
   /** `dependencies=[Depends(x)]` on the decorator, and `Security(x)` parameters. */
   readonly guards?: readonly string[];
+  /**
+   * Callables named in parameter `Depends(x)`. A guard only when the same
+   * callable is shown to be one elsewhere in the repository (see below).
+   */
+  readonly parameterDependencies?: readonly string[];
   /** `router.get("/x")(handler)`: only trusted on a router declared in the file. */
   readonly callStyle?: boolean;
+  /** The handler also carries an API-version decorator such as Polar's `@version(starting_from=...)`. */
+  readonly versionGated?: boolean;
 }
 
 interface RouterDecl {
@@ -118,6 +125,39 @@ const DECORATOR = /^[ \t]*@(\w+)\.(\w+)[ \t]*\(/gm;
 
 /** `router.get("/x")(handler)` — the decorator applied by hand. */
 const CALL_ROUTE = /^[ \t]*(\w+)\.(\w+)[ \t]*\(/gm;
+
+/**
+ * A decorator that picks the handler by the requested API version: Polar's
+ * `@version(starting_from=V2027_01)` (server/polar/kit/versioning.py), which a
+ * `VersionedAPIRoute` matches against the `Polar-Version` header. Read by its
+ * last name segment: `version`, `api_version`, `versioned`, or anything ending
+ * in `version`.
+ */
+const VERSION_DECORATOR = /^(?:\w*version|versioned)$/i;
+
+/**
+ * Names of the decorators stacked on the handler around the route decorator at
+ * `start`: the ones above it, and the ones between its closing bracket `end`
+ * and the `def` at `defStart`.
+ */
+function stackedDecorators(contents: string, start: number, end: number, defStart: number): readonly string[] {
+  const names: string[] = [];
+  for (const below of contents.slice(end, defStart).matchAll(/^[ \t]*@([\w.]+)/gm)) names.push(below[1] as string);
+  // Above: walk back over decorator lines and their bracketed continuations,
+  // stopping at a blank line or the end of whatever statement precedes them.
+  const lines = contents.slice(0, start).split('\n');
+  lines.pop();
+  const indent = /^[ \t]*/.exec(contents.slice(contents.lastIndexOf('\n', start - 1) + 1))?.[0].length ?? 0;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index] as string;
+    if (line.trim() === '') break;
+    const own = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+    const above = /^[ \t]*@([\w.]+)/.exec(line);
+    if (above !== null && own === indent) names.push(above[1] as string);
+    else if (own <= indent && !/^[ \t]*[)\]]/.test(line)) break;
+  }
+  return names;
+}
 
 const FASTAPI_IMPORT = /\bfrom\s+fastapi\b|\bimport\s+fastapi\b/;
 
@@ -287,12 +327,21 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     const handler = /^\s*(?:async[ \t]+)?def[ \t]+(\w+)/m.exec(after.replace(/^[^\n]*\n/, ''));
     const guards = new Set(dependencyGuards(`(${argumentText}`));
     const definition = /(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(/.exec(contents.slice(argsEnd));
+    const versionGated =
+      definition !== null &&
+      stackedDecorators(contents, match.index, argsEnd, argsEnd + definition.index).some((name) =>
+        VERSION_DECORATOR.test(name.split('.').pop() ?? ''),
+      );
+    const parameterDependencies = new Set<string>();
     if (definition !== null) {
       const paramsStart = argsEnd + definition.index + definition[0].length;
       const paramsEnd = closeOf(contents, paramsStart);
       const params = paramsEnd === undefined ? '' : contents.slice(paramsStart, paramsEnd - 1);
       for (const security of params.matchAll(/\bSecurity\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/g)) {
         guards.add(security[1] as string);
+      }
+      for (const dependency of params.matchAll(/\bDepends\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/g)) {
+        parameterDependencies.add(dependency[1] as string);
       }
     }
 
@@ -301,8 +350,12 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       method: verb.toUpperCase() as HttpMethod,
       routePath,
       ...(guards.size === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
+      ...(parameterDependencies.size === 0
+        ? {}
+        : { parameterDependencies: [...parameterDependencies].sort(compareStrings) }),
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
+      ...(versionGated ? { versionGated: true } : {}),
     });
   }
 
@@ -573,7 +626,24 @@ export async function extractFastApiEndpoints(args: {
     if (!changed) break;
   }
 
+  // Callables shown to be guards somewhere in the repository: in a
+  // `dependencies=[...]` list (a router, router class, include or decorator) or
+  // a `Security(...)` parameter. FastAPI's documented style for authentication,
+  // `user: User = Depends(get_current_user)`, then counts as a guard on that
+  // route; a parameter `Depends(get_db)` does not, as nothing shows `get_db`
+  // guarding anything. No name is guessed at.
+  const provenGuards = new Set<string>();
+  for (const analysis of analyses.values()) {
+    for (const decl of analysis.routers.values()) for (const guard of decl.guards ?? []) provenGuards.add(lastSegment(guard));
+    for (const include of analysis.includes) for (const guard of include.guards ?? []) provenGuards.add(lastSegment(guard));
+    for (const registration of analysis.registrations) {
+      for (const guard of registration.guards ?? []) provenGuards.add(lastSegment(guard));
+    }
+  }
+
   const entries: EndpointEntry[] = [];
+  // Per file, method and path: is any handler there version-gated, and which ones are not.
+  const versionGroups = new Map<string, { gated: boolean; fallbacks: number[] }>();
 
   for (const analysis of analyses.values()) {
     for (const registration of analysis.registrations) {
@@ -588,6 +658,11 @@ export async function extractFastApiEndpoints(args: {
 
       for (const prefix of [...new Set(effective)]) {
         const fullPath = joinPath(prefix, registration.routePath);
+        const groupKey = `${analysis.file}\u0000${registration.method}\u0000${fullPath}`;
+        const group = versionGroups.get(groupKey) ?? { gated: false, fallbacks: [] };
+        if (registration.versionGated === true) group.gated = true;
+        else group.fallbacks.push(entries.length);
+        versionGroups.set(groupKey, group);
         entries.push({
           id: `endpoint:${registration.method}:${fullPath}`,
           source: { file: analysis.file, line: registration.line },
@@ -601,15 +676,29 @@ export async function extractFastApiEndpoints(args: {
               ...(inheritedGuards.get(key(analysis.file, registration.variable)) ?? []),
               ...(analysis.routers.get(registration.variable)?.guards ?? []),
               ...(registration.guards ?? []),
+              ...(registration.parameterDependencies ?? []).filter((name) => provenGuards.has(lastSegment(name))),
             ]),
           ].sort(compareStrings),
           ...(tainted.has(key(analysis.file, registration.variable)) ? { finalPathResolved: false } : {}),
           ...(registration.handler === undefined
             ? {}
             : { handler: { file: analysis.file, line: registration.line } }),
+          // A versioned handler only matches the API versions it declares.
+          ...(registration.versionGated === true ? { requestConstrained: true } : {}),
         });
       }
     }
+  }
+
+  // The unversioned original of a versioned twin is gated too: Polar's
+  // finalize_versioned_routes gives the one fallback `overridden_versions`, so
+  // it stops matching the versions its twin serves, and refuses to start with
+  // two fallbacks. The pair never competes, whichever comes first in the file;
+  // two unversioned handlers on one path still do, and stay reported.
+  for (const group of versionGroups.values()) {
+    if (!group.gated || group.fallbacks.length !== 1) continue;
+    const index = group.fallbacks[0] as number;
+    entries[index] = { ...(entries[index] as EndpointEntry), requestConstrained: true };
   }
 
   return { found: true, entries, gaps };
@@ -802,6 +891,11 @@ class RouterClassResolver {
     }
     return this.sources.get(file);
   }
+}
+
+/** `deps.get_current_user` -> `get_current_user`; a call written as text is kept whole. */
+function lastSegment(name: string): string {
+  return /^[\w.]+$/.test(name) ? (name.split('.').pop() as string) : name;
 }
 
 /** `.routers.items` -> `.routers`, so a module import can be resolved. */

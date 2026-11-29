@@ -639,12 +639,14 @@ export function buildCli(): Command {
     .option('--force', 'regenerate every surface, even unchanged ones', false)
     .option('--limit <n>', 'only process the first N surfaces', (value: string) => Number(value))
     .option('--dry-run', 'report what would run, and which backends are available', false)
-    .action(async (commandOptions: { force?: boolean; limit?: number; dryRun?: boolean }) => {
+    .option('--no-verify', 'skip the second pass that re-checks every statement (halves the cost)')
+    .action(async (commandOptions: { force?: boolean; limit?: number; dryRun?: boolean; verify?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runBootstrapCommand({
         ...repositoryContext(globals),
         ...(commandOptions.limit === undefined ? {} : { limit: commandOptions.limit }),
         force: commandOptions.force === true,
+        noVerify: commandOptions.verify === false,
         dryRun: commandOptions.dryRun === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });

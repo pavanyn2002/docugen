@@ -187,6 +187,7 @@ function addEndpoints(builder: EvidenceGraphBuilder, result: EndpointsResult): v
         ...(endpoint.application === undefined ? {} : { application: endpoint.application }),
         ...(endpoint.finalPathResolved === undefined ? {} : { finalPathResolved: endpoint.finalPathResolved }),
         ...(endpoint.requestConstrained === undefined ? {} : { requestConstrained: endpoint.requestConstrained }),
+        ...(endpoint.exclusiveBranches === undefined ? {} : { exclusiveBranches: endpoint.exclusiveBranches }),
         params: endpoint.params,
         middleware: endpoint.middleware,
         ...(endpoint.specStatus === undefined ? {} : { specStatus: endpoint.specStatus }),

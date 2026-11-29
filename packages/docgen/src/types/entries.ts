@@ -69,6 +69,13 @@ export interface EndpointEntry extends EntryBase {
    * NestJS API `version`. Such routes do not compete with others on the same path.
    */
   readonly requestConstrained?: boolean;
+  /**
+   * The if/else branches the registration sits in, each as `<chain>#<branch>`.
+   * Two registrations in different branches of one chain never both run, so
+   * they do not compete (bitwarden's util/Server/Startup.cs maps `GET /alive`
+   * in the first and last branch of one chain).
+   */
+  readonly exclusiveBranches?: readonly string[];
   readonly method: HttpMethod;
   /** Full mounted path, with router prefixes resolved where statically knowable. */
   readonly path: string;

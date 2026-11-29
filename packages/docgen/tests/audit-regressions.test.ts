@@ -56,7 +56,7 @@ function initGit(root: string): void {
 function card(surfaceId = 'screen:/', slug = 'home', file = 'app/page.tsx'): FeatureCard {
   return {
     surfaceId, slug, title: slug, kind: 'screen', producedBy: 'fake', inputHash: 'old',
-    promptVersion: 'feature-card.v2', answered: [],
+    promptVersion: 'feature-card.v3', answered: [],
     body: { summary: { text: `The ${slug} page.`, evidence: [{ file, line: 1 }] },
       userVisibleBehaviour: [], states: [], edgeCases: [], unknowns: [] },
   };
@@ -177,7 +177,7 @@ describe('behavior cache lifecycle', () => {
     const backend = { id: 'fake', name: 'Fake', setupHint: '', isAvailable: async () => true,
       run: vi.fn(async () => ({ ok: true as const, text: JSON.stringify(home.body) })) };
     vi.spyOn(registry, 'resolveBackend').mockResolvedValue(backend);
-    await runBootstrapCommand({ cwd: root, limit: 1, force: true, logger });
+    await runBootstrapCommand({ cwd: root, limit: 1, force: true, noVerify: true, logger });
     expect(backend.run).toHaveBeenCalledTimes(1);
     expect((await loadCards(root)).has('screen:/orders')).toBe(true);
     await expect(fs.stat(path.join(root, 'docs/generated/behaviour/orders.md'))).resolves.toBeDefined();
@@ -190,7 +190,7 @@ describe('behavior cache lifecycle', () => {
     await syncGenerated({ config: await loadConfig({ root }), logger });
     vi.spyOn(registry, 'resolveBackend').mockResolvedValue({ id: 'fake', name: 'Fake', setupHint: '', isAvailable: async () => true,
       run: async () => ({ ok: false, reason: 'test failure' }) });
-    await runBootstrapCommand({ cwd: root, force: true, logger });
+    await runBootstrapCommand({ cwd: root, force: true, noVerify: true, logger });
     expect((await loadCards(root)).size).toBe(0);
     await expect(runCheckCommand({ cwd: root, logger })).resolves.toBeUndefined();
   });
