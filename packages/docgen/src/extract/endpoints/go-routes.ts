@@ -432,15 +432,13 @@ export function evaluateGoRouteGraph(
         registerHandle(call, receiverState);
         continue;
       }
+      // Gin/Echo `Any(path, h)` and Fiber `All(path, h)` answer every method:
+      // one `ALL` endpoint, as Express's `app.all()` is documented. Reporting
+      // only a gap dropped PhotoPrism's `/livez`, `/health`, `/robots.txt` and
+      // `/.well-known/*` from the docs (internal/server/routes_*.go).
       if ((call.name === 'Any' || call.name === 'All') && receiverState !== undefined) {
-        const literal = call.args[0] === undefined ? undefined : constants.evaluate(text(call.args[0]), analysis, { helpers: true })?.value;
-        gap(
-          'go-route-any-method',
-          `${call.receiver ?? ''}.${call.name}(${literal === undefined ? '...' : `"${joinPath(receiverState.prefix, literal)}"`}) ` +
-            'answers every HTTP method, so it is not listed as individual endpoints.',
-          analysis,
-          call.nameStart,
-        );
+        const pathArg = call.args[0];
+        if (pathArg !== undefined) emit(call, receiverState, 'ALL', pathArg, call.args.slice(1));
         continue;
       }
       if (state === undefined && !followRegistration(call)) evaluateInCallOrder(call);
@@ -739,7 +737,8 @@ export function evaluateGoRouteGraph(
       const routerState = receiverState ?? (registersOnDefaultMux ? defaultMux() : undefined);
       const first = call.args[0];
       if (routerState === undefined || first === undefined) return;
-      const literal = pathOf(call, first);
+      const firstValue = pathValue(call, first);
+      const literal = firstValue?.value;
 
       // Gin `Handle("GET", "/p", h)`, chi `Method("GET", "/p", h)`, Echo `Add("GET", "/p", h)`.
       const second = call.args[1];
@@ -773,13 +772,9 @@ export function evaluateGoRouteGraph(
       }
       // `mux.Handle("/api/", http.StripPrefix("/api", api))` mounts another mux.
       if (second !== undefined && mountsHandler(call, routerState, second)) return;
-      gap(
-        'go-route-any-method',
-        `${call.receiver ?? ''}.${call.name}("${joinPath(routerState.prefix, literal)}") declares no HTTP method and answers all of them, ` +
-          'so it is not listed as individual endpoints.',
-        analysis,
-        call.nameStart,
-      );
+      // No method in the pattern: chi's and net/http's `HandleFunc("/p", h)`
+      // answer every method, documented as one `ALL` endpoint like `Any`.
+      pushRoute(call, routerState, 'ALL', literal, call.args.slice(1), firstValue?.viaHelper ?? false);
     }
 
     /** True when the handler argument is itself a router, mounted with or without `StripPrefix`. */

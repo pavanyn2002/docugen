@@ -59,6 +59,8 @@ interface Registration {
   readonly guards?: readonly string[];
   /** `router.get("/x")(handler)`: only trusted on a router declared in the file. */
   readonly callStyle?: boolean;
+  /** The handler also carries an API-version decorator such as Polar's `@version(starting_from=...)`. */
+  readonly versionGated?: boolean;
 }
 
 interface RouterDecl {
@@ -118,6 +120,39 @@ const DECORATOR = /^[ \t]*@(\w+)\.(\w+)[ \t]*\(/gm;
 
 /** `router.get("/x")(handler)` — the decorator applied by hand. */
 const CALL_ROUTE = /^[ \t]*(\w+)\.(\w+)[ \t]*\(/gm;
+
+/**
+ * A decorator that picks the handler by the requested API version: Polar's
+ * `@version(starting_from=V2027_01)` (server/polar/kit/versioning.py), which a
+ * `VersionedAPIRoute` matches against the `Polar-Version` header. Read by its
+ * last name segment: `version`, `api_version`, `versioned`, or anything ending
+ * in `version`.
+ */
+const VERSION_DECORATOR = /^(?:\w*version|versioned)$/i;
+
+/**
+ * Names of the decorators stacked on the handler around the route decorator at
+ * `start`: the ones above it, and the ones between its closing bracket `end`
+ * and the `def` at `defStart`.
+ */
+function stackedDecorators(contents: string, start: number, end: number, defStart: number): readonly string[] {
+  const names: string[] = [];
+  for (const below of contents.slice(end, defStart).matchAll(/^[ \t]*@([\w.]+)/gm)) names.push(below[1] as string);
+  // Above: walk back over decorator lines and their bracketed continuations,
+  // stopping at a blank line or the end of whatever statement precedes them.
+  const lines = contents.slice(0, start).split('\n');
+  lines.pop();
+  const indent = /^[ \t]*/.exec(contents.slice(contents.lastIndexOf('\n', start - 1) + 1))?.[0].length ?? 0;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index] as string;
+    if (line.trim() === '') break;
+    const own = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+    const above = /^[ \t]*@([\w.]+)/.exec(line);
+    if (above !== null && own === indent) names.push(above[1] as string);
+    else if (own <= indent && !/^[ \t]*[)\]]/.test(line)) break;
+  }
+  return names;
+}
 
 const FASTAPI_IMPORT = /\bfrom\s+fastapi\b|\bimport\s+fastapi\b/;
 
@@ -287,6 +322,11 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     const handler = /^\s*(?:async[ \t]+)?def[ \t]+(\w+)/m.exec(after.replace(/^[^\n]*\n/, ''));
     const guards = new Set(dependencyGuards(`(${argumentText}`));
     const definition = /(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(/.exec(contents.slice(argsEnd));
+    const versionGated =
+      definition !== null &&
+      stackedDecorators(contents, match.index, argsEnd, argsEnd + definition.index).some((name) =>
+        VERSION_DECORATOR.test(name.split('.').pop() ?? ''),
+      );
     if (definition !== null) {
       const paramsStart = argsEnd + definition.index + definition[0].length;
       const paramsEnd = closeOf(contents, paramsStart);
@@ -303,6 +343,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       ...(guards.size === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
+      ...(versionGated ? { versionGated: true } : {}),
     });
   }
 
@@ -574,6 +615,8 @@ export async function extractFastApiEndpoints(args: {
   }
 
   const entries: EndpointEntry[] = [];
+  // Per file, method and path: is any handler there version-gated, and which ones are not.
+  const versionGroups = new Map<string, { gated: boolean; fallbacks: number[] }>();
 
   for (const analysis of analyses.values()) {
     for (const registration of analysis.registrations) {
@@ -588,6 +631,11 @@ export async function extractFastApiEndpoints(args: {
 
       for (const prefix of [...new Set(effective)]) {
         const fullPath = joinPath(prefix, registration.routePath);
+        const groupKey = `${analysis.file}\u0000${registration.method}\u0000${fullPath}`;
+        const group = versionGroups.get(groupKey) ?? { gated: false, fallbacks: [] };
+        if (registration.versionGated === true) group.gated = true;
+        else group.fallbacks.push(entries.length);
+        versionGroups.set(groupKey, group);
         entries.push({
           id: `endpoint:${registration.method}:${fullPath}`,
           source: { file: analysis.file, line: registration.line },
@@ -607,9 +655,22 @@ export async function extractFastApiEndpoints(args: {
           ...(registration.handler === undefined
             ? {}
             : { handler: { file: analysis.file, line: registration.line } }),
+          // A versioned handler only matches the API versions it declares.
+          ...(registration.versionGated === true ? { requestConstrained: true } : {}),
         });
       }
     }
+  }
+
+  // The unversioned original of a versioned twin is gated too: Polar's
+  // finalize_versioned_routes gives the one fallback `overridden_versions`, so
+  // it stops matching the versions its twin serves, and refuses to start with
+  // two fallbacks. The pair never competes, whichever comes first in the file;
+  // two unversioned handlers on one path still do, and stay reported.
+  for (const group of versionGroups.values()) {
+    if (!group.gated || group.fallbacks.length !== 1) continue;
+    const index = group.fallbacks[0] as number;
+    entries[index] = { ...(entries[index] as EndpointEntry), requestConstrained: true };
   }
 
   return { found: true, entries, gaps };
