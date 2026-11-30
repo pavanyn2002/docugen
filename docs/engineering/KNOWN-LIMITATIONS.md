@@ -1,0 +1,56 @@
+# Known limitations
+
+These limits hold at the version in [BASELINE.md](BASELINE.md). Limits of an
+individual framework reader (for example, which Spring or Rails constructs
+become gaps) are listed in
+[supported-stacks.md § Known limits of the readers](../supported-stacks.md#known-limits-of-the-readers)
+and are not repeated here. This page covers limits that cut across readers.
+
+Each item says whether the run reports it, because an unreported limit is
+worse than a reported one.
+
+## Analysis
+
+| Limit | Reported in the run? |
+|---|---|
+| **Static analysis only.** Routes registered at runtime (for example a loop over models calling `register()`, or netbox's `get_model_urls`) cannot be seen. | Partly: a registration call the reader recognises but cannot evaluate becomes a gap. A fully dynamic one is invisible. |
+| **Heuristic readers for Python, Java, Kotlin, Go, Ruby, PHP and C#.** They are pattern matchers over comment-stripped source, not parsers, so unusual formatting can be missed. | Rows are marked `~heuristic` (low certainty). A missed declaration is not reported. |
+| **Framework versions are not detected.** A reader matches syntax, not a version range. Support for a version means only that the syntax that version uses was tested. See [FRAMEWORK-COMPATIBILITY.md](FRAMEWORK-COMPATIBILITY.md). | No. |
+| **Request and response shapes are names, not structures.** `api.md` names the DTO, zod schema or model; it does not expand its fields. | Not applicable. The output never claims fields. |
+| **Guards are what the code declares.** A guard applied by a reverse proxy, a gateway or framework configuration outside the source (for example Spring Security `HttpSecurity` chains) is not seen. A NestJS `@Public()` decorator that a global guard interprets is not interpreted. | No. An endpoint can show no guard while being protected elsewhere, or show a global guard it is exempt from. |
+| **GraphQL, tRPC, gRPC, WebSocket and SignalR APIs are not read.** | Yes: they are listed as recognised but not read when detected. |
+| **Configuration is names only.** Values from `.env` files are never read. Defaults are recorded only when they are literal fallbacks in code and the name is not secret-shaped. | Not applicable. |
+| **The module graph covers JavaScript and TypeScript only.** | Yes: `modules.mmd` is empty for other languages. |
+
+## Drift detection
+
+| Limit | Reported? |
+|---|---|
+| `snapshot.json` has to be committed before `docgen diff --base <ref>` can compare against `<ref>`. A repository that upgrades has nothing to compare against until its first `sync` with this version is committed. | Yes: `snapshot-missing-at-base`, with the remedy. |
+| A renamed guard (`auth` to `requireAuth`) is reported as one removed and one added. The tool cannot prove the two are equivalent. | Yes, both changes are listed. |
+| Shapes are compared by name. Changing the fields inside `CreateOrderDto` without renaming it is not a contract change in the snapshot. | No. |
+| Consumers outside the repository (other services calling a removed endpoint) are not known. | No. |
+| Classifications such as `breaking` are rules over the extracted facts (see `src/drift/diff.ts`), not proof of client impact. | Not applicable. |
+
+## Security
+
+| Limit | Reported? |
+|---|---|
+| **A `docgen.config.{ts,mts,mjs,js,cjs}` in the analyzed repository is executed** (through `jiti`) to load configuration. Analyzing an untrusted repository that contains one runs its code. `docgen.config.json` is parsed, never executed. | No. Roadmap item 2. |
+| Code defaults for configuration are recorded only when the name is not secret-shaped (`src/privacy/redact-keys.ts`) **and** the value has a plainly benign shape: a boolean, small number, short lowercase word, local URL or plain path (`src/privacy/benign.ts`). A real secret that is a short lowercase word, under an innocuous name, written as a literal fallback in code, would still be rendered in `config.md` and `snapshot.json`. | No. |
+| The AI lane sends source excerpts to whatever backend is configured. It is off by default and never runs from `extract`, `sync`, `check` or `diff`. | Yes: the commands that call a model say so in `--help`. |
+
+## Performance
+
+| Limit | Reported? |
+|---|---|
+| The whole repository is held in memory during a run. The largest measured run (getsentry/sentry, about 23,000 files) peaked at 3.3 GB resident (measured, see BENCHMARKS.md). That is close to Node's default heap limit on some machines. Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | No progress indicator for the extraction phase. |
+| `extract`, `check` and `sync` re-read the whole repository on every run. Incremental partitions exist only for `docgen index`. | No. |
+
+## Packaging
+
+| Limit | Reported? |
+|---|---|
+| The unscoped npm name `docugen` belongs to an unrelated package. `npx docugen …` downloads and runs that package, not this one. The correct invocation is `npx @pavanyn/docugen …` or, once installed, `npx docgen …`. | No. Roadmap item 3. |
+| `tree-sitter` and `tree-sitter-python` are native addons. On a platform without a prebuilt binary, installing needs a C++ toolchain. | npm prints the build error. |
+| `typescript` (23 MB) is a runtime dependency, because JS/TS sources are parsed with the compiler API. | Not applicable. |

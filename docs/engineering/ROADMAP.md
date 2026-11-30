@@ -1,0 +1,182 @@
+# Engineering roadmap
+
+The ten most important weaknesses found while establishing the
+[baseline](BASELINE.md), ranked, with the fix chosen for each. Rank combines
+correctness, reliability, security, performance and user impact against the
+V1 acceptance criteria. Effort is a rough size (S = hours, M = a day or two,
+L = a week). Status is updated as work lands; nothing is marked done until its
+tests pass.
+
+The direction is fixed: a lightweight, local-first CLI. No servers, databases,
+accounts or mandatory AI. The optional lanes (MCP, AI, governance) stay as they
+are, but get no new investment until the core is reliable.
+
+| # | Weakness | Area | Severity | Effort | Status |
+|---|---|---|---|---|---|
+| 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done, unreleased** (semantic snapshot and `docgen diff`) |
+| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | planned (needs a maintainer decision, see below) |
+| 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | next |
+| 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | planned |
+| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | planned |
+| 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | planned |
+| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
+| 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | benchmark first |
+| 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | planned |
+| 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | planned |
+
+## 1. Semantic drift detection — done (unreleased)
+
+**Finding.** In a controlled test (Express fixture: one guard removed, one
+endpoint removed, one environment variable added), `docgen check` reported
+"7 file(s) would change". It listed `jobs.md`, `schema.md` and
+`tech-stack.md`, none of which had changed content. It never said that
+`DELETE /orders/:orderId` lost its `auth` middleware.
+
+**Root cause.** `check` compares bytes of rendered pages. Every page's front
+matter carries the fingerprint of the whole evidence graph, so any change
+anywhere marks every page as changed. Nothing compared the facts.
+
+**Fix.**
+- `docs/generated/snapshot.json` is a normalized model with one entity per
+  line, no line numbers and no configuration values. `sync` writes it next to
+  the pages.
+- `diffSnapshots` compares two snapshots by identity and classifies each
+  change as `breaking`, `security`, `additive` or `info`.
+- `check` now explains stale pages with that list.
+- `docgen diff [--base <ref>] [--fail-on breaking,security]` compares the
+  working tree with the snapshot committed at a revision, or two snapshot
+  files.
+
+Tests in `tests/semantic-drift.test.ts` cover the cases that matter.
+Comment-only and line-move edits produce zero changes. Each modification kind
+is classified as expected, secrets stay out of the snapshot, `--fail-on` works,
+and a missing snapshot at the base is reported.
+
+**Remaining.** See [KNOWN-LIMITATIONS.md § Drift detection](KNOWN-LIMITATIONS.md#drift-detection).
+Item 6 removes the page churn that still makes the file-level list noisy.
+
+## 2. Repository config files are executed
+
+**Finding.** `config/load.ts` imports `docgen.config.{ts,mts,mjs,js,cjs}` with
+`jiti`, which runs it. Running Docugen on an untrusted repository that ships
+such a file executes that repository's code. That breaks the rule "never
+execute analyzed code", and the threat model does not mention it.
+
+**Options.**
+- (a) Require explicit trust: execute a JS/TS config only when it is named
+  with `--config` or when `DOCGEN_TRUST_CONFIG=1` is set. Otherwise stop with
+  a clear error that suggests `docgen.config.json`.
+- (b) Keep the current default, and add `--no-config-exec` for CI and for
+  running on someone else's code.
+
+Option (a) is safer. It breaks repositories that rely on a TS config, so it
+needs a migration note and probably a major version. **Decision needed from the
+maintainer.** Until then, document the behaviour (done here and in
+KNOWN-LIMITATIONS) and add (b), which breaks nothing.
+
+## 3. `npx docugen` resolves to someone else's package
+
+**Finding.** `npm view docugen` shows an unrelated package
+(`docugen@0.0.0`, "Opionated blazing-fast documentation generator"). Anyone who
+types `npx docugen extract` (including from this project's own product brief)
+downloads and executes it. The docs mostly use `npx @pavanyn/docugen`, which is
+correct.
+
+**Fix.**
+- Add `docugen` as a second `bin` name, so `npx docugen` works wherever the
+  package is installed (npx prefers a local bin).
+- Add a prominent note in the README and getting-started.
+- Add a test that every documented `npx` invocation is scoped.
+
+## 4. No reproducible accuracy suite
+
+**Finding.** Accuracy on real repositories is real: 292/292 mealie endpoints,
+guards and columns; 291/291 immich spec operations. But it is measured by
+scripts kept outside the repository. One of those scripts was itself out of date
+(it ignored guards inherited through `include_router`) and reported 251/292
+until it was replaced. A regression in a reader would not be caught by CI.
+
+**Fix.** Commit a `bench/` directory with:
+- a manifest of public repositories pinned to commits;
+- the AST-only truth scripts (they parse and never import or execute the
+  target);
+- a runner that prints precision and recall per extractor.
+
+Run it manually or nightly. It needs network to clone, so it is not part of the
+offline unit suite. Record results in BENCHMARKS.md.
+
+## 5. Guard reporting
+
+**Finding.** Guards are reported as declared in code. A global NestJS guard is
+shown on every route even where a `@Public()` decorator exempts the route.
+Spring Security `HttpSecurity` chains are not read at all. Either way, the
+Middleware column can be wrong about access control, which is the
+security-relevant fact users look for.
+
+**Fix.** Read per-route exemption metadata for NestJS (`SetMetadata` /
+`@Public`-style decorators that the global guard checks). Report
+out-of-source security configuration as a gap ("access control is configured in
+`SecurityConfig.java`; not interpreted") instead of showing nothing.
+
+## 6. Page churn from a global fingerprint
+
+**Finding.** Every page's front matter has `evidence_fingerprint` for the whole
+graph, so any change rewrites every page and every pull request touches all of
+them.
+
+**Fix.** Fingerprint each page's own inputs. Expect a one-time rewrite of
+every page on upgrade, noted in the changelog.
+
+## 7. Heuristic readers
+
+**Finding.** Six languages are read by pattern matching (marked low
+certainty). It holds up on the measured repositories, but unusual formatting
+(decorators split across lines in unexpected ways, string concatenation in
+paths) is where misses come from, and a miss produces no gap.
+
+**Fix.** Python first. `tree-sitter-python` is already a dependency and already
+used for Django. Move FastAPI and Flask decorator reading onto the syntax tree,
+keep the mealie and polar results as the regression bar, and only then
+consider other languages.
+
+## 8. Large repositories
+
+**Measured.**
+- getsentry/sentry (about 23,000 files) is the largest measured run. See
+  [BENCHMARKS.md](BENCHMARKS.md).
+- polarsource/polar peaks at about 1 GB.
+- Every `check` re-reads the whole repository.
+- There is no progress output during extraction.
+
+**Plan.**
+- Profile where the sentry run spends time and memory before changing anything.
+- Add phase-level progress on stderr.
+- Consider incremental extraction only if profiling shows that re-reading
+  dominates.
+
+## 9. Command sprawl
+
+**Finding.** `docgen --help` lists 30 commands. The core of a lightweight CLI
+is `extract`, `sync`, `check` and `diff`, and new users cannot tell them from
+`pilot`, `fleet`, `legacy` or `walkthrough`.
+
+**Fix.** Group help output into core, AI (costs money) and advanced. Remove
+nothing.
+
+## 10. Dev-dependency advisories
+
+**Finding.** `npm audit` reports 0 issues in production dependencies, and 5 in
+dev dependencies: vitest (moderate), @vitest/mocker (moderate) and
+mermaid → katex (low). They affect only contributors running tests.
+
+**Fix.** Upgrade within the same majors where npm offers a fix, then re-run
+the suite.
+
+## Later, on demand
+
+These are recorded as extension points, not V1 work:
+- GraphQL and tRPC readers.
+- Multi-repository analysis.
+- A GitHub App.
+- Enterprise policy packs.
+- A hosted dashboard.
