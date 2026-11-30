@@ -51,6 +51,6 @@ worse than a reported one.
 
 | Limit | Reported? |
 |---|---|
-| The unscoped npm name `docugen` belongs to an unrelated package. `npx docugen …` downloads and runs that package, not this one. The correct invocation is `npx @pavanyn/docugen …` or, once installed, `npx docgen …`. | No. Roadmap item 3. |
+| The unscoped npm name `docugen` belongs to an unrelated package. On a machine where `@pavanyn/docugen` is not installed, `npx docugen …` downloads and runs that package. Where it is installed (a project dependency), `npx docugen` and `npx docgen` both run this CLI. To run without installing, use `npx @pavanyn/docugen …`. | The README says so. |
 | `tree-sitter` and `tree-sitter-python` are native addons. On a platform without a prebuilt binary, installing needs a C++ toolchain. | npm prints the build error. |
 | `typescript` (23 MB) is a runtime dependency, because JS/TS sources are parsed with the compiler API. | Not applicable. |

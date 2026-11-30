@@ -15,7 +15,7 @@ are, but get no new investment until the core is reliable.
 |---|---|---|---|---|---|
 | 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done, unreleased** (semantic snapshot and `docgen diff`) |
 | 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | planned (needs a maintainer decision, see below) |
-| 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | next |
+| 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done, unreleased** (bin alias, docs, CI and test guard); the name itself is not ours |
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | planned |
 | 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | planned |
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | planned |
@@ -83,10 +83,16 @@ downloads and executes it. The docs mostly use `npx @pavanyn/docugen`, which is
 correct.
 
 **Fix.**
-- Add `docugen` as a second `bin` name, so `npx docugen` works wherever the
-  package is installed (npx prefers a local bin).
-- Add a prominent note in the README and getting-started.
-- Add a test that every documented `npx` invocation is scoped.
+- **Done.** Added `docugen` as a second `bin` name, so `npx docugen` runs this
+  CLI wherever `@pavanyn/docugen` is installed (npx prefers a local bin).
+  The packed-artifact CI job asserts `npx --no-install docugen --version`.
+- **Done.** The README now says that the unscoped name is unrelated.
+- **Done.** `tests/package-bin.test.ts` fails if user-facing docs ever tell
+  someone to run the unscoped package.
+- **Not solvable in code:** on a machine *without* the package,
+  `npx docugen` still fetches the unrelated package. Only owning the npm name
+  would change that (an npm name dispute, or publishing under it). That is the
+  maintainer's call.
 
 ## 4. No reproducible accuracy suite
 

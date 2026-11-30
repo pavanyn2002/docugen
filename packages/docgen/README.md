@@ -124,7 +124,7 @@ JavaScript and TypeScript are read from the compiler's syntax tree. The other la
 
 ## Monorepos
 
-Use the scoped name, `npx @pavanyn/docugen ...`; the unscoped-looking `pavanyn/docugen` is npm's GitHub shorthand, not this package.
+Use the scoped name, `npx @pavanyn/docugen ...`. Two look-alikes are not this package: `pavanyn/docugen` is npm's GitHub shorthand, and the unscoped `docugen` on npm is an unrelated project, so `npx docugen` on a machine without this package installed downloads and runs that one. Once `@pavanyn/docugen` is a dependency of the project, `npx docgen` and `npx docugen` both run the installed copy.
 
 ```bash
 cd company-platform

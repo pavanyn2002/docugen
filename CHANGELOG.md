@@ -35,6 +35,12 @@ All notable changes to Docugen are documented here.
   architecture, a ranked roadmap, framework compatibility, test strategy,
   benchmarks and known limitations.
 
+- **`docugen` is now also a command name**, alongside `docgen`. The unscoped
+  npm name `docugen` belongs to an unrelated package, so `npx docugen` used to
+  fetch and run that package even inside a project that had this one
+  installed. Installed, both names now run this CLI. Without an install, use
+  `npx @pavanyn/docugen`; the README explains why.
+
 ### Upgrade note
 
 The first `docgen check` after upgrading reports

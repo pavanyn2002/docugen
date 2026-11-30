@@ -59,11 +59,11 @@ _None detected in this repository._
 
 | Tool | Kind | Version | Source |
 | --- | --- | --- | --- |
-| TypeScript | Compiler | `^5.9.3` | [packages/docgen/package.json:58](../../packages/docgen/package.json#L58) |
+| TypeScript | Compiler | `^5.9.3` | [packages/docgen/package.json:59](../../packages/docgen/package.json#L59) |
 | npm / Yarn workspaces | Monorepo tool | _not stated_ | [package.json](../../package.json) |
 | npm | Package manager | _not stated_ | [package-lock.json](../../package-lock.json) |
-| Playwright | Test runner | `>=1.50.0 <2` | [packages/docgen/package.json:72](../../packages/docgen/package.json#L72) |
-| Vitest | Test runner | `^4.1.10` | [packages/docgen/package.json:69](../../packages/docgen/package.json#L69) |
+| Playwright | Test runner | `>=1.50.0 <2` | [packages/docgen/package.json:73](../../packages/docgen/package.json#L73) |
+| Vitest | Test runner | `^4.1.10` | [packages/docgen/package.json:70](../../packages/docgen/package.json#L70) |
 
 ## Runtime and infrastructure
 
