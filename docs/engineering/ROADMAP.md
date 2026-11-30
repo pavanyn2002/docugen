@@ -18,7 +18,7 @@ are, but get no new investment until the core is reliable.
 | 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done, unreleased** (bin alias, docs, CI and test guard); the name itself is not ours |
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | planned |
 | 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | planned |
-| 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | planned |
+| 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
 | 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
 | 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | benchmark first |
 | 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | planned |
@@ -53,7 +53,7 @@ is classified as expected, secrets stay out of the snapshot, `--fail-on` works,
 and a missing snapshot at the base is reported.
 
 **Remaining.** See [KNOWN-LIMITATIONS.md § Drift detection](KNOWN-LIMITATIONS.md#drift-detection).
-Item 6 removes the page churn that still makes the file-level list noisy.
+Item 6 (done) removed the page churn that made the file-level list noisy.
 
 ## 2. Repository config files are executed
 
@@ -135,8 +135,13 @@ out-of-source security configuration as a gap ("access control is configured in
 graph, so any change rewrites every page and every pull request touches all of
 them.
 
-**Fix.** Fingerprint each page's own inputs. Expect a one-time rewrite of
-every page on upgrade, noted in the changelog.
+**Done.** `evidence_fingerprint` is now the SHA-256 of the page's own content,
+with that line left out (`scopePageFingerprint` in `render/markdown.ts`). It is
+applied wherever pages are produced (`renderAll`, `writeAll`,
+`computeExpectedFiles` and the behaviour writer), and it is idempotent, so
+`extract`, `sync` and `check` agree. `tests/page-fingerprint.test.ts` removes one
+guard and asserts that only `api.md` and `snapshot.json` change. Upgrading
+rewrites every page once.
 
 ## 7. Heuristic readers
 

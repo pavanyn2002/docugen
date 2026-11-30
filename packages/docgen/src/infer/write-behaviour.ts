@@ -6,6 +6,7 @@ import type { SurfaceAnswers } from '../questions/store.js';
 import { BEHAVIOUR_DIR, renderBehaviourIndex, renderBehaviourPage } from './behaviour.js';
 import type { FeatureCard } from './types.js';
 import { assertGeneratedTargets, isGeneratedFile } from '../util/generated.js';
+import { scopePageFingerprint } from '../render/markdown.js';
 
 export interface WriteBehaviourArgs {
   readonly root: string;
@@ -44,14 +45,14 @@ export async function writeBehaviourPages(args: WriteBehaviourArgs): Promise<rea
     expected.add(`${card.slug}.md`);
     await fs.writeFile(
       path.join(args.root, relative),
-      normalise(
+      scopePageFingerprint(normalise(
         renderBehaviourPage({
           card,
           answers: args.answers.get(card.surfaceId),
           context: args.context,
           outDir: args.outDir,
         }),
-      ),
+      )),
       'utf8',
     );
     written.push(relative);
@@ -60,14 +61,14 @@ export async function writeBehaviourPages(args: WriteBehaviourArgs): Promise<rea
   const indexPath = `${args.outDir}/${BEHAVIOUR_DIR}.md`;
   await fs.writeFile(
     path.join(args.root, indexPath),
-    normalise(
+    scopePageFingerprint(normalise(
       renderBehaviourIndex({
         cards: args.cards,
         answers: args.answers,
         context: args.context,
         outDir: args.outDir,
       }),
-    ),
+    )),
     'utf8',
   );
   written.push(indexPath);

@@ -48,10 +48,20 @@ All notable changes to Docugen are documented here.
   `docgen.config.json`. Use it on repositories you do not trust. The default is
   unchanged, so existing typed configs keep working.
 
+### Changed
+
+- **A change rewrites only the pages it affects.** Every page's
+  `evidence_fingerprint` used to be the hash of the whole evidence graph, so
+  any change rewrote every generated page, and pull requests carried noise
+  diffs in `jobs.md` and `schema.md` for a route change. The fingerprint is now
+  the SHA-256 of the page's own content (with that line left out). It is still a
+  content hash, never a commit hash.
+
 ### Upgrade note
 
 The first `docgen check` after upgrading reports
-`missing docs/generated/snapshot.json` and fails. Run `docgen sync` once and
+`missing docs/generated/snapshot.json`, and every page as changed (its
+fingerprint is now per page), and fails. Run `docgen sync` once and
 commit the result. Until a snapshot is committed on the base branch,
 `docgen diff --base <branch>` stops with `snapshot-missing-at-base` and says
 so. It does not report an empty comparison.

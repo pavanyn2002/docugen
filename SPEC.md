@@ -122,7 +122,7 @@ docs/generated/
 Requirements for all generated output:
 
 - Deterministic. Running twice on unchanged evidence produces byte-identical files. Sort everything; never emit wall-clock timestamps. Feature dates come separately from the Git history of their evidence files.
-- Front matter on every file: `generated: true`, `engine_version`, `evidence_fingerprint`, `confidence: verified`. A commit hash cannot describe a file contained in that same commit without creating perpetual drift, so provenance uses the SHA-256 of the canonical extracted evidence instead.
+- Front matter on every file: `generated: true`, `engine_version`, `evidence_fingerprint`, `confidence: verified`. A commit hash cannot describe a file contained in that same commit without creating perpetual drift, so provenance uses a SHA-256 of extracted evidence instead: since the post-1.5.3 roadmap work, the evidence that page renders (the page with that line left out), so an unrelated change does not rewrite every page.
 - A `<!-- docgen:generated -->` header comment warning against hand-editing.
 - Mermaid emitted as `.mmd` text so it diffs in PRs and renders in GitHub and Notion.
 - Every entry links back to `path/to/file.ts:42` so a reader can verify any claim in one click.

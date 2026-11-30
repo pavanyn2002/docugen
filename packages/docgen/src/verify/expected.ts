@@ -15,6 +15,7 @@ import { buildMatrix } from '../trace/matrix.js';
 import { renderTestCasesPage, renderTraceabilityPage } from '../trace/render.js';
 import type { RunResult } from '../pipeline.js';
 import { compareStrings } from '../util/sort.js';
+import { scopePageFingerprints } from '../render/markdown.js';
 import { toPosix } from '../util/paths.js';
 import { computeGovernanceFiles } from '../governance/expected.js';
 import { assertGeneratedPath, isGeneratedFile } from '../util/generated.js';
@@ -156,7 +157,9 @@ export async function computeExpectedFiles(run: RunResult, options: { readonly w
     );
   }
 
-  return files.sort((a, b) => compareStrings(a.path, b.path));
+  // Every producer above stamps the same front matter; scope its fingerprint
+  // to each page here, once, so `check` and `sync` agree with `extract`.
+  return scopePageFingerprints(files).sort((a, b) => compareStrings(a.path, b.path));
 }
 
 export type DriftKind = 'missing' | 'changed' | 'orphaned';

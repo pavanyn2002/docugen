@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { GenerationContext, SourceRef, TrustLane } from '../types/core.js';
 
@@ -45,6 +46,40 @@ export function renderFrontMatter(meta: PageMeta): string {
     '',
   );
   return lines.join('\n');
+}
+
+const FINGERPRINT_LINE = /^evidence_fingerprint: sha256:[0-9a-f]{64}$/m;
+
+/**
+ * Scope a page's `evidence_fingerprint` to the page itself.
+ *
+ * Every page used to carry the SHA-256 of the whole evidence graph, so any
+ * change anywhere rewrote every page: a pull request that removed one guard
+ * touched `jobs.md` and `schema.md` too, and reviewers learned to ignore the
+ * generated diff. The fingerprint is now the SHA-256 of the page's own content
+ * (with this line left out), so a page changes exactly when what it states
+ * changes. It is still a content hash, never a commit hash, so the page can be
+ * committed in the commit it describes.
+ *
+ * Idempotent, because the line itself is excluded: applying it twice gives
+ * the same bytes. Files without the line are returned unchanged.
+ */
+export function scopePageFingerprint(contents: string): string {
+  const text = contents.replace(/\r\n/g, '\n');
+  if (!text.startsWith('---\n')) return contents;
+  const end = text.indexOf('\n---\n', 4);
+  if (end < 0) return contents;
+  const match = FINGERPRINT_LINE.exec(text.slice(0, end));
+  if (match === null) return contents;
+  const before = text.slice(0, match.index);
+  const after = text.slice(match.index + match[0].length);
+  const hash = createHash('sha256').update(before).update(after).digest('hex');
+  return `${before}evidence_fingerprint: sha256:${hash}${after}`;
+}
+
+/** Apply {@link scopePageFingerprint} to every generated page in a batch. */
+export function scopePageFingerprints<T extends { readonly path: string; readonly contents: string }>(files: readonly T[]): T[] {
+  return files.map((file) => (file.path.endsWith('.md') ? { ...file, contents: scopePageFingerprint(file.contents) } : file));
 }
 
 /** Escape a value for use inside a markdown table cell. */
