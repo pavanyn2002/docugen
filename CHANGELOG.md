@@ -63,6 +63,11 @@ All notable changes to Docugen are documented here.
 
 ### Changed
 
+- **`docgen --help` is grouped.** The 31 commands are listed under four
+  headings: Core (no model, no network, no cost), AI mode, Evidence graph and
+  coding agents, and Advanced. `extract`, `sync`, `check` and `diff` come
+  first. No command was removed or renamed.
+
 - **A change rewrites only the pages it affects.** Every page's
   `evidence_fingerprint` used to be the hash of the whole evidence graph, so
   any change rewrote every generated page, and pull requests carried noise

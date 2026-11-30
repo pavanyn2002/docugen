@@ -21,7 +21,7 @@ are, but get no new investment until the core is reliable.
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
 | 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
 | 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | benchmark first |
-| 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | planned |
+| 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done, unreleased** |
 | 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | planned |
 
 ## 1. Semantic drift detection — done (unreleased)
@@ -187,8 +187,12 @@ consider other languages.
 is `extract`, `sync`, `check` and `diff`, and new users cannot tell them from
 `pilot`, `fleet`, `legacy` or `walkthrough`.
 
-**Fix.** Group help output into core, AI (costs money) and advanced. Remove
-nothing.
+**Done.** `docgen --help` groups commands into four sections: core (no model,
+no network), AI mode, evidence graph and agents, and advanced. Nothing was
+removed or renamed, and subcommand help is unchanged. A command left out of
+`HELP_GROUPS` still appears, under "Other". `tests/cli-help-groups.test.ts`
+checks that every command appears exactly once and that the group list names
+no command that does not exist.
 
 ## 10. Dev-dependency advisories
 

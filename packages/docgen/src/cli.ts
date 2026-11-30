@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Command, Option } from 'commander';
+import { Command, Help, Option } from 'commander';
 import { colors, configureColors, resolveColorEnabled } from './util/colors.js';
 import { runExtractCommand } from './commands/extract.js';
 import { runReportCommand } from './commands/report.js';
@@ -93,6 +93,46 @@ function collectOption(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
+/**
+ * Top-level commands grouped for `--help`. Thirty-odd commands in one flat list
+ * hid the four a new user needs. A command missing from this list is still
+ * shown, under "Other", so adding one can never make it disappear from help.
+ */
+export const HELP_GROUPS: readonly (readonly [string, readonly string[]])[] = [
+  ['Core (static analysis only: no model, no network, no cost)', ['extract', 'sync', 'check', 'diff', 'report', 'impact', 'init', 'doctor', 'status']],
+  ['AI mode (bootstrap, document and audit-docs call a model; the others manage its questions)', ['bootstrap', 'document', 'audit-docs', 'ask', 'answer', 'triage']],
+  ['Evidence graph and coding agents', ['index', 'query', 'explain', 'path', 'mcp', 'session']],
+  ['Advanced: governance, workflow and fleet', ['feature', 'plan', 'change', 'handoff', 'trace', 'policy', 'walkthrough', 'legacy', 'migrate', 'pilot', 'security', 'fleet']],
+];
+
+/** The root help, with the command list replaced by the groups above. */
+function groupedRootHelp(cmd: Command, helper: Help): string {
+  const flat = Help.prototype.formatHelp.call(helper, cmd, helper);
+  const marker = '\nCommands:\n';
+  const at = flat.indexOf(marker);
+  if (at < 0) return flat;
+  const termWidth = helper.padWidth(cmd, helper);
+  const helpWidth = helper.helpWidth ?? 80;
+  const item = (sub: Command): string => {
+    const term = helper.subcommandTerm(sub);
+    const description = helper.subcommandDescription(sub);
+    const full = description === '' ? term : `${term.padEnd(termWidth + 2)}${description}`;
+    return helper.wrap(full, helpWidth - 2, termWidth + 2).replace(/^/gm, '  ');
+  };
+  const visible = helper.visibleCommands(cmd);
+  const byName = new Map(visible.map((sub) => [sub.name(), sub]));
+  const placed = new Set<string>();
+  const sections: string[] = [];
+  for (const [title, names] of HELP_GROUPS) {
+    const members = names.map((name) => byName.get(name)).filter((sub): sub is Command => sub !== undefined);
+    for (const sub of members) placed.add(sub.name());
+    if (members.length > 0) sections.push(`${title}:\n${members.map(item).join('\n')}`);
+  }
+  const rest = visible.filter((sub) => !placed.has(sub.name()));
+  if (rest.length > 0) sections.push(`Other:\n${rest.map(item).join('\n')}`);
+  return `${flat.slice(0, at)}\n${sections.join('\n\n')}\n`;
+}
+
 export function buildCli(): Command {
   const program = new Command();
 
@@ -112,7 +152,11 @@ export function buildCli(): Command {
     .option('--no-color', 'disable ANSI colour')
     .option('--color', 'force ANSI colour')
     .option('--no-config-exec', 'never execute a JS/TS docgen config; use docgen.config.json (also DOCGEN_NO_CONFIG_EXEC=1)')
-    .showHelpAfterError();
+    .showHelpAfterError()
+    .configureHelp({
+      // Only the root command's list is grouped; subcommand help is unchanged.
+      formatHelp: (cmd, helper) => (cmd.parent === null ? groupedRootHelp(cmd, helper) : Help.prototype.formatHelp.call(helper, cmd, helper)),
+    });
 
   // A JS/TS config is evaluated as a module, which runs code from the analyzed
   // repository. The flag is carried in the environment so every command, and
