@@ -14,6 +14,7 @@ technology `ok` or `gap`, and writes the gaps at the top of
 |---|---|
 | **Screens** (`routes.md`) | Next.js App Router and Pages Router, React Router |
 | **API endpoints** (`api.md`) | **JavaScript / TypeScript:** Express, Fastify, Koa, Hono, NestJS, Next.js route handlers and Pages API, Vercel functions. **Python:** FastAPI, Flask, Django urlconfs, Django REST Framework routers and generic views. **Java / Kotlin:** Spring MVC controllers. **Go:** Gin, Echo, Fiber, chi, `net/http` method patterns. **Ruby:** Rails routes. **PHP:** Laravel routes. **C#:** ASP.NET Core controllers and minimal APIs. Plus a cross-check against any OpenAPI or Swagger file. |
+| **API operations** (`api.md`, method `QUERY` / `MUTATION` / `SUBSCRIPTION`) | **tRPC:** router trees across files, `mergeRouters`, procedures declared in their own file; guards from the procedure builder (`protectedProcedure`) and `.use(...)`. **GraphQL:** schema files (`.graphql`, `.gql`, `.graphqls` incl. gqlgen) and `gql` template literals; NestJS / type-graphql code-first resolvers; Strawberry (incl. strawberry-django) and Graphene. Guards from directives, `@UseGuards` / `@Authorized`, `permission_classes`, and resolver decorators. |
 | **Database schema** (`schema.md`) | Prisma, Drizzle, Knex migrations, MikroORM, Mongoose, TypeORM, Sequelize, SQL migrations (DDL), Django models, SQLAlchemy (declarative, 2.0 typed, Flask-SQLAlchemy, Core `Table`), SQLModel, JPA entities, GORM structs, Rails `db/schema.rb`, Laravel migrations, EF Core |
 | **Background jobs** (`jobs.md`) | BullMQ, Bull, Agenda, node-cron, node-schedule, AMQP consumers, Celery tasks and beat schedules, RQ, APScheduler, Spring `@Scheduled` and Kafka / RabbitMQ / JMS / SQS listeners, Rails ActiveJob / Sidekiq and `whenever` schedules, Laravel queued jobs and scheduler, .NET hosted services and Hangfire, GitHub Actions schedules, Vercel and platform cron manifests |
 | **Configuration** (`config.md`) | Environment variables read from JavaScript, TypeScript and Python source, and declared in `.env.example`-style files (names only, never values) |
@@ -45,7 +46,7 @@ it as "verify once" rather than "trust blindly".
 If your repository uses one of these, docgen says so in its output and the
 matching page will be incomplete:
 
-- **Web and API:** hapi, tRPC, GraphQL servers, MedusaJS, TanStack Router,
+- **Web and API:** hapi, MedusaJS, TanStack Router,
   Vue Router / Nuxt, Angular, SvelteKit, Remix, Starlette / Litestar / Sanic /
   aiohttp / Tornado, gorilla/mux, Sinatra, Symfony, Quarkus / Micronaut, Ktor,
   Actix / Axum / Rocket / Warp
@@ -66,6 +67,9 @@ framework.
   on an interface, `@Embedded` columns and `@JoinTable` join tables are
   reported as gaps, not documented. Kotlin entities whose properties are in the
   primary constructor are not read.
+  Access rules in a Spring Security `HttpSecurity` / `SecurityFilterChain`
+  configuration are not interpreted; a `spring-security-config-not-read` gap
+  points at it, so an empty guard column is not read as "unprotected".
 - **Go:** a call is treated as a route only when its receiver is proven to be
   a router. Routes registered in a loop, or through a router the reader cannot
   follow, are listed with a gap and without their mount prefix.

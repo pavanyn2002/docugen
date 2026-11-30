@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+/**
+ * Accuracy suite: run docgen on pinned public repositories and compare what it
+ * extracted with independent ground truth.
+ *
+ *   node bench/run.mjs [--only mealie] [--cache <dir>] [--cli <path to dist/cli.js>] [--json]
+ *
+ * Needs network (to clone), git and python3. Safety:
+ * - Targets are cloned into the cache directory and never built, installed or run.
+ * - docgen runs with --no-config-exec, so no config file from a target executes.
+ * - Truth scripts are this repository's own files, run with `python3 -I`; they
+ *   parse the target with Python's `ast` and never import it.
+ *
+ * Exit code 1 when any measured value is below the manifest's minimum.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+  const index = args.indexOf(name);
+  return index === -1 ? fallback : args[index + 1];
+};
+const only = option('--only');
+const cache = path.resolve(option('--cache', path.join(os.tmpdir(), 'docugen-bench')));
+const cli = path.resolve(option('--cli', path.join(here, '..', 'packages', 'docgen', 'dist', 'cli.js')));
+const asJson = args.includes('--json');
+const OUT_DIR = 'docs/docugen-bench';
+
+const manifest = JSON.parse(fs.readFileSync(path.join(here, 'manifest.json'), 'utf8'));
+const log = (message) => { if (!asJson) process.stderr.write(`${message}\n`); };
+const run = (command, argv, cwd) => execFileSync(command, argv, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** Clone (shallow, at the pinned commit) once; reuse afterwards. */
+function checkout(repo) {
+  const dir = path.join(cache, repo.name);
+  if (!fs.existsSync(path.join(dir, '.git'))) {
+    fs.mkdirSync(dir, { recursive: true });
+    run('git', ['init', '-q'], dir);
+    run('git', ['remote', 'add', 'origin', repo.url], dir);
+  }
+  const head = (() => { try { return run('git', ['rev-parse', 'HEAD'], dir).trim(); } catch { return ''; } })();
+  if (head !== repo.commit) {
+    log(`  fetching ${repo.name}@${repo.commit.slice(0, 12)}`);
+    run('git', ['fetch', '-q', '--depth', '1', 'origin', repo.commit], dir);
+    run('git', ['-c', 'advice.detachedHead=false', 'checkout', '-q', '--force', repo.commit], dir);
+  }
+  return dir;
+}
+
+function extract(dir) {
+  const started = Date.now();
+  run(process.execPath, [cli, '--no-config-exec', '--cwd', dir, '--quiet', 'extract', '--out', OUT_DIR], dir);
+  const seconds = (Date.now() - started) / 1000;
+  const snapshot = JSON.parse(fs.readFileSync(path.join(dir, OUT_DIR, 'snapshot.json'), 'utf8'));
+  return { snapshot, seconds };
+}
+
+function truth(check, dir) {
+  const [script, ...rest] = check.truth;
+  const argv = ['-I', path.join(here, 'truth', script), ...(script === 'openapi_operations.py' ? [path.join(dir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
+  return JSON.parse(run('python3', argv, here));
+}
+
+const normalisePath = (value) => value.replace(/:(\w+)\??/g, '{}').replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '') || '/';
+const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
+
+function measureEndpoints(snapshot, expected, check) {
+  const extracted = Object.values(snapshot.endpoints ?? {})
+    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles));
+  const got = new Map();
+  for (const facts of extracted) got.set(`${facts.method} ${normalisePath(facts.path)}`, facts);
+  const want = new Map(expected.map((item) => [`${item.method} ${normalisePath(item.path)}`, item]));
+  const matched = [...want.keys()].filter((key) => got.has(key));
+  const result = {
+    'endpoints.truth': want.size,
+    'endpoints.extracted': got.size,
+    'endpoints.matched': matched.length,
+    'endpoints.precision': ratio(matched.length, got.size),
+    'endpoints.recall': ratio(matched.length, want.size),
+    missing: [...want.keys()].filter((key) => !got.has(key)).slice(0, 10),
+    unexpected: [...got.keys()].filter((key) => !want.has(key)).slice(0, 10),
+  };
+  if (check.measure.includes('guards')) {
+    const exact = matched.filter((key) => {
+      const a = [...(want.get(key).guards ?? [])].sort().join('\0');
+      const b = [...got.get(key).guards].sort().join('\0');
+      return a === b;
+    });
+    result['guards.exact'] = ratio(exact.length, matched.length);
+    result.guardMismatches = matched.filter((key) => !exact.includes(key)).slice(0, 10);
+  }
+  return result;
+}
+
+function measureColumns(snapshot, expected) {
+  const tables = new Map(Object.values(snapshot.tables ?? {}).map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
+  let truthColumns = 0;
+  let found = 0;
+  let extractedOnTruthTables = 0;
+  let tablesFound = 0;
+  const differences = [];
+  for (const [table, columns] of Object.entries(expected.tables)) {
+    truthColumns += columns.length;
+    const got = tables.get(table);
+    if (got === undefined) continue;
+    tablesFound += 1;
+    extractedOnTruthTables += got.size;
+    const hit = columns.filter((column) => got.has(column)).length;
+    found += hit;
+    if (hit !== columns.length || got.size !== columns.length) {
+      differences.push({ table, missing: columns.filter((column) => !got.has(column)), extra: [...got].filter((column) => !columns.includes(column)) });
+    }
+  }
+  return {
+    'tables.truth': Object.keys(expected.tables).length,
+    'tables.recall': ratio(tablesFound, Object.keys(expected.tables).length),
+    'columns.truth': truthColumns,
+    'columns.precision': ratio(found, extractedOnTruthTables),
+    'columns.recall': ratio(found, truthColumns),
+    differences: differences.slice(0, 10),
+  };
+}
+
+const report = [];
+let failed = false;
+for (const repo of manifest.repositories) {
+  if (only !== undefined && repo.name !== only) continue;
+  log(`${repo.name} (${repo.stack})`);
+  const dir = checkout(repo);
+  const { snapshot, seconds } = extract(dir);
+  log(`  extracted in ${seconds.toFixed(1)}s`);
+  for (const check of repo.checks) {
+    const expected = truth(check, dir);
+    const measured = check.kind === 'sqlalchemy-columns'
+      ? measureColumns(snapshot, expected)
+      : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
+    const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));
+    if (below.length > 0) failed = true;
+    report.push({ repository: repo.name, commit: repo.commit, check: check.kind, seconds, measured, below });
+    for (const [key, value] of Object.entries(measured)) {
+      if (typeof value === 'number') log(`  ${check.kind} ${key.padEnd(20)} ${Number.isInteger(value) ? value : value.toFixed(4)}${check.minimum[key] === undefined ? '' : `  (minimum ${check.minimum[key]})`}`);
+    }
+    for (const [key, minimum] of below) log(`  BELOW MINIMUM ${key}: ${measured[key]} < ${minimum}`);
+    for (const key of ['missing', 'unexpected', 'guardMismatches', 'differences']) {
+      if (Array.isArray(measured[key]) && measured[key].length > 0) log(`  ${key}: ${JSON.stringify(measured[key])}`);
+    }
+  }
+}
+if (asJson) process.stdout.write(`${JSON.stringify({ ok: !failed, report }, null, 2)}\n`);
+process.exit(failed ? 1 : 0);

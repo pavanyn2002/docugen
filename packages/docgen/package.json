@@ -1,6 +1,6 @@
 {
   "name": "@pavanyn/docugen",
-  "version": "1.5.3",
+  "version": "1.6.0",
   "description": "Deterministic codebase documentation engine. Extracts what the code proves; never states what it cannot verify.",
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,8 @@
     "node": ">=20.11.0"
   },
   "bin": {
-    "docgen": "./dist/cli.js"
+    "docgen": "./dist/cli.js",
+    "docugen": "./dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -62,11 +63,11 @@
   "devDependencies": {
     "@types/node": "^20.17.12",
     "@types/picomatch": "^3.0.2",
-    "@vitest/coverage-v8": "^4.1.10",
+    "@vitest/coverage-v8": "^4.1.12",
     "jsdom": "^25.0.1",
     "mermaid": "^11.16.1",
     "playwright": "1.63.0",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
     "playwright": ">=1.50.0 <2"

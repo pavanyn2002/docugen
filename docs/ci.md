@@ -89,6 +89,29 @@ The fix is always the same:
 docgen sync && git add docs/ && git commit -m "docs: sync"
 ```
 
+When pages are stale, `check` also prints what changed semantically, for
+example "DELETE /orders/:orderId lost `auth`". It does this by comparing the
+committed `snapshot.json` with the current code.
+
+## Gating on what changed: `docgen diff`
+
+`check` fails whenever the docs are stale. To fail a pull request on the *kind*
+of change instead (a removed endpoint, a dropped guard), compare against the
+base branch's committed snapshot:
+
+```yaml
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the base revision must exist locally
+      - run: npx --yes @pavanyn/docugen diff --base "origin/${{ github.base_ref }}" --fail-on security
+```
+
+`--fail-on` takes `breaking`, `security`, `additive`, `info` or `any`. `--json`
+gives the change list for a bot comment. The base branch needs a committed
+`docs/generated/snapshot.json` (written by `docgen sync` since this version);
+until then the command stops with `snapshot-missing-at-base`. See
+[`docgen diff`](commands.md#docgen-diff) for the classification rules.
+
 ## Strict mode
 
 ```bash

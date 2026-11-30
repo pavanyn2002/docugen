@@ -1,4 +1,4 @@
-import { EvidenceGraphBuilder } from './builder.js';
+import { compareGaps, EvidenceGraphBuilder } from './builder.js';
 import { EVIDENCE_GRAPH_SCHEMA_VERSION } from './types.js';
 import type { EvidenceGraph, GraphEdge, GraphNode, GraphProvenance } from './types.js';
 import type { Gap } from '../types/core.js';
@@ -119,9 +119,7 @@ export function partitionEvidenceGraph(
         ...partition,
         nodes: partition.nodes.sort((a, b) => compareStrings(a.id, b.id)),
         edges: partition.edges.sort((a, b) => compareStrings(a.id, b.id)),
-        gaps: partition.gaps.sort(
-          (a, b) => compareStrings(a.extractor, b.extractor) || compareStrings(a.kind, b.kind),
-        ),
+        gaps: partition.gaps.sort(compareGaps),
       })),
   };
 }
@@ -149,46 +147,69 @@ function nodeFiles(graph: EvidenceGraph): ReadonlyMap<string, ReadonlySet<string
   return result;
 }
 
-/** Files whose assertions depend on facts owned by another file. */
-function reverseDependencies(graph: EvidenceGraph): ReadonlyMap<string, ReadonlySet<string>> {
+/**
+ * Indexes for "which files depend on facts owned by file T": a file owns the
+ * nodes whose evidence it appears in, and the files of an edge's source node
+ * depend on the files of its target node.
+ *
+ * The relation used to be materialised in full, every (source file, target
+ * file) pair of every edge. A hub node such as `package:react` carries
+ * evidence from thousands of importing files, so on getsentry/sentry that was
+ * hundreds of millions of pairs: about 4 GB of heap and 46 seconds to decide
+ * that 2 of 11,122 partitions needed rebuilding. The same relation is now
+ * walked on demand from three small indexes, only from the files reached.
+ */
+interface DependencyIndex {
+  readonly nodesByFile: ReadonlyMap<string, readonly string[]>;
+  readonly filesByNode: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly sourcesByTarget: ReadonlyMap<string, readonly string[]>;
+}
+
+function dependencyIndex(graph: EvidenceGraph): DependencyIndex {
   const filesByNode = nodeFiles(graph);
-  const dependants = new Map<string, Set<string>>();
+  const nodesByFile = new Map<string, string[]>();
+  for (const [node, files] of filesByNode) {
+    for (const file of files) {
+      const list = nodesByFile.get(file);
+      if (list === undefined) nodesByFile.set(file, [node]);
+      else list.push(node);
+    }
+  }
+  const sourcesByTarget = new Map<string, string[]>();
   for (const edge of graph.edges) {
-    const sources = filesByNode.get(edge.from) ?? new Set<string>();
-    const targets = filesByNode.get(edge.to) ?? new Set<string>();
-    for (const target of targets) {
-      for (const source of sources) {
-        if (source === target) continue;
-        const values = dependants.get(target) ?? new Set<string>();
-        values.add(source);
-        dependants.set(target, values);
+    const list = sourcesByTarget.get(edge.to);
+    if (list === undefined) sourcesByTarget.set(edge.to, [edge.from]);
+    else list.push(edge.from);
+  }
+  return { nodesByFile, filesByNode, sourcesByTarget };
+}
+
+/** Files depending on `target` in one graph: the files of every edge source pointing at a node `target` owns. */
+function dependantsOf(index: DependencyIndex, target: string, visit: (file: string) => void): void {
+  for (const node of index.nodesByFile.get(target) ?? []) {
+    for (const source of index.sourcesByTarget.get(node) ?? []) {
+      for (const file of index.filesByNode.get(source) ?? []) {
+        if (file !== target) visit(file);
       }
     }
   }
-  return dependants;
 }
 
 function invalidationClosure(
   changed: ReadonlySet<string>,
   graphs: readonly EvidenceGraph[],
 ): ReadonlySet<string> {
-  const combined = new Map<string, Set<string>>();
-  for (const graph of graphs) {
-    for (const [target, sources] of reverseDependencies(graph)) {
-      const values = combined.get(target) ?? new Set<string>();
-      for (const source of sources) values.add(source);
-      combined.set(target, values);
-    }
-  }
+  const indexes = graphs.map(dependencyIndex);
   const affected = new Set(changed);
   const queue = [...changed];
-  while (queue.length > 0) {
-    const target = queue.shift();
-    if (target === undefined) continue;
-    for (const dependant of combined.get(target) ?? []) {
-      if (affected.has(dependant)) continue;
-      affected.add(dependant);
-      queue.push(dependant);
+  for (let next = 0; next < queue.length; next += 1) {
+    const target = queue[next] as string;
+    for (const index of indexes) {
+      dependantsOf(index, target, (dependant) => {
+        if (affected.has(dependant)) return;
+        affected.add(dependant);
+        queue.push(dependant);
+      });
     }
   }
   affected.add(GLOBAL_GRAPH_PARTITION);

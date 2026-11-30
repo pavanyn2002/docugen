@@ -34,5 +34,7 @@ conflicts, unsupported future versions, and interrupted-write recovery.
 
 Generated Markdown does not use a mutable schema record. Its front matter
 contains `engine_version` plus a SHA-256 `evidence_fingerprint`; regeneration is
-the upgrade path. The fingerprint describes canonical extracted evidence, not
-the enclosing Git commit, avoiding an impossible same-commit provenance loop.
+the upgrade path. The fingerprint is the SHA-256 of the page's own rendered
+evidence (the page with the fingerprint line left out), not the enclosing Git
+commit, avoiding an impossible same-commit provenance loop. Because it is
+per page, a change rewrites only the pages whose content changed.

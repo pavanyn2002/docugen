@@ -56,9 +56,21 @@ export async function findConfigFile(root: string): Promise<string | undefined> 
   return found[0];
 }
 
+/** Set to `1` (or `--no-config-exec`) to refuse to execute a JS/TS config. */
+export const NO_CONFIG_EXEC_ENV = 'DOCGEN_NO_CONFIG_EXEC';
+
+export function configExecutionDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[NO_CONFIG_EXEC_ENV]?.trim().toLowerCase();
+  return value !== undefined && value !== '' && value !== '0' && value !== 'false';
+}
+
 /**
  * Import a config module. `.ts` is handled by jiti so target repos can write a
  * typed config without needing a build step of their own.
+ *
+ * That evaluates the file, so it runs code from the repository being analyzed.
+ * With DOCGEN_NO_CONFIG_EXEC set, only docgen.config.json is accepted, which is
+ * the setting to use on a repository you do not trust.
  */
 async function importConfigModule(file: string): Promise<unknown> {
   if (file.endsWith('.json')) {
@@ -76,6 +88,17 @@ async function importConfigModule(file: string): Promise<unknown> {
         cause,
       });
     }
+  }
+
+  if (configExecutionDisabled()) {
+    throw new DocgenError({
+      code: 'config-exec-refused',
+      message: `${path.basename(file)} is a code module, and executing repository code is disabled (--no-config-exec / ${NO_CONFIG_EXEC_ENV}).`,
+      remedy:
+        'Nothing was run. Move the settings to docgen.config.json, or rerun without --no-config-exec ' +
+        'if you trust this repository.',
+      file,
+    });
   }
 
   const jiti = createJiti(import.meta.url, { interopDefault: true });

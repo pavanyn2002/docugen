@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -84,6 +85,7 @@ describe('command surface', () => {
       'bootstrap',
       'change',
       'check',
+      'diff',
       'doctor',
       'document',
       'explain',
@@ -108,6 +110,7 @@ describe('command surface', () => {
       'status',
       'sync',
       'trace',
+      'traffic',
       'triage',
       'walkthrough',
     ]);
@@ -193,6 +196,28 @@ describe('docgen index', () => {
         equivalent: true,
       },
     });
+  });
+
+  it('reuses the cache by comparing bytes, and rebuilds a graph file that was edited by hand', async () => {
+    // The cache check used to parse the whole previous graph next to the merged
+    // partitions; on getsentry/sentry a no-change rerun ran out of a 3 GB heap.
+    // It now compares the file's bytes, so an edited file is simply rebuilt.
+    const root = await makeRepo({ 'src/app.ts': 'export function run() {}\n' });
+    await runIndexGraphCommand({ cwd: root, logger: captureLogger().logger });
+    const file = path.join(root, DEFAULT_GRAPH_INDEX);
+    const original = await fs.readFile(file);
+
+    const hit = captureLogger();
+    await runIndexGraphCommand({ cwd: root, logger: hit.logger, json: true });
+    const report = JSON.parse(hit.stdout.join(''));
+    expect(report).toMatchObject({ cacheHit: true, extractionSkipped: true, bytes: original.length });
+    expect(report.sha256).toBe(createHash('sha256').update(original).digest('hex'));
+
+    await fs.writeFile(file, original.toString('utf8').replace('"schemaVersion"', '"schemaVersion" ').concat('\n'));
+    const miss = captureLogger();
+    await runIndexGraphCommand({ cwd: root, logger: miss.logger, json: true });
+    expect(JSON.parse(miss.stdout.join(''))).toMatchObject({ cacheHit: false, extractionSkipped: false });
+    expect((await fs.readFile(file)).equals(original)).toBe(true);
   });
 
   it('rebuilds when the symbol extraction profile changes', async () => {

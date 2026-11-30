@@ -15,6 +15,7 @@ import { buildMatrix } from '../trace/matrix.js';
 import { renderTestCasesPage, renderTraceabilityPage } from '../trace/render.js';
 import type { RunResult } from '../pipeline.js';
 import { compareStrings } from '../util/sort.js';
+import { scopePageFingerprints } from '../render/markdown.js';
 import { toPosix } from '../util/paths.js';
 import { computeGovernanceFiles } from '../governance/expected.js';
 import { assertGeneratedPath, isGeneratedFile } from '../util/generated.js';
@@ -156,7 +157,9 @@ export async function computeExpectedFiles(run: RunResult, options: { readonly w
     );
   }
 
-  return files.sort((a, b) => compareStrings(a.path, b.path));
+  // Every producer above stamps the same front matter; scope its fingerprint
+  // to each page here, once, so `check` and `sync` agree with `extract`.
+  return scopePageFingerprints(files).sort((a, b) => compareStrings(a.path, b.path));
 }
 
 export type DriftKind = 'missing' | 'changed' | 'orphaned';
@@ -220,7 +223,7 @@ async function listGenerated(root: string, outDir: string): Promise<readonly str
       const next = `${relative}/${entry.name}`;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) await walk(next);
-      else if (entry.isFile() && /\.(md|mmd)$/.test(entry.name) && isGeneratedFile(next, await fs.readFile(path.join(root, next), 'utf8'))) found.push(next);
+      else if (entry.isFile() && /\.(md|mmd|json)$/.test(entry.name) && isGeneratedFile(next, await fs.readFile(path.join(root, next), 'utf8'))) found.push(next);
     }
   }
 

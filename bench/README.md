@@ -1,0 +1,51 @@
+# Accuracy suite
+
+Runs docgen on public repositories pinned to a commit and compares what it
+extracted with an independent source of truth. A passing unit suite shows the
+readers do what their tests say. This suite shows they still do it on real
+code that nobody wrote for docgen.
+
+```bash
+npm run build
+node bench/run.mjs                 # every repository in manifest.json
+node bench/run.mjs --only mealie   # one repository
+node bench/run.mjs --json          # machine-readable report on stdout
+```
+
+It needs network access for the first clone of each repository, plus `git` and
+`python3`. Clones are cached in `$TMPDIR/docugen-bench`; override this with
+`--cache <dir>`. Use `--cli <path>` to measure another build. The exit code is
+1 when any measured value drops below the minimum recorded in `manifest.json`.
+
+## What it compares
+
+| Check | Truth | docgen side | Measures |
+|---|---|---|---|
+| `fastapi-routes` | `truth/fastapi_routes.py`: walks the app's syntax tree through every `include_router`, evaluating prefixes and carrying `dependencies=` (including guards that router subclasses add in their constructor) | `snapshot.json` endpoints | precision, recall, exact guard sets |
+| `sqlalchemy-columns` | `truth/sqlalchemy_columns.py`: every `__tablename__` class and its `Column`/`mapped_column` attributes, following mixins | `snapshot.json` tables | table recall, column precision and recall |
+| `openapi-operations` | `truth/openapi_operations.py`: the OpenAPI document the project generates from its running server | `snapshot.json` endpoints under `endpointFiles` | precision, recall |
+
+**Precision** is the share of extracted items that are in the truth. **Recall**
+is the share of truth items that were extracted. Paths are compared with
+parameter names erased (`/albums/:id` and `/albums/{id}` match).
+
+## Safety
+
+Targets are untrusted code. The runner never builds, installs or runs them:
+- docgen runs with `--no-config-exec`;
+- truth scripts parse with Python's `ast` under `python3 -I` and never import
+  the target;
+- the only command run inside a clone is `git`.
+
+## Adding a repository
+
+1. Choose a public repository with a truth source that does not come from
+   docgen, such as a generated spec or a syntax-tree walk.
+2. Pin the commit. Run the suite, read every mismatch, and decide for each one
+   whether docgen or the truth script is wrong. A truth script can share a
+   reader's blind spot.
+3. Record the measured values as the minimum and say in a `$comment` why any
+   value is below 1.
+
+Results of each run worth keeping go in
+[docs/engineering/BENCHMARKS.md](../docs/engineering/BENCHMARKS.md).

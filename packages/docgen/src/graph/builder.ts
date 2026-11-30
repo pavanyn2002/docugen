@@ -20,12 +20,59 @@ function compareSourceRefs(a: SourceRef, b: SourceRef): number {
   );
 }
 
+function compareOptionalSourceRefs(a: SourceRef | undefined, b: SourceRef | undefined): number {
+  if (a === undefined || b === undefined) return a === b ? 0 : a === undefined ? -1 : 1;
+  return compareSourceRefs(a, b);
+}
+
+/**
+ * A total order on gaps. The source is the last key: two gaps can share a
+ * message (sentry reports "Relation target 'seer.SeerRun' was not found" from
+ * two files), and without it their order followed the order extraction
+ * finished in, so the same repository could give two different graphs.
+ */
+export function compareGaps(a: Gap, b: Gap): number {
+  return (
+    compareStrings(a.extractor, b.extractor) ||
+    compareStrings(a.kind, b.kind) ||
+    compareStrings(a.message, b.message) ||
+    compareOptionalSourceRefs(a.source, b.source)
+  );
+}
+
+function evidenceKey(ref: SourceRef): string {
+  return `${ref.file}:${ref.line ?? ''}:${ref.column ?? ''}`;
+}
+
 function mergeEvidence(a: readonly SourceRef[], b: readonly SourceRef[]): readonly SourceRef[] {
   const byKey = new Map<string, SourceRef>();
-  for (const ref of [...a, ...b]) {
-    byKey.set(`${ref.file}:${ref.line ?? ''}:${ref.column ?? ''}`, ref);
-  }
+  for (const ref of [...a, ...b]) byKey.set(evidenceKey(ref), ref);
   return [...byKey.values()].sort(compareSourceRefs);
+}
+
+/**
+ * Evidence collected for one node or edge that is added many times.
+ *
+ * A package node such as `package:react` is added once per importing module:
+ * thousands of times in a large repository. Merging the whole list and sorting
+ * it on every add was quadratic, and on getsentry/sentry `mergeEvidence` alone
+ * took 12 of 113 profiled seconds. The references are now collected once,
+ * de-duplicated by key, and sorted once in build(), with the same result.
+ */
+interface EvidenceAccumulator {
+  readonly keys: Set<string>;
+  readonly refs: SourceRef[];
+}
+
+function accumulate(target: EvidenceAccumulator | undefined, existing: readonly SourceRef[], incoming: readonly SourceRef[]): EvidenceAccumulator {
+  const into = target ?? { keys: new Set(existing.map(evidenceKey)), refs: [...existing] };
+  for (const ref of incoming) {
+    const key = evidenceKey(ref);
+    if (into.keys.has(key)) continue;
+    into.keys.add(key);
+    into.refs.push(ref);
+  }
+  return into;
 }
 
 function mergeStrings<T extends string>(a: readonly T[] = [], b: readonly T[] = []): readonly T[] {
@@ -170,6 +217,8 @@ export class EvidenceGraphBuilder {
   readonly #nodes = new Map<string, GraphNode>();
   readonly #edges = new Map<string, GraphEdge>();
   readonly #gaps: Gap[] = [];
+  readonly #nodeEvidence = new Map<string, EvidenceAccumulator>();
+  readonly #edgeEvidence = new Map<string, EvidenceAccumulator>();
 
   addNode(node: GraphNode): void {
     const { properties, ...rest } = node;
@@ -190,9 +239,11 @@ export class EvidenceGraphBuilder {
         remedy: 'Use a stable id that identifies exactly one semantic entity.',
       });
     }
+    this.#nodeEvidence.set(node.id, accumulate(this.#nodeEvidence.get(node.id), previous.provenance.evidence, node.provenance.evidence));
     this.#nodes.set(node.id, {
       ...previous,
-      provenance: mergeProvenance(previous.provenance, node.provenance),
+      // Evidence is collected above and sorted in build(); merge the rest.
+      provenance: mergeProvenance({ ...previous.provenance, evidence: [] }, { ...node.provenance, evidence: [] }),
     });
   }
 
@@ -220,9 +271,10 @@ export class EvidenceGraphBuilder {
         remedy: 'Use an edge discriminator when two relationships need separate identities.',
       });
     }
+    this.#edgeEvidence.set(edge.id, accumulate(this.#edgeEvidence.get(edge.id), previous.provenance.evidence, edge.provenance.evidence));
     this.#edges.set(edge.id, {
       ...previous,
-      provenance: mergeProvenance(previous.provenance, edge.provenance),
+      provenance: mergeProvenance({ ...previous.provenance, evidence: [] }, { ...edge.provenance, evidence: [] }),
     });
   }
 
@@ -235,13 +287,19 @@ export class EvidenceGraphBuilder {
   }
 
   build(): EvidenceGraph {
+    const withEvidence = <T extends GraphNode | GraphEdge>(item: T, collected: EvidenceAccumulator | undefined): T =>
+      collected === undefined
+        ? item
+        : { ...item, provenance: { ...item.provenance, evidence: [...collected.refs].sort(compareSourceRefs) } };
     const graph: EvidenceGraph = {
       schemaVersion: EVIDENCE_GRAPH_SCHEMA_VERSION,
-      nodes: [...this.#nodes.values()].sort((a, b) => compareStrings(a.id, b.id)),
-      edges: [...this.#edges.values()].sort((a, b) => compareStrings(a.id, b.id)),
-      gaps: [...this.#gaps].sort(
-        (a, b) => compareStrings(a.extractor, b.extractor) || compareStrings(a.kind, b.kind) || compareStrings(a.message, b.message),
-      ),
+      nodes: [...this.#nodes.values()]
+        .map((node) => withEvidence(node, this.#nodeEvidence.get(node.id)))
+        .sort((a, b) => compareStrings(a.id, b.id)),
+      edges: [...this.#edges.values()]
+        .map((edge) => withEvidence(edge, this.#edgeEvidence.get(edge.id)))
+        .sort((a, b) => compareStrings(a.id, b.id)),
+      gaps: [...this.#gaps].sort(compareGaps),
     };
     const issues = validateEvidenceGraph(graph);
     if (issues.length > 0) {

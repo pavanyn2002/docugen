@@ -108,7 +108,33 @@ interface FileAnalysis {
   readonly imports: ReadonlyMap<string, string>;
   /** Route paths that could not be evaluated, reported rather than dropped. */
   readonly unresolvedPaths: readonly { readonly variable: string; readonly expression: string; readonly line: number }[];
+  /** `api_route` / `add_api_route` whose `methods=` could not be evaluated. */
+  readonly unresolvedMethods: readonly { readonly variable: string; readonly expression: string; readonly line: number }[];
 }
+
+/**
+ * The HTTP methods a route declaration serves. A verb decorator names one;
+ * `api_route(...)` and `add_api_route(...)` take `methods=[...]` and default to
+ * GET, as FastAPI does. `undefined` means `methods=` is given but is not a
+ * literal list of strings, which the caller reports.
+ */
+function routeMethods(verb: string, argumentText: string): readonly HttpMethod[] | undefined {
+  if (HTTP_METHODS.has(verb)) return [verb.toUpperCase() as HttpMethod];
+  const expression = keywordArgument(`(${argumentText}`, 'methods');
+  if (expression === undefined) return ['GET'];
+  const list = /^[[(]([^\])]*)[\])]$/s.exec(expression.trim());
+  if (list === null) return undefined;
+  const methods: HttpMethod[] = [];
+  for (const element of topLevelElements(list[1] as string)) {
+    const literal = /^(["'])([A-Za-z]+)\1$/.exec(element.trim());
+    if (literal === null || !HTTP_METHODS.has((literal[2] as string).toLowerCase())) return undefined;
+    methods.push((literal[2] as string).toUpperCase() as HttpMethod);
+  }
+  return methods.length === 0 ? undefined : [...new Set(methods)];
+}
+
+/** Route declarations that are not a single HTTP verb. */
+const MULTI_METHOD_DECORATORS = new Set(['api_route']);
 
 /**
  * `X = APIRouter(prefix="/items")` / `X = FastAPI()` / `X = BackofficeRouter()`,
@@ -122,6 +148,9 @@ const ROUTER_CLASS_NAME = /^\w+Router$/;
 
 /** `@router.get("/x", ...)` — the decorator that declares a route. */
 const DECORATOR = /^[ \t]*@(\w+)\.(\w+)[ \t]*\(/gm;
+
+/** `router.add_api_route("/x", handler, methods=[...])`. */
+const ADD_API_ROUTE = /^[ \t]*(\w+)\.add_api_route[ \t]*\(/gm;
 
 /** `router.get("/x")(handler)` — the decorator applied by hand. */
 const CALL_ROUTE = /^[ \t]*(\w+)\.(\w+)[ \t]*\(/gm;
@@ -246,6 +275,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
   const contents = stripPythonComments(rawContents);
   const constants = moduleStringConstants(contents);
   const unresolvedPaths: { variable: string; expression: string; line: number }[] = [];
+  const unresolvedMethods: { variable: string; expression: string; line: number }[] = [];
 
   const routers = new Map<string, RouterDecl>();
   ROUTER_DECL.lastIndex = 0;
@@ -305,13 +335,18 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
   while ((match = DECORATOR.exec(contents)) !== null) {
     const variable = match[1] as string;
     const verb = (match[2] as string).toLowerCase();
-    if (!HTTP_METHODS.has(verb)) continue;
+    if (!HTTP_METHODS.has(verb) && !MULTI_METHOD_DECORATORS.has(verb)) continue;
 
     const line = lineOf(contents, match.index);
     const argsStart = match.index + match[0].length;
     const argsEnd = closeOf(contents, argsStart);
     if (argsEnd === undefined) continue;
     const argumentText = contents.slice(argsStart, argsEnd - 1);
+    const methods = routeMethods(verb, argumentText);
+    if (methods === undefined) {
+      unresolvedMethods.push({ variable, expression: keywordArgument(`(${argumentText}`, 'methods') ?? '', line });
+      continue;
+    }
     const positional = firstArgument(argumentText);
     const pathExpression = /^\w+\s*=/.test(positional) ? (keywordArgument(`(${argumentText}`, 'path') ?? '') : positional;
     const routePath = evaluatePythonString(pathExpression, constants);
@@ -345,9 +380,9 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       }
     }
 
-    registrations.push({
+    for (const method of methods) registrations.push({
       variable,
-      method: verb.toUpperCase() as HttpMethod,
+      method,
       routePath,
       ...(guards.size === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
       ...(parameterDependencies.size === 0
@@ -383,6 +418,41 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     });
   }
 
+  // `router.add_api_route("/path", handler, methods=["PUT"])` registers a route
+  // without a decorator. It was skipped without a trace.
+  ADD_API_ROUTE.lastIndex = 0;
+  while ((match = ADD_API_ROUTE.exec(contents)) !== null) {
+    const variable = match[1] as string;
+    const line = lineOf(contents, match.index);
+    const argsStart = match.index + match[0].length;
+    const argsEnd = closeOf(contents, argsStart);
+    if (argsEnd === undefined) continue;
+    const argumentText = contents.slice(argsStart, argsEnd - 1);
+    const positional = firstArgument(argumentText);
+    const pathExpression = /^\w+\s*=/.test(positional) ? (keywordArgument(`(${argumentText}`, 'path') ?? '') : positional;
+    const routePath = evaluatePythonString(pathExpression, constants);
+    if (routePath === undefined) {
+      if (pathExpression !== '') unresolvedPaths.push({ variable, expression: pathExpression, line });
+      continue;
+    }
+    const methods = routeMethods('api_route', argumentText);
+    if (methods === undefined) {
+      unresolvedMethods.push({ variable, expression: keywordArgument(`(${argumentText}`, 'methods') ?? '', line });
+      continue;
+    }
+    const rest = topLevelElements(argumentText).slice(1);
+    const endpoint = keywordArgument(`(${argumentText}`, 'endpoint') ?? rest.find((element) => !/^\w+\s*=/.test(element.trim()));
+    const guards = dependencyGuards(`(${argumentText}`);
+    for (const method of methods) registrations.push({
+      variable,
+      method,
+      routePath,
+      ...(guards.length === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
+      line,
+      ...(endpoint !== undefined && /^[\w.]+$/.test(endpoint.trim()) ? { handler: endpoint.trim().split('.').pop() as string } : {}),
+    });
+  }
+
   const includes: Include[] = [];
   INCLUDE.lastIndex = 0;
   while ((match = INCLUDE.exec(contents)) !== null) {
@@ -403,7 +473,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     });
   }
 
-  return { file, routers, registrations, includes, imports: readPythonImports(contents), unresolvedPaths };
+  return { file, routers, registrations, includes, imports: readPythonImports(contents), unresolvedPaths, unresolvedMethods };
 }
 
 export async function extractFastApiEndpoints(args: {
@@ -492,6 +562,17 @@ export async function extractFastApiEndpoints(args: {
           `include_router(${include.target}, prefix=${include.prefixUnresolved}) uses a prefix that could not be ` +
           'evaluated statically, so the endpoints it mounts are listed without it.',
         source: { file: analysis.file, line: include.line },
+      });
+    }
+    for (const unresolved of analysis.unresolvedMethods) {
+      if (!analysis.routers.has(unresolved.variable)) continue;
+      gaps.push({
+        extractor: 'endpoints',
+        kind: 'route-methods-unresolved',
+        message:
+          `${unresolved.variable}.api_route(..., methods=${unresolved.expression}) gives its HTTP methods as an ` +
+          'expression that could not be evaluated statically, so that endpoint is not documented.',
+        source: { file: analysis.file, line: unresolved.line },
       });
     }
     for (const unresolved of analysis.unresolvedPaths) {

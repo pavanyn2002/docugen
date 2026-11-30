@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Command, Option } from 'commander';
+import { Command, Help, Option } from 'commander';
 import { colors, configureColors, resolveColorEnabled } from './util/colors.js';
 import { runExtractCommand } from './commands/extract.js';
 import { runReportCommand } from './commands/report.js';
@@ -23,6 +23,9 @@ import { runStatusCommand } from './commands/status.js';
 import { runFleetCommand } from './commands/fleet.js';
 import { runIndexGraphCommand } from './commands/index-graph.js';
 import { runImpactCommand } from './commands/impact.js';
+import { runDiffCommand } from './commands/diff.js';
+import { runTrafficCommand } from './commands/traffic.js';
+import { NO_CONFIG_EXEC_ENV } from './config/load.js';
 import {
   runFeatureAddCommand,
   runFeatureListCommand,
@@ -91,6 +94,46 @@ function collectOption(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
+/**
+ * Top-level commands grouped for `--help`. Thirty-odd commands in one flat list
+ * hid the four a new user needs. A command missing from this list is still
+ * shown, under "Other", so adding one can never make it disappear from help.
+ */
+export const HELP_GROUPS: readonly (readonly [string, readonly string[]])[] = [
+  ['Core (static analysis only: no model, no network, no cost)', ['extract', 'sync', 'check', 'diff', 'traffic', 'report', 'impact', 'init', 'doctor', 'status']],
+  ['AI mode (bootstrap, document and audit-docs call a model; the others manage its questions)', ['bootstrap', 'document', 'audit-docs', 'ask', 'answer', 'triage']],
+  ['Evidence graph and coding agents', ['index', 'query', 'explain', 'path', 'mcp', 'session']],
+  ['Advanced: governance, workflow and fleet', ['feature', 'plan', 'change', 'handoff', 'trace', 'policy', 'walkthrough', 'legacy', 'migrate', 'pilot', 'security', 'fleet']],
+];
+
+/** The root help, with the command list replaced by the groups above. */
+function groupedRootHelp(cmd: Command, helper: Help): string {
+  const flat = Help.prototype.formatHelp.call(helper, cmd, helper);
+  const marker = '\nCommands:\n';
+  const at = flat.indexOf(marker);
+  if (at < 0) return flat;
+  const termWidth = helper.padWidth(cmd, helper);
+  const helpWidth = helper.helpWidth ?? 80;
+  const item = (sub: Command): string => {
+    const term = helper.subcommandTerm(sub);
+    const description = helper.subcommandDescription(sub);
+    const full = description === '' ? term : `${term.padEnd(termWidth + 2)}${description}`;
+    return helper.wrap(full, helpWidth - 2, termWidth + 2).replace(/^/gm, '  ');
+  };
+  const visible = helper.visibleCommands(cmd);
+  const byName = new Map(visible.map((sub) => [sub.name(), sub]));
+  const placed = new Set<string>();
+  const sections: string[] = [];
+  for (const [title, names] of HELP_GROUPS) {
+    const members = names.map((name) => byName.get(name)).filter((sub): sub is Command => sub !== undefined);
+    for (const sub of members) placed.add(sub.name());
+    if (members.length > 0) sections.push(`${title}:\n${members.map(item).join('\n')}`);
+  }
+  const rest = visible.filter((sub) => !placed.has(sub.name()));
+  if (rest.length > 0) sections.push(`Other:\n${rest.map(item).join('\n')}`);
+  return `${flat.slice(0, at)}\n${sections.join('\n\n')}\n`;
+}
+
 export function buildCli(): Command {
   const program = new Command();
 
@@ -109,7 +152,19 @@ export function buildCli(): Command {
     // The actual decision is made in main(), before any coloured string exists.
     .option('--no-color', 'disable ANSI colour')
     .option('--color', 'force ANSI colour')
-    .showHelpAfterError();
+    .option('--no-config-exec', 'never execute a JS/TS docgen config; use docgen.config.json (also DOCGEN_NO_CONFIG_EXEC=1)')
+    .showHelpAfterError()
+    .configureHelp({
+      // Only the root command's list is grouped; subcommand help is unchanged.
+      formatHelp: (cmd, helper) => (cmd.parent === null ? groupedRootHelp(cmd, helper) : Help.prototype.formatHelp.call(helper, cmd, helper)),
+    });
+
+  // A JS/TS config is evaluated as a module, which runs code from the analyzed
+  // repository. The flag is carried in the environment so every command, and
+  // every loadConfig call inside it, honours it without a parameter on each.
+  program.hook('preAction', () => {
+    if (program.opts<{ configExec?: boolean }>().configExec === false) process.env[NO_CONFIG_EXEC_ENV] = '1';
+  });
 
   program
     .command('mcp')
@@ -261,6 +316,50 @@ export function buildCli(): Command {
         });
       },
     );
+
+  program
+    .command('diff')
+    .description('compare the API, schema, config, jobs and packages semantically against a Git revision - no LLM or network')
+    .option('--base <ref>', 'Git revision whose committed snapshot.json is the baseline', 'HEAD')
+    .option('--from <file>', 'baseline snapshot file instead of Git')
+    .option('--to <file>', 'compare against this snapshot file instead of the working tree (needs --from)')
+    .option('--fail-on <impacts>', 'fail on these impacts: breaking, security, additive, info, any, none', 'none')
+    .option('--json', 'machine-readable output on stdout', false)
+    .action(
+      async (commandOptions: { base: string; from?: string; to?: string; failOn: string; json?: boolean }) => {
+        const globals = program.opts<GlobalOptions>();
+        await runDiffCommand({
+          ...repositoryContext(globals),
+          base: commandOptions.base,
+          ...(commandOptions.from === undefined ? {} : { from: commandOptions.from }),
+          ...(commandOptions.to === undefined ? {} : { to: commandOptions.to }),
+          failOn: commandOptions.failOn,
+          json: commandOptions.json === true,
+          logger: createLogger({ level: resolveLogLevel(globals) }),
+        });
+      },
+    );
+
+  program
+    .command('traffic')
+    .description('compare routes seen in an access log, HAR file or route list with the routes the code declares - offline')
+    .argument('<file>', 'access log (combined/common format), HAR export, or lines of "METHOD /path"')
+    .option('--base <prefix>', 'prefix the traffic carries that the code does not, e.g. /api added by a gateway')
+    .option('--fail-on-unknown', 'exit 1 when traffic reaches a route the code does not declare', false)
+    .option('--limit <n>', 'maximum routes listed per section', (value: string) => Number(value), 30)
+    .option('--json', 'machine-readable output on stdout', false)
+    .action(async (file: string, commandOptions: { base?: string; failOnUnknown?: boolean; limit: number; json?: boolean }) => {
+      const globals = program.opts<GlobalOptions>();
+      await runTrafficCommand({
+        ...repositoryContext(globals),
+        file,
+        ...(commandOptions.base === undefined ? {} : { basePath: commandOptions.base }),
+        failOnUnknown: commandOptions.failOnUnknown === true,
+        limit: commandOptions.limit,
+        json: commandOptions.json === true,
+        logger: createLogger({ level: resolveLogLevel(globals) }),
+      });
+    });
 
   const feature = program
     .command('feature')

@@ -89,6 +89,7 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
   const disabled = requested.filter((id) => config.extractors[id] !== true);
   const enabled = requested.filter((id) => config.extractors[id] === true);
 
+  logger.progress?.('detecting the stack');
   const stack = await detectStack({ root: config.root, exclude: config.effectiveExclude });
   for (const tech of stack.unsupported) {
     logger.debug(`detected but unsupported: ${tech.name} (${tech.evidence.file})`);
@@ -113,11 +114,18 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
   for (const extractor of getExtractors()) {
     if (!enabled.includes(extractor.id)) continue;
     logger.debug(`running extractor: ${extractor.id}`);
+    logger.progress?.(`reading ${extractor.id}`);
+    const extractorStarted = Date.now();
     const extracted = await extractor.run(extractorContext);
     const result = scopeExtractResult(extracted, options.partitionFiles);
     results.set(extractor.id, result);
+    logger.progress?.(
+      `${extractor.id}: ${result.entries.length} entries, ${result.gaps.length} gaps, ` +
+        `${((Date.now() - extractorStarted) / 1000).toFixed(1)}s`,
+    );
   }
 
+  logger.progress?.('building the evidence graph');
   const commit = await resolveCommitInfo(config.root);
   const baseGraph = buildEvidenceGraph(results, options.seedGraph);
   const symbolRun =

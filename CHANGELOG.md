@@ -2,6 +2,188 @@
 
 All notable changes to Docugen are documented here.
 
+## 1.6.0 — 2026-11-30
+
+### Added
+
+- **GraphQL and tRPC operations are documented.** They are listed in
+  `api.md`, `snapshot.json` and `docgen diff` as method `QUERY`, `MUTATION`
+  or `SUBSCRIPTION`. The path is the operation's name: `deleteUser`, or a tRPC
+  path such as `viewer.bookings.get`. Guards are read where the code declares
+  them. A removed mutation is `breaking`, and one that loses its guard is
+  `security`.
+  - **tRPC:** router trees across files, `mergeRouters`, procedures declared in
+    their own file, guards from the procedure builder and `.use(...)`, and
+    `.input(schema)`.
+  - **GraphQL:**
+    - schema files and `gql` literals, with directives as guards;
+    - NestJS / type-graphql resolvers, with `@UseGuards` / `@Authorized`;
+    - Strawberry and Graphene, with `permission_classes` and resolver
+      decorators.
+  - **Measured:**
+    - cal.com: 177 of 177 reachable tRPC procedures.
+    - netbox: 260 of 260 GraphQL query fields.
+
+- **Semantic drift detection.** `docgen check` used to say only which files
+  would change. Every page carries the fingerprint of the whole evidence
+  graph, so removing a guard from one endpoint marked all seven pages stale,
+  `jobs.md` included, and nothing said what had happened. There are three
+  parts to the fix:
+  - **`docs/generated/snapshot.json`.** `sync` now writes the normalized model
+    the pages are rendered from:
+    - endpoints with their parameters, middleware and shape names;
+    - page routes and their guards;
+    - tables with columns, keys, defaults, indexes and relations;
+    - configuration names with safe code defaults;
+    - jobs, external packages, and gap counts.
+
+    It has one entity per line, so the pull-request diff reads as a list. It
+    has no line numbers, so moving code is not a change, and it never holds
+    configuration values.
+  - **`docgen check`** now lists the semantic changes when pages are stale,
+    for example "DELETE /orders/:orderId lost `auth` and now has no guard or
+    middleware". `--json` reports them under `semantic`.
+  - **New `docgen diff`** compares the working tree with the snapshot committed
+    at `--base <ref>` (default `HEAD`), or two snapshot files. Each change is
+    classified as `breaking`, `security`, `additive` or `info` by fixed rules,
+    and `--fail-on breaking,security` turns that into a CI gate.
+
+  Static only: no model, no network, nothing in the repository executed.
+- **Engineering documentation** in `docs/engineering/`: a measured baseline,
+  architecture, a ranked roadmap, framework compatibility, test strategy,
+  benchmarks and known limitations.
+
+- **`docugen` is now also a command name**, alongside `docgen`. The unscoped
+  npm name `docugen` belongs to an unrelated package, so `npx docugen` used to
+  fetch and run that package even inside a project that had this one
+  installed. Installed, both names now run this CLI. Without an install, use
+  `npx @pavanyn/docugen`; the README explains why.
+
+- **`--no-config-exec`** (or `DOCGEN_NO_CONFIG_EXEC=1`). A
+  `docgen.config.{ts,js,…}` is imported as a module, so running docgen on a
+  repository runs that file's code. With the switch set, docgen refuses such a
+  file before evaluating it (`config-exec-refused`) and still reads
+  `docgen.config.json`. Use it on repositories you do not trust. The default is
+  unchanged, so existing typed configs keep working.
+
+- **Accuracy suite** (`bench/`). `node bench/run.mjs` clones public
+  repositories at pinned commits and compares docgen's `snapshot.json` with
+  independent ground truth: syntax-tree walks for mealie, and immich's own
+  generated OpenAPI spec. It reports precision and recall and fails below the
+  recorded minimum. It never builds or runs the targets.
+
+- **`docgen traffic <file>`.** Compares routes seen in an access log, a HAR
+  export or a `METHOD /path` list with the routes the code declares. It
+  reports routes traffic reached that no code declares (runtime-registered,
+  gateway-served or stale) and declared routes the traffic never reached.
+  `--fail-on-unknown` makes it a gate. Offline. Query strings are dropped, and
+  identifier-, email- and token-like path segments are masked before printing.
+
+### Fixed
+
+- **Express routes registered from a table were skipped without a trace.**
+  `routes.forEach((r) => router[r.method](r.path, ...r.middleware, r.handler))`
+  and `for (const { method, path } of [...]) app[method](path, h)` are now
+  read row by row when the table is a literal in the file, with each row's
+  middleware and line. `app['get'](...)` is read like `app.get(...)`. A
+  registration computed from anything else is reported as a
+  `route-registered-dynamically` gap.
+
+- **`docgen index` ran out of memory on reruns of large repositories.** On
+  getsentry/sentry, a fresh index fit within a 3 GB heap, but any incremental
+  rerun did not, even one with no changes. The partition planner materialized
+  every (file, file) dependency pair: 46 s and about 3.8 GB to plan a
+  2-partition rebuild. It now takes 0.38 s and about 63 MB. The cache check no
+  longer parses the previous graph. A no-change rerun is a 10 s cache hit.
+
+- **Express middleware applied with `use()` was not shown on routes.**
+  `app.use(authenticate)`, `router.use(audit)` and
+  `app.use('/admin', requireAuth, adminRouter)` are the usual ways an Express
+  app protects routes, and every route protected that way showed no guard.
+  Middleware now reaches the routes it runs before: in registration order, by
+  path prefix, and through nested mounts. Request plumbing (body parsers,
+  `cors`, `helmet`, `morgan`, `compression`, `cookie-parser`, static files) is
+  not listed. A router built inline,
+  `app.use('/admin', auth, express.Router().get(...))`, is now read too.
+
+- **Laravel route files outside an application were skipped silently.** A
+  repository requiring `laravel/framework` with `routes/*.php` but no
+  `artisan` file now gets a `laravel-app-root-not-found` gap. Before, the
+  routes page was simply empty.
+
+- **Django access control was invisible.** `@login_required`,
+  `@permission_required(...)`, `@staff_member_required`,
+  `@user_passes_test(...)` and custom `*_required` decorators on function
+  views, and `LoginRequiredMixin`-style bases or `@method_decorator(...)` on
+  class views, are now shown as each endpoint's guards. On netbox, 37
+  endpoints gained their mixin; on sentry, 21 gained `login_required`.
+  `require_GET` and similar decorators limit verbs, not callers, and are not
+  listed.
+- **Express `router.route(path).get(...).put(...)` chains were dropped.**
+  They are now read with their middleware, and `app.get(['/a', '/b'], h)` is
+  served at each path. Django `path("v2/" "items/", view)` (adjacent
+  literals) no longer loses the route.
+- **FastAPI `api_route`**: on polar, 135 backoffice endpoints declared with
+  `api_route(..., methods=["GET", "POST"])` are now documented.
+
+- **FastAPI `api_route` and `add_api_route` were dropped without a trace.**
+  Both are now read, with their `methods=` (GET when absent, as in FastAPI). A
+  `methods=` that cannot be evaluated is reported as a gap. Adjacent string
+  literals (`"/v1" "/health"`) now evaluate to one path instead of a gap.
+- **The same commit could give two different evidence graphs.** Gaps that
+  shared a message (two files reporting the same unresolved relation) kept
+  the order extraction finished in. Gaps now sort by their source location
+  too.
+
+- **NestJS routes no longer look protected when the global guard lets them
+  through.** A global guard that injects a `Reflector` decides per route from
+  metadata. immich's `POST /api/auth/login` carries
+  `@Authenticated({ public: true })`, yet showed only `AuthGuard (global)`.
+  Decorators that call `SetMetadata` are now listed for each route as written,
+  and such a guard is labelled `(global, reads route metadata)`.
+- **Spring Security configuration is reported, not ignored.** Access rules in
+  `HttpSecurity` / `SecurityFilterChain` are not interpreted, and endpoints they
+  protected showed an empty guard column without explanation. A
+  `spring-security-config-not-read` gap now points at the configuration.
+
+### Changed
+
+- **`api.md` lists middleware shared by every route once.** Rows then show
+  `_shared_` followed by what differs, or `_shared only_`. On directus, the
+  same names used to repeat on all 302 rows. `snapshot.json` keeps the full
+  list for each endpoint.
+
+- **Faster on large repositories.** The graph builder re-sorted a node's whole
+  evidence list every time the node was added again, which is quadratic for
+  packages imported by thousands of files. On getsentry/sentry, `extract` went
+  from about 104 s to 88 s and `index --no-symbols` from 223 s to 149 s, with
+  identical output.
+- **Progress on a terminal.** Long runs report each phase and extractor
+  ("endpoints: 1186 entries, 240 gaps, 41.2s") on stderr. Nothing changes in
+  CI logs, with `--quiet`, or for `--json` consumers. Use `DOCGEN_PROGRESS=1`
+  or `0` to force it on or off.
+
+- **`docgen --help` is grouped.** The 31 commands are listed under four
+  headings: Core (no model, no network, no cost), AI mode, Evidence graph and
+  coding agents, and Advanced. `extract`, `sync`, `check` and `diff` come
+  first. No command was removed or renamed.
+
+- **A change rewrites only the pages it affects.** Every page's
+  `evidence_fingerprint` used to be the hash of the whole evidence graph, so
+  any change rewrote every generated page, and pull requests carried noise
+  diffs in `jobs.md` and `schema.md` for a route change. The fingerprint is now
+  the SHA-256 of the page's own content (with that line left out). It is still a
+  content hash, never a commit hash.
+
+### Upgrade note
+
+The first `docgen check` after upgrading reports
+`missing docs/generated/snapshot.json`, and every page as changed (its
+fingerprint is now per page), and fails. Run `docgen sync` once and
+commit the result. Until a snapshot is committed on the base branch,
+`docgen diff --base <branch>` stops with `snapshot-missing-at-base` and says
+so. It does not report an empty comparison.
+
 ## 1.5.3 — 2026-11-29
 
 Found by running `docgen document` live on a FastAPI and an Express fixture

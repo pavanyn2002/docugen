@@ -32,6 +32,7 @@ Available on every command.
 | `--verbose` | Diagnostic output, including per-extractor detail. |
 | `--quiet` | Errors only. |
 | `--color` / `--no-color` | Force or disable ANSI colour. Respects `NO_COLOR` and `FORCE_COLOR`. |
+| `--no-config-exec` | Never execute a `docgen.config.{ts,mts,mjs,js,cjs}`. Those files are evaluated as code, so this is the setting for a repository you do not trust. `docgen.config.json` is still read. Same as `DOCGEN_NO_CONFIG_EXEC=1`. |
 | `-v, --version` | Engine version. |
 
 Diagnostics go to stderr; `--json` payloads go to stdout. You can pipe one without the other.
@@ -623,9 +624,97 @@ Never calls a model, so it costs nothing per pull request and cannot be flaky. T
 | `missing` | A generated file should exist and does not. |
 | `orphaned` | A file documents something that no longer exists. Worse than stale, because nothing about it looks wrong. |
 
+When pages are stale, `check` also says *what* changed. It compares the
+committed `snapshot.json` with the one the code produces now, and lists each
+semantic change (see `docgen diff` below). With `--json`, the result has a
+`semantic` object holding `status` (`compared`, `missing` or `invalid`),
+`counts` and `changes`.
+
 Fix with `docgen sync` and commit the result.
 
 `--strict` is right for a pilot repo with a drained question queue. It is the wrong default for a fleet-wide rollout: it fails every repository on day one, and a gate that fails everywhere gets disabled in week one.
+
+---
+
+## `docgen diff`
+
+What changed in the API, routes, schema, configuration, jobs and packages,
+compared semantically, not as Markdown. Static only: no model, no network, and
+nothing in the repository is executed.
+
+```bash
+docgen diff                                  # working tree vs the snapshot committed at HEAD
+docgen diff --base origin/main               # vs the base branch
+docgen diff --base origin/main --fail-on breaking,security
+docgen diff --from old/snapshot.json --to new/snapshot.json
+docgen diff --json
+```
+
+| Flag | Effect |
+|---|---|
+| `--base <ref>` | Git revision whose committed `docs/generated/snapshot.json` is the baseline. Default `HEAD`. |
+| `--from <file>` | Use this snapshot file as the baseline instead of Git. |
+| `--to <file>` | Compare against this snapshot file instead of the working tree. Needs `--from`. |
+| `--fail-on <impacts>` | Exit `1` when a change has one of these impacts: `breaking`, `security`, `additive`, `info`, or `any`. Default `none`. |
+| `--json` | Machine-readable output: `ok`, `counts`, `changes[]` (`category`, `change`, `subject`, `field`, `before`, `after`, `impact`, `message`). |
+
+`sync` writes `docs/generated/snapshot.json` next to the pages. It is a
+normalized model with one entity per line:
+- endpoints: method, path, parameters, middleware and guards, request and
+  response shape names;
+- page routes and their guards;
+- tables and columns: type, nullability, keys, defaults, indexes, relations;
+- configuration names and safe code defaults;
+- jobs: schedule and channel;
+- external packages;
+- a count of undetermined constructs per kind.
+
+It has no line numbers, so moving code is not a change. It has no configuration
+values. Commit it with the pages. `diff --base <ref>` needs it committed at
+`<ref>`; in CI, fetch the base branch (for example `actions/checkout` with
+`fetch-depth: 0`).
+
+Each change is classified by a fixed rule:
+
+| Impact | Examples |
+|---|---|
+| `breaking` | Endpoint, route, table, column, relation or job removed. Path parameters, shape name, column type or primary key changed. Column became NOT NULL or unique. NOT NULL column added without a default. New middleware on an endpoint. Code default removed from a configuration value. Queue channel changed. |
+| `security` | An endpoint or route lost a guard or middleware. |
+| `additive` | Endpoint, route, table, nullable column, relation, configuration value or job added. |
+| `info` | Handler moved to another file, middleware reordered, default changed, schedule changed, package imported or dropped, more or fewer undetermined constructs. |
+
+The rules apply to extracted facts. A guard renamed from `auth` to
+`requireAuth` is reported as one removed and one added, because the tool cannot
+prove the two are the same.
+
+---
+
+## `docgen traffic`
+
+Compares the routes real traffic reached with the routes the code declares. It
+covers what static analysis cannot see: routes registered at runtime, served by
+a gateway or another service, or left behind by an old deployment. It reads only
+the file you give it, offline.
+
+```bash
+docgen traffic access.log                       # nginx/Apache combined or common format
+docgen traffic session.har                      # a HAR export from a browser or proxy
+docgen traffic routes.txt --base /api           # "GET /orders/12" lines; gateway adds /api
+docgen traffic access.log --fail-on-unknown     # exit 1 if traffic reached an undeclared route
+docgen traffic access.log --json
+```
+
+| Flag | Effect |
+|---|---|
+| `--base <prefix>` | A prefix the traffic carries but the code does not. |
+| `--fail-on-unknown` | Exit `1` when any request matched no declared route. |
+| `--limit <n>` | Routes listed per section. Default 30. |
+| `--json` | `requests`, `declared`, `matched`, `unknown[]` (`method`, `path`, `count`), and `unexercised[]` (with file and line). |
+
+Logs carry personal data, so before any path is printed the query string is
+dropped, and segments that look like identifiers, UUIDs, email addresses or
+tokens become `{id}`, `{uuid}`, `{email}`, `{token}`. GraphQL and tRPC
+operations are not HTTP paths and are not compared.
 
 ---
 
@@ -967,6 +1056,6 @@ Repeat runs are no-ops.
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Any error — bad config, missing root, drift found by `check`, gaps under `trace --strict`, unreadable input. Also `bootstrap` or `document` when every surface or unit it attempted failed (`inference-failed`), so a CI job cannot pass with nothing written. Some failing and some succeeding still exits `0`, with the failures listed. |
+| `1` | Any error — bad config, missing root, drift found by `check`, changes matching `diff --fail-on`, gaps under `trace --strict`, unreadable input. Also `bootstrap` or `document` when every surface or unit it attempted failed (`inference-failed`), so a CI job cannot pass with nothing written. Some failing and some succeeding still exits `0`, with the failures listed. |
 
 Errors print what went wrong, the file involved when there is one, and a specific remedy.

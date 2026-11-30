@@ -19,6 +19,8 @@ import { extractHonoEndpoints } from './hono.js';
 import { extractRailsEndpoints } from './rails.js';
 import { extractLaravelEndpoints } from './laravel.js';
 import { extractAspNetEndpoints } from './aspnet.js';
+import { extractTrpcEndpoints } from './trpc.js';
+import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
@@ -148,6 +150,23 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...go.gaps);
     }
 
+    // GraphQL fields and tRPC procedures are operations, not URL routes. They
+    // are documented and diffed like endpoints, but kept out of duplicate-path
+    // resolution and the OpenAPI comparison, which are about HTTP paths.
+    const operations: EndpointEntry[] = [];
+    const trpc = await extractTrpcEndpoints({ root: context.root, exclude });
+    if (trpc.found) {
+      detected.push('trpc');
+      operations.push(...withOwnership(trpc.entries, 'trpc', workspaces));
+      gaps.push(...trpc.gaps);
+    }
+    const graphql = await extractGraphqlOperations({ root: context.root, exclude });
+    if (graphql.found) {
+      detected.push('graphql');
+      operations.push(...withOwnership(graphql.entries, 'graphql', workspaces));
+      gaps.push(...graphql.gaps);
+    }
+
     if (detected.length === 0) {
       return inapplicable<EndpointEntry>(
         'endpoints',
@@ -157,7 +176,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
               'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
-              'route file, or ASP.NET controller or minimal API was found.',
+              'route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
           ),
         ],
         Date.now() - startedAt,
@@ -180,7 +199,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       extractor: 'endpoints',
       applicable: true,
       detected: [...detected].sort(),
-      entries: [...crossCheck.annotated].sort(
+      entries: [...crossCheck.annotated, ...operations].sort(
         (a, b) =>
           compareStrings(a.workspace ?? '', b.workspace ?? '') ||
           compareStrings(a.application ?? '', b.application ?? '') ||
@@ -188,7 +207,12 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
           compareStrings(a.id, b.id),
       ),
       gaps: [...gaps, ...duplicateGaps, ...crossCheck.gaps].sort(
-        (a, b) =>compareStrings(a.kind, b.kind) ||compareStrings((a.source?.file ?? ''), b.source?.file ?? '') ||compareStrings(a.message, b.message),
+        (a, b) =>
+          compareStrings(a.kind, b.kind) ||
+          compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
+          compareStrings(a.message, b.message) ||
+          (a.source?.line ?? 0) - (b.source?.line ?? 0) ||
+          (a.source?.column ?? 0) - (b.source?.column ?? 0),
       ),
       skips,
       ...(crossCheck.summary === undefined ? {} : { openapi: crossCheck.summary }),

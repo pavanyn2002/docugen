@@ -140,7 +140,9 @@ export default router;
       exclude: [],
     });
     expect(describeEntries(result)).toEqual(['ALL /graphql', 'ALL /graphql/system']);
-    expect(result.entries.find((entry) => entry.path === '/graphql/system')?.middleware).toEqual(['parseGraphQL', 'asyncHandler()']);
+    // `router.use(checkIsLocked('graphql'))` comes first in the file, so Express
+    // runs it before /system too; it was left out before use() middleware was read.
+    expect(result.entries.find((entry) => entry.path === '/graphql/system')?.middleware).toEqual(['checkIsLocked()', 'parseGraphQL', 'asyncHandler()']);
     expect(result.gaps).toEqual([]);
   });
 

@@ -25,8 +25,10 @@ import type { FindingsReport } from '../analysis/findings.js';
 import { computeGovernanceFiles } from '../governance/expected.js';
 import { writeFileAtomically } from '../util/atomic.js';
 import { projectRenderResults } from './projection.js';
+import { scopePageFingerprints } from './markdown.js';
 import { assertGeneratedPath, assertGeneratedTargets, isGeneratedFile } from '../util/generated.js';
 import { computeWalkthroughFiles } from '../walkthrough/render.js';
+import { buildSnapshot, serialiseSnapshot, SNAPSHOT_FILE } from '../drift/snapshot.js';
 
 /** A file to write: repo-relative POSIX path and its full contents. */
 export interface RenderedFile {
@@ -127,6 +129,11 @@ export function renderAll(
     });
   }
 
+  // The semantic model the pages are rendered from, so `check` and `diff` can
+  // say what changed (an endpoint removed, a guard dropped), not only which
+  // page would change.
+  files.push({ path: `${outDir}/${SNAPSHOT_FILE}`, contents: serialiseSnapshot(buildSnapshot(projectedResults)) });
+
   const maxNodes = run.config.diagrams.maxNodes;
   files.push(
     { path: `${outDir}/diagrams/sitemap.mmd`, contents: renderSitemap(routes, maxNodes) },
@@ -138,7 +145,7 @@ export function renderAll(
     },
   );
 
-  return files.sort((a, b) =>compareStrings(a.path, b.path));
+  return scopePageFingerprints(files).sort((a, b) => compareStrings(a.path, b.path));
 }
 
 export interface WriteReport {
@@ -164,8 +171,8 @@ export async function writeAll(run: RunResult): Promise<WriteReport> {
       requirements: await hasFilesIn(run.config.root, REQUIREMENTS_DIR),
       walkthroughs: walkthroughFiles.length > 0,
     }),
-    ...(await computeGovernanceFiles(run)),
-    ...walkthroughFiles,
+    ...scopePageFingerprints(await computeGovernanceFiles(run)),
+    ...scopePageFingerprints(walkthroughFiles),
   ].sort((a, b) => compareStrings(a.path, b.path));
   const written: string[] = [];
   await assertGeneratedTargets(run.config.root, files.map((file) => file.path));

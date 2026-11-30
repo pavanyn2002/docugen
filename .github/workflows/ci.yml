@@ -75,6 +75,9 @@ jobs:
           # grep, because `grep -q` under pipefail would SIGPIPE the CLI.
           EXPECTED=$(node -p "require('$GITHUB_WORKSPACE/packages/docgen/package.json').version")
           test "$(npx docgen --version)" = "$EXPECTED"
+          # The unscoped npm name `docugen` is someone else's package. Installed,
+          # the bin of the same name must resolve to this one, not fetch that.
+          test "$(npx --no-install docugen --version)" = "$EXPECTED"
           OUT=$(npx docgen extract --cwd "$GITHUB_WORKSPACE" --dry-run 2>&1)
           grep -q 'docgen extract' <<<"$OUT"
           OUT=$(npx docgen bootstrap --cwd "$GITHUB_WORKSPACE" --dry-run 2>&1)
