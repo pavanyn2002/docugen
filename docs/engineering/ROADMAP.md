@@ -14,7 +14,7 @@ are, but get no new investment until the core is reliable.
 | # | Weakness | Area | Severity | Effort | Status |
 |---|---|---|---|---|---|
 | 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done, unreleased** (semantic snapshot and `docgen diff`) |
-| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | planned (needs a maintainer decision, see below) |
+| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **opt-out done, unreleased**; default unchanged pending a decision |
 | 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done, unreleased** (bin alias, docs, CI and test guard); the name itself is not ours |
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | planned |
 | 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | planned |
@@ -71,8 +71,13 @@ execute analyzed code", and the threat model does not mention it.
 
 Option (a) is safer. It breaks repositories that rely on a TS config, so it
 needs a migration note and probably a major version. **Decision needed from the
-maintainer.** Until then, document the behaviour (done here and in
-KNOWN-LIMITATIONS) and add (b), which breaks nothing.
+maintainer.**
+
+**Done:** option (b). `--no-config-exec` / `DOCGEN_NO_CONFIG_EXEC=1` refuses a
+code config with `config-exec-refused` before anything in it runs. JSON config
+still works. `tests/config-exec.test.ts` proves the file is never evaluated: its
+config writes a marker file when run, and the marker must not exist. The
+behaviour is documented in configuration.md, commands.md and the threat model.
 
 ## 3. `npx docugen` resolves to someone else's package
 

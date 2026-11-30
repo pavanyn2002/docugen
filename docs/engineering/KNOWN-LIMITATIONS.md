@@ -36,7 +36,7 @@ worse than a reported one.
 
 | Limit | Reported? |
 |---|---|
-| **A `docgen.config.{ts,mts,mjs,js,cjs}` in the analyzed repository is executed** (through `jiti`) to load configuration. Analyzing an untrusted repository that contains one runs its code. `docgen.config.json` is parsed, never executed. | No. Roadmap item 2. |
+| **A `docgen.config.{ts,mts,mjs,js,cjs}` in the analyzed repository is executed by default** (through `jiti`). `docgen.config.json` is parsed, never executed. | The switch exists: `--no-config-exec` / `DOCGEN_NO_CONFIG_EXEC=1` refuses the file before running it. It is not the default yet; see roadmap item 2. |
 | Code defaults for configuration are recorded only when the name is not secret-shaped (`src/privacy/redact-keys.ts`) **and** the value has a plainly benign shape: a boolean, small number, short lowercase word, local URL or plain path (`src/privacy/benign.ts`). A real secret that is a short lowercase word, under an innocuous name, written as a literal fallback in code, would still be rendered in `config.md` and `snapshot.json`. | No. |
 | The AI lane sends source excerpts to whatever backend is configured. It is off by default and never runs from `extract`, `sync`, `check` or `diff`. | Yes: the commands that call a model say so in `--help`. |
 

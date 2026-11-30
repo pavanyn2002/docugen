@@ -27,6 +27,14 @@ export default defineConfig({
 
 Override the location with `--config <path>`. Unlike auto-discovery, a missing explicit path **is** an error.
 
+**A JS/TS config runs as code.** It is imported as a module, so whatever it
+does at the top level runs with your permissions. That is normal for your own
+repository. Before running docgen on a repository you do not trust (someone
+else's project, or a pull request from a fork), pass `--no-config-exec` or set
+`DOCGEN_NO_CONFIG_EXEC=1`. Docgen then refuses the code config with
+`config-exec-refused`, before anything in it runs, and still reads
+`docgen.config.json`. If a shared repository needs config, prefer the JSON form.
+
 ## Everything you can set
 
 ```ts

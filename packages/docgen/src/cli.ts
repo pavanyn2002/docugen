@@ -24,6 +24,7 @@ import { runFleetCommand } from './commands/fleet.js';
 import { runIndexGraphCommand } from './commands/index-graph.js';
 import { runImpactCommand } from './commands/impact.js';
 import { runDiffCommand } from './commands/diff.js';
+import { NO_CONFIG_EXEC_ENV } from './config/load.js';
 import {
   runFeatureAddCommand,
   runFeatureListCommand,
@@ -110,7 +111,15 @@ export function buildCli(): Command {
     // The actual decision is made in main(), before any coloured string exists.
     .option('--no-color', 'disable ANSI colour')
     .option('--color', 'force ANSI colour')
+    .option('--no-config-exec', 'never execute a JS/TS docgen config; use docgen.config.json (also DOCGEN_NO_CONFIG_EXEC=1)')
     .showHelpAfterError();
+
+  // A JS/TS config is evaluated as a module, which runs code from the analyzed
+  // repository. The flag is carried in the environment so every command, and
+  // every loadConfig call inside it, honours it without a parameter on each.
+  program.hook('preAction', () => {
+    if (program.opts<{ configExec?: boolean }>().configExec === false) process.env[NO_CONFIG_EXEC_ENV] = '1';
+  });
 
   program
     .command('mcp')

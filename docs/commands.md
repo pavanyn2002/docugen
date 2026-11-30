@@ -32,6 +32,7 @@ Available on every command.
 | `--verbose` | Diagnostic output, including per-extractor detail. |
 | `--quiet` | Errors only. |
 | `--color` / `--no-color` | Force or disable ANSI colour. Respects `NO_COLOR` and `FORCE_COLOR`. |
+| `--no-config-exec` | Never execute a `docgen.config.{ts,mts,mjs,js,cjs}`. Those files are evaluated as code, so this is the setting for a repository you do not trust. `docgen.config.json` is still read. Same as `DOCGEN_NO_CONFIG_EXEC=1`. |
 | `-v, --version` | Engine version. |
 
 Diagnostics go to stderr; `--json` payloads go to stdout. You can pipe one without the other.

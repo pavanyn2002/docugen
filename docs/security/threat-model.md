@@ -146,6 +146,14 @@ attacker already has local execution capability and is outside Docgen's process
 boundary. Configuration remains untrusted input and is schema-validated before
 use.
 
+One exception to "analyzed code is never executed": a `docgen.config.{ts,mts,mjs,js,cjs}`
+is imported as a module (through jiti), so its top-level code runs before the
+schema sees the result. For an untrusted repository, `--no-config-exec` (or
+`DOCGEN_NO_CONFIG_EXEC=1`) refuses such a file before evaluating it.
+`docgen.config.json` is parsed and never executed. Execution stays the
+default, so existing typed configs keep working; flipping the default is
+recorded as a roadmap decision.
+
 ### Filesystem, legacy migration, and integration writes
 
 Path traversal or symlink confusion could overwrite files outside the intended

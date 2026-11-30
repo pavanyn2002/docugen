@@ -41,6 +41,13 @@ All notable changes to Docugen are documented here.
   installed. Installed, both names now run this CLI. Without an install, use
   `npx @pavanyn/docugen`; the README explains why.
 
+- **`--no-config-exec`** (or `DOCGEN_NO_CONFIG_EXEC=1`). A
+  `docgen.config.{ts,js,…}` is imported as a module, so running docgen on a
+  repository runs that file's code. With the switch set, docgen refuses such a
+  file before evaluating it (`config-exec-refused`) and still reads
+  `docgen.config.json`. Use it on repositories you do not trust. The default is
+  unchanged, so existing typed configs keep working.
+
 ### Upgrade note
 
 The first `docgen check` after upgrading reports
