@@ -6,6 +6,24 @@ All notable changes to Docugen are documented here.
 
 ### Added
 
+- **GraphQL and tRPC operations are documented.** They are listed in
+  `api.md`, `snapshot.json` and `docgen diff` as method `QUERY`, `MUTATION`
+  or `SUBSCRIPTION`. The path is the operation's name: `deleteUser`, or a tRPC
+  path such as `viewer.bookings.get`. Guards are read where the code declares
+  them. A removed mutation is `breaking`, and one that loses its guard is
+  `security`.
+  - **tRPC:** router trees across files, `mergeRouters`, procedures declared in
+    their own file, guards from the procedure builder and `.use(...)`, and
+    `.input(schema)`.
+  - **GraphQL:**
+    - schema files and `gql` literals, with directives as guards;
+    - NestJS / type-graphql resolvers, with `@UseGuards` / `@Authorized`;
+    - Strawberry and Graphene, with `permission_classes` and resolver
+      decorators.
+  - **Measured:**
+    - cal.com: 177 of 177 reachable tRPC procedures.
+    - netbox: 260 of 260 GraphQL query fields.
+
 - **Semantic drift detection.** `docgen check` used to say only which files
   would change. Every page carries the fingerprint of the whole evidence
   graph, so removing a guard from one endpoint marked all seven pages stale,

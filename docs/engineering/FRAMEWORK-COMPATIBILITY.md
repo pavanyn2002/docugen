@@ -34,6 +34,15 @@ The full list of readers and their per-framework limits is in
 | **Spring Boot** | yes (pattern) | `@PreAuthorize`, `@Secured` | `spring-app` | `spring-endpoints`, `spring-jobs`, `jpa-schema` | SC: spring-petclinic 17/17, mall 246/246 | `@RestController` + `@RequestMapping` / verb mappings, constants in paths. Not read: `RouterFunctions`, JAX-RS, `HttpSecurity` chains (reported as a gap) |
 | **ASP.NET Core** | yes (pattern) | `[Authorize]`, `RequireAuthorization()` | `aspnet-app` | `aspnet-endpoints`, `aspnet-conditional-routes`, `efcore-*`, `dotnet-jobs` | SC: aspnetcore-realworld 19/19, TodoApi 11/11, eShop 31/31, bitwarden 748 | attribute-routed controllers, minimal APIs, `MapGroup` chains. Not read: conventional routes, Carter, FastEndpoints, gRPC |
 
+## API operations (GraphQL, tRPC)
+
+| Reader | Fixture / tests | Real code |
+|---|---|---|
+| tRPC | `rpc-operations` | GT-style count on calcom/cal.com: 177 of 177 procedures reachable from the app router, with full dotted paths (`viewer.bookings.get`); 160 guarded by their builder; 2 routers that nothing mounts reported as gaps. The 2 remaining source declarations are unused duplicates. |
+| GraphQL SDL, gql literals | `rpc-operations` | — |
+| NestJS / type-graphql code-first | `rpc-operations` | — |
+| Strawberry / Graphene | `rpc-operations` | GT: netbox, 260 of 260 query fields (Python `ast` walk of the root and its bases); the runtime plugin base is a gap |
+
 ## Other endpoint readers
 
 | Framework | Fixture | Tests | Real code |
@@ -77,7 +86,7 @@ evidence, not a known defect.
 ## Recognised, not read
 
 These are detected and reported in the run, but nothing is extracted from them:
-- hapi, tRPC and GraphQL servers;
+- hapi;
 - Vue Router/Nuxt, SvelteKit, Remix, Angular and TanStack Router;
 - Starlette, Litestar, Sanic, aiohttp and Tornado;
 - gorilla/mux, Sinatra, Symfony, Quarkus/Micronaut, Ktor and Rust web

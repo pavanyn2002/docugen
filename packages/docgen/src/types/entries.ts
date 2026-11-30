@@ -55,7 +55,15 @@ export type HttpMethod =
   /** Express's `router.search()`, the WebDAV SEARCH verb. */
   | 'SEARCH'
   /** Registered via app.all() or equivalent. */
-  | 'ALL';
+  | 'ALL'
+  /**
+   * An RPC-style operation rather than an HTTP route: a GraphQL field of
+   * Query, Mutation or Subscription, or a tRPC procedure. Its `path` is the
+   * operation's name (`users`, `viewer.bookings.get`), not a URL.
+   */
+  | 'QUERY'
+  | 'MUTATION'
+  | 'SUBSCRIPTION';
 
 export interface EndpointEntry extends EntryBase {
   /** Nearest manifest directory; empty string denotes the repository root. */
