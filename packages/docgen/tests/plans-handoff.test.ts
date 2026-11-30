@@ -264,5 +264,8 @@ requirements:
     ]));
     expect(indexed.edges.length).toBeLessThan(refreshed.edges.length);
     await expect(runCheckCommand({ cwd: root, logger: silentLogger() })).resolves.toBeUndefined();
-  });
+    // Git-heavy: it builds a repository and history. macOS CI runners took
+    // 1.2 to 5.1 s for it (4.0 s on a run before this change), so the default
+    // 5 s limit failed it on a slow runner, as with session.test.ts.
+  }, 30_000);
 });
