@@ -2,6 +2,47 @@
 
 All notable changes to Docugen are documented here.
 
+## Unreleased
+
+### Added
+
+- **Semantic drift detection.** `docgen check` used to say only which files
+  would change. Every page carries the fingerprint of the whole evidence
+  graph, so removing a guard from one endpoint marked all seven pages stale,
+  `jobs.md` included, and nothing said what had happened. There are three
+  parts to the fix:
+  - **`docs/generated/snapshot.json`.** `sync` now writes the normalized model
+    the pages are rendered from:
+    - endpoints with their parameters, middleware and shape names;
+    - page routes and their guards;
+    - tables with columns, keys, defaults, indexes and relations;
+    - configuration names with safe code defaults;
+    - jobs, external packages, and gap counts.
+
+    It has one entity per line, so the pull-request diff reads as a list. It
+    has no line numbers, so moving code is not a change, and it never holds
+    configuration values.
+  - **`docgen check`** now lists the semantic changes when pages are stale,
+    for example "DELETE /orders/:orderId lost `auth` and now has no guard or
+    middleware". `--json` reports them under `semantic`.
+  - **New `docgen diff`** compares the working tree with the snapshot committed
+    at `--base <ref>` (default `HEAD`), or two snapshot files. Each change is
+    classified as `breaking`, `security`, `additive` or `info` by fixed rules,
+    and `--fail-on breaking,security` turns that into a CI gate.
+
+  Static only: no model, no network, nothing in the repository executed.
+- **Engineering documentation** in `docs/engineering/`: a measured baseline,
+  architecture, a ranked roadmap, framework compatibility, test strategy,
+  benchmarks and known limitations.
+
+### Upgrade note
+
+The first `docgen check` after upgrading reports
+`missing docs/generated/snapshot.json` and fails. Run `docgen sync` once and
+commit the result. Until a snapshot is committed on the base branch,
+`docgen diff --base <branch>` stops with `snapshot-missing-at-base` and says
+so. It does not report an empty comparison.
+
 ## 1.5.3 — 2026-11-29
 
 Found by running `docgen document` live on a FastAPI and an Express fixture

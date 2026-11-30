@@ -1,0 +1,337 @@
+import type { ExtractResult, ExtractorId } from '../types/core.js';
+import type {
+  ConfigResult,
+  DepsResult,
+  EndpointsResult,
+  JobsResult,
+  RoutesResult,
+  SchemaResult,
+} from '../types/entries.js';
+import { compareStrings } from '../util/sort.js';
+
+/**
+ * A normalised, location-free model of what the code exposes.
+ *
+ * `check` used to know only that a Markdown page would change, and every page
+ * carries the evidence fingerprint, so any change marked every page stale and
+ * nobody could tell what had actually changed. This model is what the pages
+ * are rendered from, reduced to the facts a reviewer cares about, keyed by a
+ * stable identity, and committed next to them. Two snapshots can then be
+ * compared field by field: an endpoint removed, a guard dropped, a column made
+ * non-nullable.
+ *
+ * Line numbers are left out on purpose. Adding a comment above a route moves
+ * every line below it; that is not a change to the API and must not read as one.
+ * Values from configuration are never recorded, and a code default is recorded
+ * only when the name does not look like a secret.
+ */
+export const SNAPSHOT_FILE = 'snapshot.json';
+export const SNAPSHOT_FORMAT = 'docugen-snapshot/1';
+/** First key of the file. Marks it as generated, as the Markdown marker does for pages. */
+export const SNAPSHOT_MARKER = 'docgen:generated — do not edit by hand; regenerate with `docgen sync`';
+
+export interface EndpointFacts {
+  readonly method: string;
+  readonly path: string;
+  readonly application?: string;
+  readonly params: readonly string[];
+  /** Middleware in run order; auth guards appear here. */
+  readonly guards: readonly string[];
+  readonly request?: string;
+  readonly response?: string;
+  /** False when a mounted prefix could not be established statically. */
+  readonly resolved: boolean;
+  readonly certainty: string;
+  readonly file: string;
+}
+
+export interface RouteFacts {
+  readonly path: string;
+  readonly kind: string;
+  readonly params: readonly string[];
+  readonly guards: readonly string[];
+  readonly file: string;
+}
+
+export interface ColumnFacts {
+  readonly type: string;
+  readonly nullable?: boolean;
+  readonly primaryKey?: boolean;
+  readonly unique?: boolean;
+  readonly default?: string;
+}
+
+export interface TableFacts {
+  readonly name: string;
+  readonly kind: string;
+  readonly model?: string;
+  readonly columns: Readonly<Record<string, ColumnFacts>>;
+  readonly indexes: readonly string[];
+  readonly relations: readonly string[];
+  readonly file: string;
+}
+
+export interface ConfigFacts {
+  readonly name: string;
+  readonly kind: string;
+  /** Workspace that reads it, in a monorepo. */
+  readonly workspace?: string;
+  readonly secretLike: boolean;
+  /** Declared in a .env file, schema, or manifest. */
+  readonly declared: boolean;
+  /** Code fallback; never recorded for secret-like names. */
+  readonly default?: string;
+}
+
+export interface JobFacts {
+  readonly name: string;
+  readonly kind: string;
+  readonly schedule?: string;
+  readonly channel?: string;
+  readonly runtime?: string;
+  readonly file: string;
+}
+
+export interface Snapshot {
+  readonly $generated: string;
+  readonly format: string;
+  /** Present only for extractors that ran, so "not run" never reads as "everything removed". */
+  readonly endpoints?: Readonly<Record<string, EndpointFacts>>;
+  readonly routes?: Readonly<Record<string, RouteFacts>>;
+  readonly tables?: Readonly<Record<string, TableFacts>>;
+  readonly config?: Readonly<Record<string, ConfigFacts>>;
+  readonly jobs?: Readonly<Record<string, JobFacts>>;
+  /** External packages imported by source files. */
+  readonly packages?: readonly string[];
+  /** What could not be determined, counted per `extractor/kind`. */
+  readonly gaps: Readonly<Record<string, number>>;
+}
+
+export const SNAPSHOT_SECTIONS = ['endpoints', 'routes', 'tables', 'config', 'jobs'] as const;
+export type SnapshotSection = (typeof SNAPSHOT_SECTIONS)[number];
+
+/** Build the snapshot from extraction results (the same projection the pages use). */
+export function buildSnapshot(results: ReadonlyMap<ExtractorId, ExtractResult>): Snapshot {
+  const get = <T>(id: ExtractorId): T | undefined => results.get(id) as T | undefined;
+  const endpoints = get<EndpointsResult>('endpoints');
+  const routes = get<RoutesResult>('routes');
+  const schema = get<SchemaResult>('schema');
+  const config = get<ConfigResult>('config');
+  const jobs = get<JobsResult>('jobs');
+  const deps = get<DepsResult>('deps');
+
+  const gaps: Record<string, number> = {};
+  for (const result of results.values()) {
+    for (const gap of result.gaps) {
+      const key = `${gap.extractor}/${gap.kind}`;
+      gaps[key] = (gaps[key] ?? 0) + 1;
+    }
+  }
+
+  return {
+    $generated: SNAPSHOT_MARKER,
+    format: SNAPSHOT_FORMAT,
+    ...(endpoints === undefined ? {} : {
+      endpoints: keyed(endpoints.entries.map((entry) => {
+        const facts: EndpointFacts = {
+          method: entry.method,
+          path: entry.path,
+          ...(entry.application === undefined ? {} : { application: entry.application }),
+          params: [...entry.params],
+          guards: [...entry.middleware],
+          ...(entry.requestShape === undefined ? {} : { request: entry.requestShape.name }),
+          ...(entry.responseShape === undefined ? {} : { response: entry.responseShape.name }),
+          resolved: entry.finalPathResolved !== false,
+          certainty: entry.certainty,
+          file: entry.source.file,
+        };
+        return { key: `${entry.method} ${entry.path}`, qualifier: entry.application, value: facts };
+      })),
+    }),
+    ...(routes === undefined ? {} : {
+      routes: keyed(routes.entries.map((entry) => ({
+        key: entry.kind === 'page' ? entry.path : `${entry.path} (${entry.kind})`,
+        value: {
+          path: entry.path,
+          kind: entry.kind,
+          params: [...entry.params],
+          guards: uniqueSorted(entry.guards.map((guard) => guard.name)),
+          file: entry.source.file,
+        },
+      }))),
+    }),
+    ...(schema === undefined ? {} : {
+      tables: keyed(schema.entries.map((entry) => {
+        const columns: Record<string, ColumnFacts> = {};
+        for (const field of [...entry.fields].sort((a, b) => compareStrings(a.name, b.name))) {
+          columns[field.name] = {
+            type: field.type,
+            ...(field.nullable === undefined ? {} : { nullable: field.nullable }),
+            ...(field.isPrimaryKey === true ? { primaryKey: true } : {}),
+            ...(field.isUnique === true ? { unique: true } : {}),
+            ...(field.defaultValue === undefined ? {} : { default: field.defaultValue }),
+          };
+        }
+        return { key: entry.name, qualifier: entry.workspace, value: {
+          name: entry.name,
+          kind: entry.kind,
+          ...(entry.modelName === undefined || entry.modelName === entry.name ? {} : { model: entry.modelName }),
+          columns,
+          indexes: uniqueSorted(entry.indexes.map((index) =>
+            `${index.unique === true ? 'unique ' : ''}(${index.fields.join(', ')})`)),
+          relations: uniqueSorted(entry.relations.map((relation) =>
+            `${relation.field} -> ${relation.targetModel}${relation.cardinality === undefined ? '' : ` (${relation.cardinality})`}`)),
+          file: entry.source.file,
+        } };
+      })),
+    }),
+    ...(config === undefined ? {} : {
+      config: keyed(config.entries.map((entry) => {
+        return { key: entry.name, qualifier: entry.workspace, value: {
+          name: entry.name,
+          kind: entry.kind,
+          ...(entry.workspace === undefined || entry.workspace === '' ? {} : { workspace: entry.workspace }),
+          secretLike: entry.isSecretLike,
+          declared: entry.declarations.length > 0,
+          ...(entry.defaultValue === undefined || entry.isSecretLike ? {} : { default: entry.defaultValue }),
+        } };
+      })),
+    }),
+    ...(jobs === undefined ? {} : {
+      jobs: keyed(jobs.entries.map((entry) => ({ key: `${entry.kind} ${entry.name}`, value: {
+        name: entry.name,
+        kind: entry.kind,
+        ...(entry.schedule === undefined ? {} : { schedule: entry.schedule }),
+        ...(entry.channel === undefined ? {} : { channel: entry.channel }),
+        ...(entry.runtime === undefined ? {} : { runtime: entry.runtime }),
+        file: entry.source.file,
+      } }))),
+    }),
+    ...(deps === undefined ? {} : {
+      packages: uniqueSorted(deps.entries.flatMap((entry) => entry.externals)),
+    }),
+    gaps: Object.fromEntries(Object.entries(gaps).sort(([a], [b]) => compareStrings(a, b))),
+  };
+}
+
+interface KeyedItem<T> {
+  /** Identity a reader recognises: `GET /orders`, `users`, `PORT`. */
+  readonly key: string;
+  /** Application or workspace scope; used only to tell apart entries that share a key. */
+  readonly qualifier?: string | undefined;
+  readonly value: T;
+}
+
+/**
+ * Key entries by identity, sorted.
+ *
+ * The plain key is used whenever it is unique. A scope is added only when two
+ * entries share a key, because scope identifiers contain file paths. If they
+ * were always part of the key, moving the file that creates the app would turn
+ * every endpoint into one removed and one added. Two entries that still collide
+ * (the same route registered twice, which extraction reports as a gap) are kept
+ * apart by their file, then by order, so neither is silently dropped.
+ */
+function keyed<T extends object>(items: readonly KeyedItem<T>[]): Record<string, T> {
+  const byKey = new Map<string, KeyedItem<T>[]>();
+  for (const item of items) {
+    const list = byKey.get(item.key);
+    if (list === undefined) byKey.set(item.key, [item]);
+    else list.push(item);
+  }
+  const out: [string, T][] = [];
+  for (const [key, group] of byKey) {
+    if (group.length === 1) {
+      out.push([key, (group[0] as KeyedItem<T>).value]);
+      continue;
+    }
+    const byScope = new Map<string, T[]>();
+    for (const item of group) {
+      const scope = item.qualifier === undefined || item.qualifier === '' ? '' : ` [${item.qualifier}]`;
+      const list = byScope.get(scope);
+      if (list === undefined) byScope.set(scope, [item.value]);
+      else list.push(item.value);
+    }
+    for (const [scope, values] of byScope) {
+      if (values.length === 1 && byScope.size > 1) {
+        out.push([`${key}${scope}`, values[0] as T]);
+        continue;
+      }
+      const sorted = [...values].sort((a, b) => compareStrings(stableJson(a), stableJson(b)));
+      const seen = new Map<string, number>();
+      for (const value of sorted) {
+        const file = (value as { readonly file?: unknown }).file;
+        const base = `${key}${scope} @ ${typeof file === 'string' ? file : '?'}`;
+        const count = (seen.get(base) ?? 0) + 1;
+        seen.set(base, count);
+        out.push([count === 1 ? base : `${base} #${count}`, value]);
+      }
+    }
+  }
+  return Object.fromEntries(out.sort(([a], [b]) => compareStrings(a, b)));
+}
+
+function uniqueSorted(values: readonly string[]): string[] {
+  return [...new Set(values)].sort(compareStrings);
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * One entity per line, so a pull request diff of the file reads as a list of
+ * what changed rather than a wall of re-indented JSON.
+ */
+export function serialiseSnapshot(snapshot: Snapshot): string {
+  const lines: string[] = ['{'];
+  const entries = Object.entries(snapshot).filter(([, value]) => value !== undefined);
+  entries.forEach(([key, value], index) => {
+    const comma = index === entries.length - 1 ? '' : ',';
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const inner = Object.entries(value as Record<string, unknown>);
+      if (inner.length === 0) {
+        lines.push(`  ${JSON.stringify(key)}: {}${comma}`);
+        return;
+      }
+      lines.push(`  ${JSON.stringify(key)}: {`);
+      inner.forEach(([innerKey, innerValue], innerIndex) => {
+        lines.push(`    ${JSON.stringify(innerKey)}: ${JSON.stringify(innerValue)}${innerIndex === inner.length - 1 ? '' : ','}`);
+      });
+      lines.push(`  }${comma}`);
+      return;
+    }
+    lines.push(`  ${JSON.stringify(key)}: ${JSON.stringify(value)}${comma}`);
+  });
+  lines.push('}');
+  return `${lines.join('\n')}\n`;
+}
+
+export class SnapshotFormatError extends Error {}
+
+/** Parse a committed snapshot. Throws SnapshotFormatError on anything else. */
+export function parseSnapshot(text: string): Snapshot {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new SnapshotFormatError(`not valid JSON: ${(error as Error).message}`);
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new SnapshotFormatError('not a JSON object');
+  }
+  const record = value as Record<string, unknown>;
+  if (record['format'] !== SNAPSHOT_FORMAT) {
+    throw new SnapshotFormatError(`unsupported format ${JSON.stringify(record['format'])}; expected ${SNAPSHOT_FORMAT}`);
+  }
+  for (const section of [...SNAPSHOT_SECTIONS, 'gaps']) {
+    const part = record[section];
+    if (part !== undefined && (part === null || typeof part !== 'object' || Array.isArray(part))) {
+      throw new SnapshotFormatError(`section '${section}' is not an object`);
+    }
+  }
+  if (record['packages'] !== undefined && !Array.isArray(record['packages'])) {
+    throw new SnapshotFormatError("section 'packages' is not an array");
+  }
+  return record as unknown as Snapshot;
+}

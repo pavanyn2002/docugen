@@ -84,6 +84,7 @@ describe('command surface', () => {
       'bootstrap',
       'change',
       'check',
+      'diff',
       'doctor',
       'document',
       'explain',

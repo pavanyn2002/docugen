@@ -51,6 +51,7 @@ docs/
     jobs.md             crons, queue consumers, scheduled tasks
     config.md           env vars: where read, where declared
     tech-stack.md       languages, frameworks and versions, tooling, infrastructure
+    snapshot.json       the facts above as data, for `check` and `docgen diff`
     guide/              AI mode: overview, architecture, API and data guides,
                         flows, security, setup, deployment        (inferred)
     behaviour.md        what each surface does                    (inferred)

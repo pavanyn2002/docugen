@@ -220,7 +220,7 @@ async function listGenerated(root: string, outDir: string): Promise<readonly str
       const next = `${relative}/${entry.name}`;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) await walk(next);
-      else if (entry.isFile() && /\.(md|mmd)$/.test(entry.name) && isGeneratedFile(next, await fs.readFile(path.join(root, next), 'utf8'))) found.push(next);
+      else if (entry.isFile() && /\.(md|mmd|json)$/.test(entry.name) && isGeneratedFile(next, await fs.readFile(path.join(root, next), 'utf8'))) found.push(next);
     }
   }
 

@@ -27,6 +27,7 @@ import { writeFileAtomically } from '../util/atomic.js';
 import { projectRenderResults } from './projection.js';
 import { assertGeneratedPath, assertGeneratedTargets, isGeneratedFile } from '../util/generated.js';
 import { computeWalkthroughFiles } from '../walkthrough/render.js';
+import { buildSnapshot, serialiseSnapshot, SNAPSHOT_FILE } from '../drift/snapshot.js';
 
 /** A file to write: repo-relative POSIX path and its full contents. */
 export interface RenderedFile {
@@ -126,6 +127,11 @@ export function renderAll(
       contents: renderTechStackPage({ inventory: run.inventory, context, outDir }),
     });
   }
+
+  // The semantic model the pages are rendered from, so `check` and `diff` can
+  // say what changed (an endpoint removed, a guard dropped), not only which
+  // page would change.
+  files.push({ path: `${outDir}/${SNAPSHOT_FILE}`, contents: serialiseSnapshot(buildSnapshot(projectedResults)) });
 
   const maxNodes = run.config.diagrams.maxNodes;
   files.push(

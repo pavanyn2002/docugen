@@ -14,6 +14,9 @@ import type { Logger } from '../util/logger.js';
 import { loadFeatureRecords } from '../features/store.js';
 import { evaluateGovernance } from '../governance/evaluate.js';
 import { parsePolicyDate } from './policy.js';
+import { semanticDrift } from '../drift/compare.js';
+import type { SemanticDrift } from '../drift/compare.js';
+import { renderSemanticChanges } from '../drift/report.js';
 
 export interface CheckCommandOptions {
   readonly cwd: string;
@@ -52,6 +55,9 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
   });
   const expected = await computeExpectedFiles(run);
   const drift = await findDrift(config.root, toPosix(config.outDir), expected);
+  // What changed, not only which file: compared only when pages are stale, so
+  // a clean check does no extra work.
+  const semantic = drift.length === 0 ? undefined : await semanticDrift(config.root, toPosix(config.outDir), expected);
 
   const cards = activeCards([...(await loadCards(config.root)).values()], run.graph);
   const answers = await loadAnswers(config.root);
@@ -71,6 +77,7 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
         {
           ok: drift.length === 0 && governance.ok && !(options.strict === true && (openQuestions > 0 || untriaged > 0)),
           drift,
+          ...(semantic === undefined ? {} : { semantic: semanticJson(semantic) }),
           openQuestions,
           untriagedAnswers: untriaged,
           checkedFiles: expected.length,
@@ -82,6 +89,7 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
     );
   } else {
     report(drift, expected.length, openQuestions, untriaged, governance, options);
+    if (semantic !== undefined) reportSemantic(semantic, options);
   }
 
   if (drift.length > 0) {
@@ -155,4 +163,18 @@ function report(
         'page, because nothing about it looks wrong.',
     )}`,
   );
+}
+
+function semanticJson(semantic: SemanticDrift): unknown {
+  return semantic.status === 'compared'
+    ? { status: semantic.status, file: semantic.file, counts: semantic.comparison.counts, incomparable: semantic.comparison.incomparable, changes: semantic.comparison.changes }
+    : semantic;
+}
+
+function reportSemantic(semantic: SemanticDrift, options: CheckCommandOptions): void {
+  if (semantic.status !== 'compared') {
+    options.logger.info(`\n  ${colors().dim(`semantic changes unavailable: ${semantic.file} ${semantic.status === 'missing' ? 'is missing' : 'is invalid'} (${semantic.reason})`)}`);
+    return;
+  }
+  for (const line of renderSemanticChanges(semantic.comparison, { limit: 40 })) options.logger.info(line);
 }

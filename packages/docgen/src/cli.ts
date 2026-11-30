@@ -23,6 +23,7 @@ import { runStatusCommand } from './commands/status.js';
 import { runFleetCommand } from './commands/fleet.js';
 import { runIndexGraphCommand } from './commands/index-graph.js';
 import { runImpactCommand } from './commands/impact.js';
+import { runDiffCommand } from './commands/diff.js';
 import {
   runFeatureAddCommand,
   runFeatureListCommand,
@@ -256,6 +257,29 @@ export function buildCli(): Command {
           base: commandOptions.base,
           maxDepth: commandOptions.maxDepth,
           limit: commandOptions.limit,
+          json: commandOptions.json === true,
+          logger: createLogger({ level: resolveLogLevel(globals) }),
+        });
+      },
+    );
+
+  program
+    .command('diff')
+    .description('compare the API, schema, config, jobs and packages semantically against a Git revision - no LLM or network')
+    .option('--base <ref>', 'Git revision whose committed snapshot.json is the baseline', 'HEAD')
+    .option('--from <file>', 'baseline snapshot file instead of Git')
+    .option('--to <file>', 'compare against this snapshot file instead of the working tree (needs --from)')
+    .option('--fail-on <impacts>', 'fail on these impacts: breaking, security, additive, info, any, none', 'none')
+    .option('--json', 'machine-readable output on stdout', false)
+    .action(
+      async (commandOptions: { base: string; from?: string; to?: string; failOn: string; json?: boolean }) => {
+        const globals = program.opts<GlobalOptions>();
+        await runDiffCommand({
+          ...repositoryContext(globals),
+          base: commandOptions.base,
+          ...(commandOptions.from === undefined ? {} : { from: commandOptions.from }),
+          ...(commandOptions.to === undefined ? {} : { to: commandOptions.to }),
+          failOn: commandOptions.failOn,
           json: commandOptions.json === true,
           logger: createLogger({ level: resolveLogLevel(globals) }),
         });

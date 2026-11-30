@@ -80,6 +80,7 @@ describe('rendered file set', () => {
       'docs/generated/jobs.md',
       'docs/generated/routes.md',
       'docs/generated/schema.md',
+      'docs/generated/snapshot.json',
       'docs/generated/tech-stack.md',
     ]);
   });
