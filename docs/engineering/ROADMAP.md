@@ -207,7 +207,37 @@ FastAPI and Python endpoint tests.
 
 Moving the readers onto the syntax tree is **not started**. With no further
 measured misses, a rewrite of working, tested readers is not justified yet.
-Probe Django, Rails and Spring the same way next.
+
+**Second probe round: Django, Spring and Express.**
+- **Spring:** no misses. Multi-path `@RequestMapping`, constants,
+  `method = {POST, PUT}`, multi-line annotations and commented-out mappings
+  were all handled.
+- **Django:**
+  - `@login_required` and its relatives on function views, and
+    `LoginRequiredMixin`-style bases and `@method_decorator(...)` on class
+    views, were not read at all. Every Django view showed no access control
+    unless it was DRF.
+  - Adjacent-literal paths dropped the route.
+- **Express:**
+  - `router.route(path).get(...).put(...)` produced nothing.
+  - Path arrays were a gap.
+  - An inline router inside `use()` is still unread (recorded in
+    KNOWN-LIMITATIONS).
+
+All but that last item are fixed, with tests in
+`tests/probe-regressions.test.ts`.
+
+**Measured on real repositories** (`docgen diff` between snapshots from the
+build before and after these fixes):
+
+| Repository | Change |
+|---|---|
+| directus, mastodon, mall | none |
+| netbox | 37 endpoints now show `LoginRequiredMixin` / `UserPassesTestMixin` (checked: `NotificationsView(LoginRequiredMixin, View)`, `BaseRQView(UserPassesTestMixin, View)`) |
+| sentry | 21 endpoints now show `login_required` (checked: `confirm_email` is decorated with it) |
+| polar | 135 backoffice endpoints added, all `api_route(..., methods=["GET", "POST"])` (68 GET, 67 POST), plus two honest new gaps: `methods=[callback_method]` and an include of a function parameter |
+
+Next: probe Rails, Laravel, Go and ASP.NET the same way.
 
 ## 8. Large repositories
 

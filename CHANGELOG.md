@@ -56,6 +56,21 @@ All notable changes to Docugen are documented here.
 
 ### Fixed
 
+- **Django access control was invisible.** `@login_required`,
+  `@permission_required(...)`, `@staff_member_required`,
+  `@user_passes_test(...)` and custom `*_required` decorators on function
+  views, and `LoginRequiredMixin`-style bases or `@method_decorator(...)` on
+  class views, are now shown as each endpoint's guards. On netbox, 37
+  endpoints gained their mixin; on sentry, 21 gained `login_required`.
+  `require_GET` and similar decorators limit verbs, not callers, and are not
+  listed.
+- **Express `router.route(path).get(...).put(...)` chains were dropped.**
+  They are now read with their middleware, and `app.get(['/a', '/b'], h)` is
+  served at each path. Django `path("v2/" "items/", view)` (adjacent
+  literals) no longer loses the route.
+- **FastAPI `api_route`**: on polar, 135 backoffice endpoints declared with
+  `api_route(..., methods=["GET", "POST"])` are now documented.
+
 - **FastAPI `api_route` and `add_api_route` were dropped without a trace.**
   Both are now read, with their `methods=` (GET when absent, as in FastAPI). A
   `methods=` that cannot be evaluated is reported as a gap. Adjacent string

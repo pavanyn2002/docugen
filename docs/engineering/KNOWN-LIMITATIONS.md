@@ -19,6 +19,8 @@ worse than a reported one.
 | **Request and response shapes are names, not structures.** `api.md` names the DTO, zod schema or model; it does not expand its fields. | Not applicable. The output never claims fields. |
 | **Guards are what the code declares.** A guard applied by a reverse proxy or gateway is not seen. A NestJS global guard that reads route metadata is labelled `(global, reads route metadata)` and listed with the route's metadata decorators (`@Public()`, `@Authenticated({ public: true })`). What the guard then decides from them is not interpreted. Spring Security `HttpSecurity` / `SecurityFilterChain` rules are not interpreted. | NestJS: yes, through the label. Spring: yes, a `spring-security-config-not-read` gap at the configuration. A proxy or gateway: no. |
 | **GraphQL, tRPC, gRPC, WebSocket and SignalR APIs are not read.** | Yes: they are listed as recognised but not read when detected. |
+| **Express: a router built inline inside `use()`** (`app.use('/admin', auth, express.Router().get('/stats', h))`) is not read. | No. Found by probing; uncommon in the measured repositories. |
+| **FastAPI routes registered on an app passed in as a function parameter** (polar's `app.add_api_route("/openapi.json", ...)` inside a setup function) are not documented. | Partly: an `include_router` of a parameter is a gap; a route on one is not. |
 | **Configuration is names only.** Values from `.env` files are never read. Defaults are recorded only when they are literal fallbacks in code and the name is not secret-shaped. | Not applicable. |
 | **The module graph covers JavaScript and TypeScript only.** | Yes: `modules.mmd` is empty for other languages. |
 
