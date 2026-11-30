@@ -425,6 +425,30 @@ function unsupportedRouteStyles(file: string, source: JavaSource): readonly Gap[
   return gaps;
 }
 
+/**
+ * Access rules declared in a Spring Security configuration
+ * (`http.authorizeHttpRequests(...)`, a `SecurityFilterChain` bean, or a
+ * `WebSecurityConfigurerAdapter`) apply by URL pattern, outside the
+ * controllers. They are not interpreted, so an endpoint can show no guard
+ * while being protected here, or a method annotation while being opened here.
+ * Saying so is the honest alternative to an empty guard column.
+ */
+function securityConfigGap(file: string, source: JavaSource): Gap | undefined {
+  // The first use, not the import that names the type.
+  const match = [...source.masked.matchAll(/\b(?:SecurityFilterChain|HttpSecurity|ServerHttpSecurity|WebSecurityConfigurerAdapter)\b/g)]
+    .find((candidate) => !/^\s*import\b/.test(source.masked.slice(source.masked.lastIndexOf('\n', candidate.index) + 1, candidate.index)));
+  if (match === undefined) return undefined;
+  return {
+    extractor: 'endpoints',
+    kind: 'spring-security-config-not-read',
+    message:
+      'Spring Security access rules are configured here (HttpSecurity / SecurityFilterChain). They ' +
+      'are not interpreted: guards shown for endpoints come only from method and class annotations ' +
+      '(@PreAuthorize, @Secured), so an endpoint may be protected or opened here without it showing.',
+    source: { file, line: source.lineAt(match.index) },
+  };
+}
+
 function compact(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -448,6 +472,8 @@ export async function extractSpringEndpoints(args: {
   const sharedConstants = createSharedConstants();
   /** Files that may declare a type of a given simple name, in path order. */
   const declaredIn = new Map<string, string[]>();
+  /** Spring Security configuration, which decides access outside the controllers. */
+  const securityGaps: Gap[] = [];
 
   for (const relative of files) {
     let contents: string;
@@ -457,6 +483,10 @@ export async function extractSpringEndpoints(args: {
       continue;
     }
     if (/Mapping\b|RouterFunction|coRouter|\.ws\.rs\b/.test(contents)) candidates.set(relative, contents);
+    if (/HttpSecurity|SecurityFilterChain|WebSecurityConfigurerAdapter/.test(contents)) {
+      const gap = securityConfigGap(relative, readJavaSource(relative, contents));
+      if (gap !== undefined) securityGaps.push(gap);
+    }
 
     for (const match of contents.matchAll(TYPE_NAME)) {
       const name = match[1] as string;
@@ -483,7 +513,7 @@ export async function extractSpringEndpoints(args: {
   }
 
   if (entries.length === 0 && gaps.length === 0) return EMPTY;
-  if (entries.length > 0) gaps.push(...(await contextPathGaps(args)));
+  if (entries.length > 0) gaps.push(...(await contextPathGaps(args)), ...securityGaps);
 
   return { found: true, entries, gaps };
 }

@@ -48,6 +48,19 @@ All notable changes to Docugen are documented here.
   `docgen.config.json`. Use it on repositories you do not trust. The default is
   unchanged, so existing typed configs keep working.
 
+### Fixed
+
+- **NestJS routes no longer look protected when the global guard lets them
+  through.** A global guard that injects a `Reflector` decides per route from
+  metadata. immich's `POST /api/auth/login` carries
+  `@Authenticated({ public: true })`, yet showed only `AuthGuard (global)`.
+  Decorators that call `SetMetadata` are now listed for each route as written,
+  and such a guard is labelled `(global, reads route metadata)`.
+- **Spring Security configuration is reported, not ignored.** Access rules in
+  `HttpSecurity` / `SecurityFilterChain` are not interpreted, and endpoints they
+  protected showed an empty guard column without explanation. A
+  `spring-security-config-not-read` gap now points at the configuration.
+
 ### Changed
 
 - **A change rewrites only the pages it affects.** Every page's

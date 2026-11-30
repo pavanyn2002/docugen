@@ -104,3 +104,44 @@ describe('tsconfig paths in monorepo packages', () => {
     expect(aliasCandidates('@/x', aliases, 'server/src/a.ts')).toEqual(['web/x']);
   });
 });
+
+describe('Nest guards that decide per route from metadata', () => {
+  // immich: the global AuthGuard injects a Reflector and lets a route through
+  // when it carries `@Authenticated({ public: true })`. Showing only
+  // "AuthGuard (global)" on POST /api/auth/login implied a login was required.
+  it('labels a metadata-reading global guard and lists each route\'s metadata decorators', async () => {
+    const root = await repository({
+      'package.json': '{"name":"api","dependencies":{"@nestjs/core":"10"}}',
+      'src/main.ts':
+        "import { NestFactory } from '@nestjs/core';\nimport { AppModule } from './app.module';\n" +
+        'async function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n}\n',
+      'src/app.module.ts':
+        "import { Module } from '@nestjs/common';\nimport { APP_GUARD } from '@nestjs/core';\nimport { Auth } from './auth';\nimport { AuthGuard, AuditGuard } from './guards';\n" +
+        '@Module({ controllers: [Auth], providers: [{ provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_GUARD, useClass: AuditGuard }] })\nexport class AppModule {}\n',
+      'src/guards.ts':
+        "import { CanActivate, Injectable } from '@nestjs/common';\nimport { Reflector } from '@nestjs/core';\nimport { readOptions } from './options';\n" +
+        '@Injectable()\nexport class AuthGuard implements CanActivate {\n  constructor(private reflector: Reflector) {}\n' +
+        '  canActivate(context) { return readOptions(this.reflector, context).public === true; }\n}\n' +
+        '@Injectable()\nexport class AuditGuard implements CanActivate {\n  canActivate() { return true; }\n}\n',
+      'src/decorators.ts':
+        "import { SetMetadata, applyDecorators } from '@nestjs/common';\nimport { ApiBearerAuth } from '@nestjs/swagger';\n" +
+        "export const Public = () => SetMetadata('isPublic', true);\n" +
+        "export function Roles(...roles: string[]) {\n  return applyDecorators(SetMetadata('roles', roles), ApiBearerAuth());\n}\n" +
+        "export const Documented = () => ApiBearerAuth();\n",
+      'src/auth.ts':
+        "import { Controller, Get, Post, SetMetadata } from '@nestjs/common';\nimport { Public, Roles, Documented } from './decorators';\n" +
+        "@Controller('auth')\n@Roles('member')\nexport class Auth {\n" +
+        "  @Post('login')\n  @Public()\n  login() {}\n" +
+        "  @Get('admin')\n  @Roles('admin')\n  @Documented()\n  admin() {}\n" +
+        "  @Get('flag')\n  @SetMetadata('feature',\n    'beta')\n  flag() {}\n}\n",
+    });
+    const result = await extractNestEndpoints({ root, exclude: [] });
+    const rows = Object.fromEntries(result.entries.map((entry) => [`${entry.method} ${entry.path}`, entry.middleware]));
+    expect(rows).toEqual({
+      'POST /auth/login': ['AuditGuard (global)', 'AuthGuard (global, reads route metadata)', "@Public()", "@Roles('member')"],
+      'GET /auth/admin': ['AuditGuard (global)', 'AuthGuard (global, reads route metadata)', "@Roles('admin')", "@Roles('member')"],
+      // Written across two lines in the source; shown on one.
+      'GET /auth/flag': ['AuditGuard (global)', 'AuthGuard (global, reads route metadata)', "@Roles('member')", "@SetMetadata('feature', 'beta')"],
+    });
+  });
+});

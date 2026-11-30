@@ -17,7 +17,7 @@ are, but get no new investment until the core is reliable.
 | 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **opt-out done, unreleased**; default unchanged pending a decision |
 | 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done, unreleased** (bin alias, docs, CI and test guard); the name itself is not ours |
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | planned |
-| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | planned |
+| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done, unreleased** |
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
 | 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
 | 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | benchmark first |
@@ -124,10 +124,21 @@ Spring Security `HttpSecurity` chains are not read at all. Either way, the
 Middleware column can be wrong about access control, which is the
 security-relevant fact users look for.
 
-**Fix.** Read per-route exemption metadata for NestJS (`SetMetadata` /
-`@Public`-style decorators that the global guard checks). Report
-out-of-source security configuration as a gap ("access control is configured in
-`SecurityConfig.java`; not interpreted") instead of showing nothing.
+**Done.**
+- **NestJS:** decorator factories that call `SetMetadata` are found anywhere in
+  the repository. Their uses on a controller or route are listed in the guard
+  column as written, for example `@Authenticated({ public: true })` or
+  `@Roles('admin')`. A global guard that injects a `Reflector` is labelled
+  `(global, reads route metadata)`. On immich, `POST /api/auth/login` now reads
+  `AuthGuard (global, reads route metadata)`, `@Authenticated({ public: true })`
+  instead of an unqualified `AuthGuard (global)`. All 291/291 spec operations
+  are still matched.
+- **Spring:** a `spring-security-config-not-read` gap points at the first use of
+  `HttpSecurity` / `SecurityFilterChain` / `WebSecurityConfigurerAdapter`, never
+  at an import or a comment. On mall it found both `SecurityConfig.java` files.
+  Endpoint counts are unchanged on mall, cal.com and bitwarden.
+- **Tests:** `tests/nest-application.test.ts` and
+  `tests/spring-security-config.test.ts`.
 
 ## 6. Page churn from a global fingerprint
 

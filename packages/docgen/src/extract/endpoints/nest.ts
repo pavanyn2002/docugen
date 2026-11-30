@@ -60,6 +60,12 @@ export async function extractNestEndpoints(args: {
   const controllers = new Map<string, string>();
   let found = false;
 
+  // Guards often decide per route from metadata that a decorator sets
+  // (`@Public()`, immich's `@Authenticated({ public: true })`). Which decorators
+  // set metadata, and which guards read it, can be defined in any file, so they
+  // are collected before any controller is read.
+  const metadata = await scanRouteMetadata(args.root, files);
+
   for (const relative of files) {
     let contents: string;
     try {
@@ -79,7 +85,7 @@ export async function extractNestEndpoints(args: {
 
     found = true;
     const resolvedPrefixes = await resolveControllerPrefixes(relative, evaluation);
-    const parsed = parseNestController(relative, contents, resolvedPrefixes);
+    const parsed = parseNestController(relative, contents, resolvedPrefixes, metadata.decorators);
     entries.push(...parsed.entries);
     gaps.push(...parsed.gaps);
     for (const [key, controller] of parsed.controllers) controllers.set(key, controller);
@@ -105,7 +111,7 @@ export async function extractNestEndpoints(args: {
     controllers.get(endpointKey(entry.source.file, entry.source.line)),
   );
   const prefixed = await applyGlobalPrefixes(args.root, bound, globalPrefixes, gaps);
-  const scoped = await applyRootModules(args.root, files, prefixed, controllers, evaluation);
+  const scoped = await applyRootModules(args.root, files, prefixed, controllers, evaluation, metadata.readers);
   return { entries: scoped, gaps, found };
 }
 
@@ -117,6 +123,8 @@ export function parseNestController(
    * keyed by the `@Controller(...)` call's start offset (see resolveControllerPrefixes).
    */
   resolvedPrefixes: ReadonlyMap<number, readonly string[]> = new Map(),
+  /** Names of decorator factories that call `SetMetadata` (see scanRouteMetadata). */
+  metadataDecorators: ReadonlySet<string> = new Set(),
 ): {
   entries: readonly EndpointEntry[];
   gaps: readonly Gap[];
@@ -148,6 +156,7 @@ export function parseNestController(
     }
 
     const classGuards = decoratorArgumentNames(findDecorator(node, 'UseGuards'));
+    const classMetadata = routeMetadata(node, source, metadataDecorators);
     // `@Controller({ version })` or `@Version()` selects the handler by API version,
     // so controllers sharing a path for different versions do not compete.
     const controllerVersioned = controllerDeclaresVersion(controller.arguments[0]);
@@ -170,6 +179,8 @@ export function parseNestController(
             ...classGuards,
             ...decoratorArgumentNames(findDecorator(member, 'UseGuards')),
             ...decoratorArgumentNames(findDecorator(member, 'UseInterceptors')),
+            ...classMetadata,
+            ...routeMetadata(member, source, metadataDecorators),
           ];
 
           entries.push({
@@ -551,6 +562,8 @@ async function applyRootModules(
   entries: readonly EndpointEntry[],
   controllers: ReadonlyMap<string, string>,
   evaluation: Evaluation,
+  /** Guard classes that read route metadata through a Reflector. */
+  metadataReaders: ReadonlySet<string> = new Set(),
 ): Promise<readonly EndpointEntry[]> {
   const modules = new Map<string, { controllers: string[]; imports: string[]; guards: string[] }>();
   const roots: { module: string; file: string; guards: string[] }[] = [];
@@ -659,8 +672,16 @@ async function applyRootModules(
       // Global guards run before the controller's own, so they come first.
       // Labelled, because a global guard often lets a route through on its own
       // metadata (`@Public()`, immich's `@Authenticated({ public: true })`);
-      // that it runs does not mean the route requires a login.
-      ...(shared.length === 0 ? {} : { middleware: [...new Set([...shared.map((guard) => `${guard} (global)`), ...entry.middleware])] }),
+      // that it runs does not mean the route requires a login. A guard shown to
+      // read route metadata says so, and the route's metadata decorators are
+      // listed beside it, so the page never implies more protection than the
+      // code proves.
+      ...(shared.length === 0 ? {} : {
+        middleware: [...new Set([
+          ...shared.map((guard) => metadataReaders.has(guard) ? `${guard} (global, reads route metadata)` : `${guard} (global)`),
+          ...entry.middleware,
+        ])],
+      }),
     };
   });
 }
@@ -703,4 +724,77 @@ async function classNames(module: StaticModule, expression: ts.Expression | unde
     else if (ts.isSpreadElement(element)) names.push(...(await classNames(list.module, element.expression, evaluation)));
   }
   return names;
+}
+
+/** Longest decorator text shown in the guard column; longer ones are cut with an ellipsis. */
+const MAX_METADATA_TEXT = 100;
+
+/**
+ * Decorator factories that set route metadata, and guard classes that read it.
+ *
+ *   export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
+ *   export const Authenticated = (options) => applyDecorators(SetMetadata(KEY, options), ...);
+ *   class AuthGuard { constructor(private reflector: Reflector) {} ... getAllAndOverride(...) }
+ *
+ * Only the repository's own definitions are recognised; nothing is executed.
+ */
+async function scanRouteMetadata(root: string, files: readonly string[]): Promise<{ decorators: Set<string>; readers: Set<string> }> {
+  const decorators = new Set<string>();
+  const readers = new Set<string>();
+  for (const file of files) {
+    let contents: string;
+    try {
+      contents = await fs.readFile(path.join(root, file), 'utf8');
+    } catch {
+      continue;
+    }
+    const sets = contents.includes('SetMetadata(');
+    const reads = contents.includes('Reflector');
+    if (!sets && !reads) continue;
+    const source = parseSourceFile(file, contents);
+    walk(source, (node) => {
+      if (sets && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined &&
+        (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) && callsSetMetadata(node.initializer)) {
+        decorators.add(node.name.text);
+      }
+      if (sets && ts.isFunctionDeclaration(node) && node.name !== undefined && callsSetMetadata(node)) decorators.add(node.name.text);
+      if (reads && ts.isClassDeclaration(node) && node.name !== undefined && readsReflector(node)) readers.add(node.name.text);
+    });
+  }
+  return { decorators, readers };
+}
+
+function callsSetMetadata(node: ts.Node): boolean {
+  let found = false;
+  walk(node, (inner) => {
+    if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === 'SetMetadata') found = true;
+  });
+  return found;
+}
+
+/**
+ * A class that takes a `Reflector`. Nest injects one for exactly one purpose,
+ * reading route metadata, and the read itself is often in a helper outside
+ * the class (immich's AuthGuard calls `getAuthenticatedOptions(this.reflector, ...)`).
+ */
+function readsReflector(node: ts.ClassDeclaration): boolean {
+  let typed = false;
+  walk(node, (inner) => {
+    if (ts.isTypeReferenceNode(inner) && ts.isIdentifier(inner.typeName) && inner.typeName.text === 'Reflector') typed = true;
+  });
+  return typed;
+}
+
+/** `@SetMetadata(...)` and calls of the repository's metadata decorators on a class or method, as written. */
+function routeMetadata(node: ts.Node, source: ts.SourceFile, metadataDecorators: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const decorator of ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : []) {
+    const call = decorator.expression;
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) continue;
+    const name = call.expression.text;
+    if (name !== 'SetMetadata' && !metadataDecorators.has(name)) continue;
+    const text = `@${call.getText(source).replace(/\s+/g, ' ')}`;
+    out.push(text.length > MAX_METADATA_TEXT ? `${text.slice(0, MAX_METADATA_TEXT - 1)}…` : text);
+  }
+  return out;
 }
