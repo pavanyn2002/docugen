@@ -87,6 +87,53 @@ interface PyClass {
   readonly permissions?: readonly string[];
   /** `http_method_names`: the upper-case verbs listed, or 'computed' when not a literal. */
   readonly allowedVerbs?: readonly string[] | 'computed';
+  /** Django access control: `LoginRequiredMixin`-style bases and `@method_decorator(login_required)`. */
+  readonly accessControls?: readonly string[];
+}
+
+/**
+ * Django's own access mixins, and the custom ones named the same way
+ * (`TeamMemberRequiredMixin`). They gate every verb of a class-based view the
+ * way `permission_classes` does for DRF.
+ */
+const ACCESS_MIXIN = /(?:Required|Permission|Access|UserPassesTest)Mixin$/;
+
+/**
+ * Decorators that restrict who may call a Django function view:
+ * `login_required`, `permission_required(...)`, `staff_member_required`,
+ * `user_passes_test(...)`, `superuser_required`, and custom `*_required`.
+ * `require_GET` / `require_http_methods` limit verbs, not callers, and are not
+ * access control.
+ */
+function isAccessDecorator(name: string): boolean {
+  const last = name.split('.').pop() ?? name;
+  if (/^require_/.test(last)) return false;
+  return /^(?:login_required|permission_required|staff_member_required|user_passes_test|superuser_required)$/.test(last) || /_required$/.test(last);
+}
+
+/** The decorator as shown: its name, plus arguments when short (`permission_required('shop.change_order')`). */
+function decoratorLabel(text: string): string {
+  const compact = text.replace(/^@/, '').replace(/\s+/g, ' ').trim();
+  return compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
+}
+
+/** Access decorators in a block of decorator lines (the text directly above a def or class). */
+function accessDecorators(block: string): string[] {
+  const out: string[] = [];
+  for (const match of block.matchAll(/^[ \t]*@([\w.]+)(\s*\((?:[^()]|\([^()]*\))*\))?/gm)) {
+    const name = match[1] as string;
+    const args = match[2] ?? '';
+    if (isAccessDecorator(name)) {
+      out.push(decoratorLabel(`${name}${args}`));
+      continue;
+    }
+    // `@method_decorator(login_required, name="dispatch")` on a class.
+    if ((name.split('.').pop() ?? name) === 'method_decorator') {
+      const inner = /^\s*\(\s*([\w.]+)(\s*\((?:[^()]|\([^()]*\))*\))?/.exec(args);
+      if (inner !== null && isAccessDecorator(inner[1] as string)) out.push(decoratorLabel(`${inner[1]}${inner[2] ?? ''}`));
+    }
+  }
+  return out;
 }
 
 /** Every Python file of the repository, with classes and imports read on demand. */
@@ -198,17 +245,24 @@ function scanClasses(file: string, source: string): ReadonlyMap<string, PyClass>
       /^[ \t]+lookup_field[ \t]*=[ \t]*(["'])([^"']+)\1/m.exec(body)?.[2];
     const permissions = bracketedValue(body, /^[ \t]+permission_classes[ \t]*=[ \t]*[[(]/m);
     const allowedVerbs = readAllowedVerbs(body);
+    const bases = splitArguments(match[2] ?? '')
+      .filter((base) => !/^\w+\s*=/.test(base))
+      // `ModelViewSet[Document]` is `ModelViewSet` with a type parameter for
+      // the checker (django-stubs, PEP 560). It changes nothing at runtime,
+      // and read literally it is a base nobody has heard of.
+      .map((base) => base.replace(/\s*\[[\s\S]*\]\s*$/, ''));
+    // The decorator block is the run of non-blank lines directly above the class.
+    const decoratorBlock = source.slice(0, match.index).split('\n\n').pop() ?? '';
+    const accessControls = [
+      ...bases.map((base) => base.split('.').pop() as string).filter((base) => ACCESS_MIXIN.test(base)),
+      ...accessDecorators(decoratorBlock),
+    ];
 
     classes.set(name, {
       file,
       name,
       line: lineOf(source, match.index),
-      bases: splitArguments(match[2] ?? '')
-        .filter((base) => !/^\w+\s*=/.test(base))
-        // `ModelViewSet[Document]` is `ModelViewSet` with a type parameter for
-        // the checker (django-stubs, PEP 560). It changes nothing at runtime,
-        // and read literally it is a base nobody has heard of.
-        .map((base) => base.replace(/\s*\[[\s\S]*\]\s*$/, '')),
+      bases,
       methods: [...body.matchAll(/^(?: {4}|\t)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*\(/gm)].map(
         (entry) => entry[1] as string,
       ),
@@ -216,6 +270,7 @@ function scanClasses(file: string, source: string): ReadonlyMap<string, PyClass>
       ...(lookup === undefined ? {} : { lookup }),
       ...(permissions === undefined ? {} : { permissions: identifierNames(permissions) }),
       ...(allowedVerbs === undefined ? {} : { allowedVerbs }),
+      ...(accessControls.length === 0 ? {} : { accessControls }),
     });
   }
   return classes;
@@ -321,6 +376,8 @@ interface Capabilities {
   readonly lookup?: string;
   readonly permissions?: readonly string[];
   readonly allowedVerbs?: readonly string[] | 'computed';
+  /** Own and inherited Django access controls; they all apply, unlike `permission_classes`. */
+  readonly accessControls: readonly string[];
   readonly unresolvedBases: readonly string[];
 }
 
@@ -333,6 +390,7 @@ function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<
   let lookup = cls.lookup;
   let permissions = cls.permissions;
   let allowedVerbs = cls.allowedVerbs;
+  const accessControls = new Set<string>(cls.accessControls ?? []);
 
   for (const base of cls.bases) {
     const baseName = base.split('.').pop() as string;
@@ -345,9 +403,11 @@ function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<
       lookup ??= inherited.lookup;
       permissions ??= inherited.permissions;
       allowedVerbs ??= inherited.allowedVerbs;
+      for (const control of inherited.accessControls) accessControls.add(control);
       unresolvedBases.push(...inherited.unresolvedBases);
       continue;
     }
+    if (ACCESS_MIXIN.test(baseName)) continue;
     const known = DRF_ACTIONS[baseName];
     const generic = DRF_GENERIC_VERBS[baseName];
     if (known !== undefined) for (const action of known) actions.add(action);
@@ -368,6 +428,7 @@ function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<
     ...(lookup === undefined ? {} : { lookup }),
     ...(permissions === undefined ? {} : { permissions }),
     ...(allowedVerbs === undefined ? {} : { allowedVerbs }),
+    accessControls: [...accessControls],
     unresolvedBases,
   };
 }
@@ -402,7 +463,7 @@ export function classViewFacts(
   const facts = capabilitiesOf(index, cls);
   return {
     verbs: [...facts.verbs].filter((verb) => verbAllowed(facts, verb)),
-    permissions: facts.permissions ?? [],
+    permissions: [...(facts.permissions ?? []), ...facts.accessControls],
     ...(Array.isArray(facts.allowedVerbs) ? { allowedVerbs: facts.allowedVerbs as readonly string[] } : {}),
   };
 }
@@ -415,7 +476,9 @@ export function functionViewPermissions(source: string, viewName: string): reado
   // The decorator block is the run of non-blank lines directly above the def.
   const above = stripped.slice(0, definition.index).split('\n\n').pop() ?? '';
   const match = /@permission_classes\s*\(\s*[[(]([^\])]*)[\])]/.exec(above);
-  return match?.[1] === undefined ? [] : identifierNames(match[1]);
+  // Django's own decorators (`@login_required`) gate a plain function view
+  // the way permission_classes gates a DRF one; they were not read at all.
+  return [...(match?.[1] === undefined ? [] : identifierNames(match[1])), ...accessDecorators(above)];
 }
 
 // ── routers ──────────────────────────────────────────────────────────────────
@@ -636,7 +699,7 @@ export function expandRouter(
     const base = `/${registration.prefix.replace(/^\/+|\/+$/g, '')}`;
     const detailBase = `${base}/<${facts.lookup ?? 'pk'}>`;
     const handler = { file: cls.file, line: cls.line };
-    const classPermissions = facts.permissions ?? [];
+    const classPermissions = [...(facts.permissions ?? []), ...facts.accessControls];
 
     for (const action of ALL_ACTIONS) {
       if (!facts.actions.has(action)) continue;

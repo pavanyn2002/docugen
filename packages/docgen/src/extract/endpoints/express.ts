@@ -559,7 +559,12 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
   walk(source, (node) => {
     if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
     const callee = node.expression;
-    const routerVariable = expressionOwner(callee.expression, aliases) ?? ownerOfChain(node);
+    const chainedRoute = routeCallOf(callee.expression);
+    const routerVariable = expressionOwner(callee.expression, aliases) ??
+      (chainedRoute !== undefined && ts.isPropertyAccessExpression(chainedRoute.expression)
+        ? expressionOwner(chainedRoute.expression.expression, aliases)
+        : undefined) ??
+      ownerOfChain(node);
     if (routerVariable === undefined) return;
     const methodName = callee.name.text.toLowerCase();
     const position = positionOf(source, node, file);
@@ -626,16 +631,24 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       return;
     }
     if (!HTTP_METHODS.has(methodName)) return;
-    const pathArgument = node.arguments[0];
+    // `router.route('/users/:id').get(auth, show).put(auth, update)`: the path
+    // is the route() call's, and every argument of the verb is a handler.
+    // Read as an ordinary verb call, `auth` was taken for the path and both
+    // routes vanished without a gap.
+    const routeCall = chainedRoute;
+    const pathArgument = routeCall === undefined ? node.arguments[0] : routeCall.arguments[0];
     if (pathArgument === undefined) return;
-    const literalPath = literalString(pathArgument);
+    // `router.get(['/a', '/b'], handler)`: Express serves the handler at each.
+    const listedPaths = literalPathList(pathArgument);
+    const literalPath = listedPaths === undefined ? literalString(pathArgument) : undefined;
     if (literalPath !== undefined && !literalPath.startsWith('/')) return;
+    const handlerArguments = routeCall === undefined ? node.arguments.slice(1) : [...node.arguments];
     // `app.get('env')` reads a setting: a route always has a handler after its
     // path, and a computed path is never itself a function.
-    if (literalPath === undefined && (node.arguments.length < 2 || isFunctionExpression(pathArgument))) return;
+    if (literalPath === undefined && listedPaths === undefined &&
+      (handlerArguments.length < 1 || isFunctionExpression(pathArgument))) return;
     const middleware: string[] = [];
     let requestShape: ShapeRef | undefined;
-    const handlerArguments = node.arguments.slice(1);
     const middlewareArguments = handlerArguments.length > 1 ? handlerArguments.slice(0, -1) : [];
     for (const argument of middlewareArguments) {
       if (ts.isIdentifier(argument)) middleware.push(argument.text);
@@ -647,12 +660,15 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
         }
       }
     }
-    registrations.push({
-      routerVariable, method: methodName.toUpperCase() as HttpMethod,
-      ...(literalPath === undefined ? { pathExpression: pathArgument } : { path: stripParamPatterns(literalPath) }),
-      middleware,
-      ...(requestShape === undefined ? {} : { requestShape }), line: position.line, column: position.column,
-    });
+    const paths: readonly (string | undefined)[] = listedPaths ?? [literalPath];
+    for (const routePath of paths) {
+      registrations.push({
+        routerVariable, method: methodName.toUpperCase() as HttpMethod,
+        ...(routePath === undefined ? { pathExpression: pathArgument } : { path: stripParamPatterns(routePath) }),
+        middleware,
+        ...(requestShape === undefined ? {} : { requestShape }), line: position.line, column: position.column,
+      });
+    }
   });
 
   const defaultExport = bindings.exports.get('default');
@@ -665,6 +681,30 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
     registrations, mounts, unconfirmedRouters: [...unconfirmed].sort(compareStrings),
     routerFactories, useHandlers,
   };
+}
+
+/** The `.route(path)` call a verb call is chained onto, through earlier verbs of the same chain. */
+function routeCallOf(receiver: ts.Expression): ts.CallExpression | undefined {
+  let link: ts.Expression = receiver;
+  while (ts.isCallExpression(link) && ts.isPropertyAccessExpression(link.expression)) {
+    const name = link.expression.name.text;
+    if (name === 'route') return link;
+    if (!HTTP_METHODS.has(name.toLowerCase()) && name !== 'all') return undefined;
+    link = link.expression.expression;
+  }
+  return undefined;
+}
+
+/** `['/a', '/b']`: every element a literal path; otherwise undefined. */
+function literalPathList(expression: ts.Expression): readonly string[] | undefined {
+  if (!ts.isArrayLiteralExpression(expression) || expression.elements.length === 0) return undefined;
+  const paths: string[] = [];
+  for (const element of expression.elements) {
+    const value = literalString(element);
+    if (value === undefined || !value.startsWith('/')) return undefined;
+    paths.push(value);
+  }
+  return paths;
 }
 
 function unwrapExpression(expression: ts.Expression): ts.Expression {

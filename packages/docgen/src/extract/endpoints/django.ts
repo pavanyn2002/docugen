@@ -60,7 +60,16 @@ const EMPTY: DjangoResult = { found: false, entries: [], gaps: [] };
  * one truncated the name to `views.PostDetail.as_view(` and produced a broken
  * pattern downstream.
  */
-const URL_ENTRY = /\b(path|re_path|url)\s*\(\s*(?:r?)(["'])([^"']*)\2\s*,\s*([^,]+)/gm;
+const URL_ENTRY = /\b(path|re_path|url)\s*\(\s*((?:[rR]?(["'])[^"']*\3\s*)+),\s*([^,]+)/gm;
+
+/**
+ * The path a run of string literals spells. Python joins adjacent literals,
+ * so `path("v2/" "items/", view)` is `v2/items/`; reading only the first one
+ * failed the whole match and the route vanished without a gap.
+ */
+function joinedLiterals(text: string): string {
+  return [...text.matchAll(/[rR]?(["'])([^"']*)\1/g)].map((literal) => literal[2] as string).join('');
+}
 
 /** `include('app.urls')` or `include(other)` inside the second argument. */
 const INCLUDE_CALL = /^\s*include\s*\(\s*(?:(["'])([^"']*)\1|([\w.]+))/;
@@ -128,7 +137,7 @@ export function analyseUrlFile(file: string, rawContents: string): UrlFile {
   let match: RegExpExecArray | null;
   while ((match = URL_ENTRY.exec(contents)) !== null) {
     const isRegex = match[1] !== 'path';
-    const rawPath = match[3] as string;
+    const rawPath = joinedLiterals(match[2] as string);
     const rawTarget = match[4] as string;
     const inlinePrefix = inlinePrefixAt(inlineIncludes, match.index);
 
