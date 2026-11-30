@@ -227,6 +227,16 @@ export function evaluatePythonString(expression: string, constants: ReadonlyMap<
   let out = '';
   for (const raw of parts) {
     const part = raw.trim();
+    // `"/a" "/b"`: Python joins adjacent string literals at compile time.
+    const adjacent = adjacentLiterals(part);
+    if (adjacent !== undefined && adjacent.length > 1) {
+      for (const piece of adjacent) {
+        const value = evaluatePythonString(piece, constants);
+        if (value === undefined) return undefined;
+        out += value;
+      }
+      continue;
+    }
     const literal = /^([rRuUbBfF]{0,2})(["'])((?:\\.|(?!\2).)*)\2$/s.exec(part);
     if (literal !== null) {
       const flags = (literal[1] as string).toLowerCase();
@@ -254,6 +264,19 @@ export function evaluatePythonString(expression: string, constants: ReadonlyMap<
     out += known;
   }
   return out;
+}
+
+/** A run of string literals separated only by whitespace, as its literals; otherwise undefined. */
+function adjacentLiterals(text: string): string[] | undefined {
+  const pieces: string[] = [];
+  let rest = text;
+  while (rest.length > 0) {
+    const literal = /^([rRuUbBfF]{0,2})(["'])((?:\\.|(?!\2).)*)\2\s*/s.exec(rest);
+    if (literal === null) return undefined;
+    pieces.push(literal[0].trim());
+    rest = rest.slice(literal[0].length);
+  }
+  return pieces;
 }
 
 /** Split on `separator` outside quotes and brackets; undefined when unbalanced. */
