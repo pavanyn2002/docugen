@@ -205,3 +205,32 @@ describe('API page with middleware every route shares', () => {
     expect(snapshot.endpoints['GET /b'].guards).toEqual(['requestId', 'authenticate', 'isAdmin']);
   });
 });
+
+describe('Express routes registered from a table', () => {
+  // `router[route.method](route.path, ...)` inside a loop was skipped without a
+  // trace, as was `app['get'](...)`. A literal table is read row by row; a
+  // registration computed from anything else is reported.
+  it('reads literal route tables and bracket calls, and reports what stays dynamic', async () => {
+    const root = await repo({
+      'package.json': '{"dependencies":{"express":"^4"}}',
+      'src/app.js':
+        "const express = require('express');\nconst app = express();\nconst router = express.Router();\n" +
+        "const routes = [\n  { method: 'get', path: '/users', handler: listUsers, middleware: [requireAuth] },\n" +
+        "  { method: 'delete', path: '/users/:id', handler: removeUser, middleware: [requireAuth, isAdmin] },\n] as const;\n" +
+        'routes.forEach((route) => router[route.method](route.path, ...(route.middleware ?? []), route.handler));\n' +
+        "for (const { method: verb, path, handler } of [{ method: 'post', path: '/login', handler: login }]) {\n  app[verb](path, handler);\n}\n" +
+        "app['get']('/literal', handler);\n" +
+        'loadPlugins().forEach((plugin) => app[plugin.verb](plugin.url, plugin.fn));\n' +
+        "app.use('/api', router);\napp.listen(3000);\n",
+    });
+    const result = await extractExpressEndpoints({ root, exclude: [] });
+    const found = Object.fromEntries(result.entries.map((entry) => [`${entry.method} ${entry.path}`, `${entry.middleware.join(',')} @${entry.source.line}`]));
+    expect(found).toEqual({
+      'GET /api/users': 'requireAuth @5',
+      'DELETE /api/users/:id': 'requireAuth,isAdmin @6',
+      'POST /login': ' @9',
+      'GET /literal': ' @12',
+    });
+    expect(result.gaps.map((gap) => `${gap.kind} ${gap.source?.line}`)).toEqual(['route-registered-dynamically 13']);
+  });
+});

@@ -74,6 +74,14 @@ All notable changes to Docugen are documented here.
 
 ### Fixed
 
+- **Express routes registered from a table were skipped without a trace.**
+  `routes.forEach((r) => router[r.method](r.path, ...r.middleware, r.handler))`
+  and `for (const { method, path } of [...]) app[method](path, h)` are now
+  read row by row when the table is a literal in the file, with each row's
+  middleware and line. `app['get'](...)` is read like `app.get(...)`. A
+  registration computed from anything else is reported as a
+  `route-registered-dynamically` gap.
+
 - **`docgen index` ran out of memory on reruns of large repositories.** On
   getsentry/sentry, a fresh index fit within a 3 GB heap, but any incremental
   rerun did not, even one with no changes. The partition planner materialized

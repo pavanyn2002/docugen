@@ -13,7 +13,7 @@ worse than a reported one.
 
 | Limit | Reported in the run? |
 |---|---|
-| **Static analysis only.** Routes registered at runtime (for example a loop over models calling `register()`, or netbox's `get_model_urls`) cannot be seen. | Partly: a registration call the reader recognises but cannot evaluate becomes a gap. A fully dynamic one is invisible. |
+| **Static analysis only.** Routes registered at runtime cannot be seen: a plugin system, a database-driven router, or netbox's `get_model_urls`. Two common forms are read: an Express route table that is a literal in the same file (`routes.forEach(r => router[r.method](r.path, …))`, `for (const { method, path } of [...])`), and `app['get'](…)`. | Partly. A computed Express registration (`app[plugin.verb](…)`) is a `route-registered-dynamically` gap, and so are FastAPI paths and Flask `add_url_rule` calls that cannot be evaluated. A registration with no recognisable call site is invisible. |
 | **Heuristic readers for Python, Java, Kotlin, Go, Ruby, PHP and C#.** They are pattern matchers over comment-stripped source, not parsers, so unusual formatting can be missed. | Rows are marked `~heuristic` (low certainty). A missed declaration is not reported. |
 | **Framework versions are not detected.** A reader matches syntax, not a version range. Support for a version means only that the syntax that version uses was tested. See [FRAMEWORK-COMPATIBILITY.md](FRAMEWORK-COMPATIBILITY.md). | No. |
 | **Request and response shapes are names, not structures.** `api.md` names the DTO, zod schema or model; it does not expand its fields. | Not applicable. The output never claims fields. |

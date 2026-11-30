@@ -110,6 +110,8 @@ interface FileAnalysis extends StaticModule {
   readonly routerFactories: ReadonlyMap<string, readonly string[]>;
   readonly useHandlers: readonly UseHandler[];
   readonly useCalls: readonly UseCall[];
+  /** `router[expr](...)` calls whose routes could not be read from a literal table. */
+  readonly dynamicRegistrations: readonly { readonly line: number; readonly text: string }[];
 }
 
 export interface ExpressSourceOwnership {
@@ -191,7 +193,8 @@ export async function extractExpressEndpoints(args: {
     if (!/\b(?:Router|express)\s*\(|\.(?:get|post|put|patch|delete|head|options|search|all|use)\s*\(/.test(contents)) continue;
     const analysis = analyseFile(relative, contents);
     moduleCache.set(relative, analysis);
-    if (analysis.registrations.length === 0 && analysis.mounts.length === 0 && analysis.useHandlers.length === 0 && analysis.unconfirmedRouters.length === 0) continue;
+    if (analysis.registrations.length === 0 && analysis.mounts.length === 0 && analysis.useHandlers.length === 0 &&
+      analysis.unconfirmedRouters.length === 0 && analysis.dynamicRegistrations.length === 0) continue;
     analyses.set(relative, analysis);
   }
 
@@ -332,6 +335,13 @@ export async function extractExpressEndpoints(args: {
         routerArguments.add(`${analysis.file}\u0000${mount.useCall ?? ''}\u0000${mount.symbol}`);
       }
       pendingEdges.push({ analysis, mount, from, edge: { to, ...edge } });
+    }
+    for (const dynamic of analysis.dynamicRegistrations) {
+      gaps.push({
+        extractor: 'endpoints', kind: 'route-registered-dynamically',
+        message: `${dynamic.text}(...) registers routes whose method or path is computed at runtime and could not be read from a literal table, so they are not documented.`,
+        source: { file: analysis.file, line: dynamic.line },
+      });
     }
     if (analysis.unconfirmedRouters.length > 0) {
       gaps.push({
@@ -673,6 +683,7 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
   }
   const useHandlers: UseHandler[] = [];
   const useCalls: UseCall[] = [];
+  const dynamicRegistrations: { line: number; text: string }[] = [];
 
   // Resolve harmless aliases such as `const server = this.app` before calls are
   // inspected. Fixed-point iteration also handles alias-of-alias chains.
@@ -690,17 +701,43 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
   }
 
   walk(source, (node) => {
-    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
-    const callee = node.expression;
-    const chainedRoute = routeCallOf(callee.expression);
-    const routerVariable = expressionOwner(callee.expression, aliases) ??
+    if (!ts.isCallExpression(node)) return;
+    const access = node.expression;
+    // `app.get(...)` and `app['get'](...)` are the same call. A computed
+    // `router[route.method](...)` is read from its route table, or reported.
+    let receiver: ts.Expression;
+    let calledName: string;
+    if (ts.isPropertyAccessExpression(access)) {
+      receiver = access.expression;
+      calledName = access.name.text;
+    } else if (ts.isElementAccessExpression(access)) {
+      receiver = access.expression;
+      const literal = literalString(access.argumentExpression);
+      if (literal === undefined) {
+        const owner = expressionOwner(receiver, aliases);
+        if (owner !== undefined && (routerVariables.has(owner) || appRoots.has(owner))) {
+          const fromTable = routesFromTable(node, access, source, file);
+          if (fromTable === undefined) {
+            dynamicRegistrations.push({ line: positionOf(source, node, file).line, text: access.getText(source).replace(/\s+/g, ' ') });
+          } else {
+            for (const route of fromTable) registrations.push({ routerVariable: owner, ...route });
+          }
+        }
+        return;
+      }
+      calledName = literal;
+    } else {
+      return;
+    }
+    const chainedRoute = routeCallOf(receiver);
+    const routerVariable = expressionOwner(receiver, aliases) ??
       (chainedRoute !== undefined && ts.isPropertyAccessExpression(chainedRoute.expression)
         ? expressionOwner(chainedRoute.expression.expression, aliases)
         : undefined) ??
       inlineOwner(node) ??
       ownerOfChain(node);
     if (routerVariable === undefined) return;
-    const methodName = callee.name.text.toLowerCase();
+    const methodName = calledName.toLowerCase();
     const position = positionOf(source, node, file);
     if (!routerVariables.has(routerVariable) && !appRoots.has(routerVariable)) {
       const candidatePath = literalString(node.arguments[0]);
@@ -821,8 +858,115 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
   return {
     file, source, bindings, routerVariables, applicationRoots: [...appRoots.values()].sort((a, b) => compareStrings(a.owner, b.owner)),
     registrations, mounts, unconfirmedRouters: [...unconfirmed].sort(compareStrings),
-    routerFactories, useHandlers, useCalls,
+    routerFactories, useHandlers, useCalls, dynamicRegistrations,
   };
+}
+
+/**
+ * `routes.forEach((r) => router[r.method](r.path, ...(r.middleware ?? []), r.handler))`
+ * and `for (const { method, path, handler } of routes) app[method](path, handler)`:
+ * routes registered from a table. When the table is an array literal of object
+ * literals in this file, every row is a route with its own line. Anything else
+ * returns undefined and is reported by the caller.
+ */
+function routesFromTable(
+  call: ts.CallExpression,
+  access: ts.ElementAccessExpression,
+  source: ts.SourceFile,
+  file: string,
+): Omit<Registration, 'routerVariable'>[] | undefined {
+  // The loop the call sits in, and how its rows are bound.
+  let rows: ts.Expression | undefined;
+  let binding: ts.BindingName | undefined;
+  for (let node: ts.Node | undefined = call.parent; node !== undefined && !ts.isSourceFile(node); node = node.parent) {
+    if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && ts.isCallExpression(node.parent) &&
+      ts.isPropertyAccessExpression(node.parent.expression) && node.parent.expression.name.text === 'forEach' && node.parent.arguments[0] === node) {
+      rows = node.parent.expression.expression;
+      binding = node.parameters[0]?.name;
+      break;
+    }
+    if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+      rows = node.expression;
+      binding = node.initializer.declarations[0]?.name;
+      break;
+    }
+  }
+  if (rows === undefined || binding === undefined) return undefined;
+  const table = tableLiteral(rows, source);
+  if (table === undefined) return undefined;
+
+  // What a loop expression reads from the current row: `r.method`, or a destructured `method`.
+  const fieldOf = (expression: ts.Expression): string | undefined => {
+    const node = unwrapExpression(expression);
+    if (ts.isIdentifier(binding as ts.BindingName) && ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
+      node.expression.text === (binding as ts.Identifier).text) return node.name.text;
+    if (ts.isObjectBindingPattern(binding as ts.BindingName) && ts.isIdentifier(node)) {
+      for (const element of (binding as ts.ObjectBindingPattern).elements) {
+        if (ts.isIdentifier(element.name) && element.name.text === node.text) {
+          return element.propertyName !== undefined && ts.isIdentifier(element.propertyName) ? element.propertyName.text : node.text;
+        }
+      }
+    }
+    return undefined;
+  };
+  const methodField = fieldOf(access.argumentExpression);
+  const pathArgument = call.arguments[0];
+  const pathField = pathArgument === undefined ? undefined : fieldOf(pathArgument);
+  if (methodField === undefined || pathField === undefined) return undefined;
+
+  const routes: Omit<Registration, 'routerVariable'>[] = [];
+  for (const row of table) {
+    const fields = new Map<string, ts.Expression>();
+    for (const property of row.properties) {
+      if (ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) fields.set(property.name.text, property.initializer);
+      else if (ts.isShorthandPropertyAssignment(property)) fields.set(property.name.text, property.name);
+    }
+    const method = literalString(fields.get(methodField))?.toLowerCase();
+    const routePath = literalString(fields.get(pathField));
+    if (method === undefined || !HTTP_METHODS.has(method) || routePath === undefined || !routePath.startsWith('/')) return undefined;
+    // Middleware: the call's arguments between the path and the last, read from the row.
+    const middleware: string[] = [];
+    for (const argument of call.arguments.slice(1, -1)) {
+      const spread = ts.isSpreadElement(argument) ? unwrapExpression(argument.expression) : undefined;
+      const source = spread !== undefined && ts.isBinaryExpression(spread) ? spread.left : spread ?? argument;
+      const field = fieldOf(source);
+      const value = field === undefined ? undefined : fields.get(field);
+      if (value === undefined) {
+        if (ts.isIdentifier(argument)) middleware.push(argument.text);
+        continue;
+      }
+      if (ts.isArrayLiteralExpression(value)) middleware.push(...value.elements.flatMap(middlewareName));
+      else middleware.push(...middlewareName(value));
+    }
+    const position = positionOf(source, row, file);
+    routes.push({
+      method: method.toUpperCase() as HttpMethod, path: stripParamPatterns(routePath), middleware,
+      line: position.line, column: position.column,
+    });
+  }
+  return routes;
+}
+
+/** An array literal of object literals, written in place or as a `const` in this file. */
+function tableLiteral(expression: ts.Expression, source: ts.SourceFile): readonly ts.ObjectLiteralExpression[] | undefined {
+  let value = unwrapExpression(expression);
+  if (ts.isIdentifier(value)) {
+    let initializer: ts.Expression | undefined;
+    const name = value.text;
+    walk(source, (node) => {
+      if (initializer === undefined && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) initializer = node.initializer;
+    });
+    if (initializer === undefined) return undefined;
+    value = unwrapExpression(initializer);
+  }
+  while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+  if (!ts.isArrayLiteralExpression(value)) return undefined;
+  const rows: ts.ObjectLiteralExpression[] = [];
+  for (const element of value.elements) {
+    if (!ts.isObjectLiteralExpression(element)) return undefined;
+    rows.push(element);
+  }
+  return rows.length === 0 ? undefined : rows;
 }
 
 /** The `.route(path)` call a verb call is chained onto, through earlier verbs of the same chain. */
