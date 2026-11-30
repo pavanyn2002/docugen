@@ -2,7 +2,7 @@
 
 All notable changes to Docugen are documented here.
 
-## Unreleased
+## 1.6.0 — 2026-11-30
 
 ### Added
 

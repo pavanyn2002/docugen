@@ -13,18 +13,18 @@ are, but get no new investment until the core is reliable.
 
 | # | Weakness | Area | Severity | Effort | Status |
 |---|---|---|---|---|---|
-| 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done, unreleased** (semantic snapshot and `docgen diff`) |
-| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **opt-out done, unreleased**; default unchanged pending a decision |
-| 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done, unreleased** (bin alias, docs, CI and test guard); the name itself is not ours |
-| 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | **done, unreleased** (`bench/`) |
-| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done, unreleased** |
-| 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
-| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **done, unreleased**: every endpoint reader probed, all misses found fixed; syntax-tree rewrite not justified by measurement |
-| 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | **profiled; hotspot fixed and progress added, unreleased**; `index` memory remains |
-| 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done, unreleased** |
-| 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | **vitest done**; katex accepted, see below |
+| 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done in 1.6.0** (semantic snapshot and `docgen diff`) |
+| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **opt-out done in 1.6.0**; default unchanged pending a decision |
+| 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done in 1.6.0** (bin alias, docs, CI and test guard); the name itself is not ours |
+| 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | **done in 1.6.0** (`bench/`) |
+| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done in 1.6.0** |
+| 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done in 1.6.0** |
+| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **done in 1.6.0**: every endpoint reader probed, all misses found fixed; syntax-tree rewrite not justified by measurement |
+| 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | **profiled; hotspots fixed and progress added in 1.6.0**; `index` memory remains |
+| 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done in 1.6.0** |
+| 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | **vitest done in 1.6.0**; katex accepted, see below |
 
-## 1. Semantic drift detection — done (unreleased)
+## 1. Semantic drift detection — done (1.6.0)
 
 **Finding.** In a controlled test (Express fixture: one guard removed, one
 endpoint removed, one environment variable added), `docgen check` reported
