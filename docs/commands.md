@@ -689,6 +689,35 @@ prove the two are the same.
 
 ---
 
+## `docgen traffic`
+
+Compares the routes real traffic reached with the routes the code declares. It
+covers what static analysis cannot see: routes registered at runtime, served by
+a gateway or another service, or left behind by an old deployment. It reads only
+the file you give it, offline.
+
+```bash
+docgen traffic access.log                       # nginx/Apache combined or common format
+docgen traffic session.har                      # a HAR export from a browser or proxy
+docgen traffic routes.txt --base /api           # "GET /orders/12" lines; gateway adds /api
+docgen traffic access.log --fail-on-unknown     # exit 1 if traffic reached an undeclared route
+docgen traffic access.log --json
+```
+
+| Flag | Effect |
+|---|---|
+| `--base <prefix>` | A prefix the traffic carries but the code does not. |
+| `--fail-on-unknown` | Exit `1` when any request matched no declared route. |
+| `--limit <n>` | Routes listed per section. Default 30. |
+| `--json` | `requests`, `declared`, `matched`, `unknown[]` (`method`, `path`, `count`), and `unexercised[]` (with file and line). |
+
+Logs carry personal data, so before any path is printed the query string is
+dropped, and segments that look like identifiers, UUIDs, email addresses or
+tokens become `{id}`, `{uuid}`, `{email}`, `{token}`. GraphQL and tRPC
+operations are not HTTP paths and are not compared.
+
+---
+
 ## `docgen policy`
 
 Evaluate configured governance rules without invoking a model:

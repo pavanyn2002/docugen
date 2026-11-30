@@ -72,6 +72,13 @@ All notable changes to Docugen are documented here.
   generated OpenAPI spec. It reports precision and recall and fails below the
   recorded minimum. It never builds or runs the targets.
 
+- **`docgen traffic <file>`.** Compares routes seen in an access log, a HAR
+  export or a `METHOD /path` list with the routes the code declares. It
+  reports routes traffic reached that no code declares (runtime-registered,
+  gateway-served or stale) and declared routes the traffic never reached.
+  `--fail-on-unknown` makes it a gate. Offline. Query strings are dropped, and
+  identifier-, email- and token-like path segments are masked before printing.
+
 ### Fixed
 
 - **Express routes registered from a table were skipped without a trace.**

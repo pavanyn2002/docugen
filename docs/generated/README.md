@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 1.6.0
-evidence_fingerprint: sha256:5188e5c315ea599742f184d4e69ee55526d837b92e243cbd6a5fbef9278f8f76
+evidence_fingerprint: sha256:39e05ea684df6fd8e691652bc841c346e8607c0b44627b4e5f9de96736b1def0
 confidence: verified
 ---
 
@@ -19,7 +19,7 @@ The structural inventories below are derived from the code by static analysis. N
 | --- | --- | --- |
 | [Routes and screens](routes.md) | _not applicable_ | — |
 | [Database schema](schema.md) | 0 | 1 |
-| Module dependency graph | 293 | 1 |
+| Module dependency graph | 295 | 1 |
 | [API endpoints](api.md) | 0 | — |
 | [Background jobs](jobs.md) | _not applicable_ | — |
 | [Environment and configuration](config.md) | 1 | 1 |

@@ -24,6 +24,7 @@ import { runFleetCommand } from './commands/fleet.js';
 import { runIndexGraphCommand } from './commands/index-graph.js';
 import { runImpactCommand } from './commands/impact.js';
 import { runDiffCommand } from './commands/diff.js';
+import { runTrafficCommand } from './commands/traffic.js';
 import { NO_CONFIG_EXEC_ENV } from './config/load.js';
 import {
   runFeatureAddCommand,
@@ -99,7 +100,7 @@ function collectOption(value: string, previous: string[]): string[] {
  * shown, under "Other", so adding one can never make it disappear from help.
  */
 export const HELP_GROUPS: readonly (readonly [string, readonly string[]])[] = [
-  ['Core (static analysis only: no model, no network, no cost)', ['extract', 'sync', 'check', 'diff', 'report', 'impact', 'init', 'doctor', 'status']],
+  ['Core (static analysis only: no model, no network, no cost)', ['extract', 'sync', 'check', 'diff', 'traffic', 'report', 'impact', 'init', 'doctor', 'status']],
   ['AI mode (bootstrap, document and audit-docs call a model; the others manage its questions)', ['bootstrap', 'document', 'audit-docs', 'ask', 'answer', 'triage']],
   ['Evidence graph and coding agents', ['index', 'query', 'explain', 'path', 'mcp', 'session']],
   ['Advanced: governance, workflow and fleet', ['feature', 'plan', 'change', 'handoff', 'trace', 'policy', 'walkthrough', 'legacy', 'migrate', 'pilot', 'security', 'fleet']],
@@ -338,6 +339,27 @@ export function buildCli(): Command {
         });
       },
     );
+
+  program
+    .command('traffic')
+    .description('compare routes seen in an access log, HAR file or route list with the routes the code declares - offline')
+    .argument('<file>', 'access log (combined/common format), HAR export, or lines of "METHOD /path"')
+    .option('--base <prefix>', 'prefix the traffic carries that the code does not, e.g. /api added by a gateway')
+    .option('--fail-on-unknown', 'exit 1 when traffic reaches a route the code does not declare', false)
+    .option('--limit <n>', 'maximum routes listed per section', (value: string) => Number(value), 30)
+    .option('--json', 'machine-readable output on stdout', false)
+    .action(async (file: string, commandOptions: { base?: string; failOnUnknown?: boolean; limit: number; json?: boolean }) => {
+      const globals = program.opts<GlobalOptions>();
+      await runTrafficCommand({
+        ...repositoryContext(globals),
+        file,
+        ...(commandOptions.base === undefined ? {} : { basePath: commandOptions.base }),
+        failOnUnknown: commandOptions.failOnUnknown === true,
+        limit: commandOptions.limit,
+        json: commandOptions.json === true,
+        logger: createLogger({ level: resolveLogLevel(globals) }),
+      });
+    });
 
   const feature = program
     .command('feature')

@@ -110,6 +110,7 @@ describe('command surface', () => {
       'status',
       'sync',
       'trace',
+      'traffic',
       'triage',
       'walkthrough',
     ]);
