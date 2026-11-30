@@ -14,7 +14,7 @@ being re-run. See [BENCHMARKS.md](BENCHMARKS.md) for timing tables.
 |---|---|---|
 | Install | `npm ci` | pass, 9 s, 269 packages. One deprecation warning (`whatwg-encoding`, from jsdom, dev only). |
 | Dependency audit (production) | `npm audit --omit=dev` | **0 vulnerabilities** |
-| Dependency audit (all) | `npm audit` | 5 in dev dependencies only: `vitest`, `@vitest/mocker`, `@vitest/coverage-v8` (moderate), `mermaid` → `katex` (low) |
+| Dependency audit (all) | `npm audit` | 5 in dev dependencies only: `vitest`, `@vitest/mocker`, `@vitest/coverage-v8` (moderate), `mermaid` → `katex` (low). The vitest ones were fixed later the same day (roadmap item 10). |
 | Typecheck | `npm run typecheck` (`tsc --noEmit`, strict, `exactOptionalPropertyTypes`) | pass, 10 s |
 | Lint | — | **No lint step exists.** There is no ESLint or other linter configured. Type checking is the only static check. |
 | Unit and integration tests | `vitest run` | **148 files, 3,031 tests, all passed**, 97 s |

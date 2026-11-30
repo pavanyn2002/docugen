@@ -22,7 +22,7 @@ are, but get no new investment until the core is reliable.
 | 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
 | 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | benchmark first |
 | 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done, unreleased** |
-| 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | planned |
+| 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | **vitest done**; katex accepted, see below |
 
 ## 1. Semantic drift detection — done (unreleased)
 
@@ -200,8 +200,24 @@ no command that does not exist.
 dev dependencies: vitest (moderate), @vitest/mocker (moderate) and
 mermaid → katex (low). They affect only contributors running tests.
 
-**Fix.** Upgrade within the same majors where npm offers a fix, then re-run
-the suite.
+**Done for vitest.**
+- `vitest` and `@vitest/coverage-v8` are now 4.1.12 (same major, published
+  2026-10-15). That clears the three moderate advisories, including
+  `@vitest/mocker`.
+- npm 10.9.9 crashes resolving vitest's optional peers (`Cannot read
+  properties of null (reading 'edgesOut')` in arborist). The lock was therefore
+  computed with npm 11.6.2 in a scratch worktree, and only the changed entries
+  were merged in, so the platform binaries keep their `libc` fields.
+- Verified with `npm ci`, all 3,065 tests and the coverage run (92.8% of
+  statements).
+
+**Accepted for now: katex (2 low advisories) through mermaid.**
+- The fix requires mermaid 12.4.0. That is a new major, needs Node ≥ 22.12,
+  and was published 2026-11-27, three days before this check.
+- mermaid is a dev dependency used only to parse Docugen's own generated
+  diagrams in tests. No untrusted math is rendered, and production
+  dependencies are unaffected (`npm audit --omit=dev`: 0).
+- Revisit once mermaid 12 has been out for a few weeks.
 
 ## Later, on demand
 
