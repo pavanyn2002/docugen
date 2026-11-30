@@ -48,6 +48,12 @@ All notable changes to Docugen are documented here.
   `docgen.config.json`. Use it on repositories you do not trust. The default is
   unchanged, so existing typed configs keep working.
 
+- **Accuracy suite** (`bench/`). `node bench/run.mjs` clones public
+  repositories at pinned commits and compares docgen's `snapshot.json` with
+  independent ground truth: syntax-tree walks for mealie, and immich's own
+  generated OpenAPI spec. It reports precision and recall and fails below the
+  recorded minimum. It never builds or runs the targets.
+
 ### Fixed
 
 - **NestJS routes no longer look protected when the global guard lets them

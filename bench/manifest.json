@@ -1,0 +1,41 @@
+{
+  "$comment": "Public repositories pinned to a commit, each with an independent source of truth. Thresholds are the accuracy measured when the entry was added; a run below them is a regression. See bench/README.md.",
+  "repositories": [
+    {
+      "name": "mealie",
+      "url": "https://github.com/mealie-recipes/mealie.git",
+      "commit": "9a00ce834b04dd4896a2f54844cddc04bd3664de",
+      "stack": "FastAPI, SQLAlchemy",
+      "checks": [
+        {
+          "kind": "fastapi-routes",
+          "truth": ["fastapi_routes.py", "mealie", "mealie.app"],
+          "measure": ["endpoints", "guards"],
+          "minimum": { "endpoints.precision": 1, "endpoints.recall": 1, "guards.exact": 1 }
+        },
+        {
+          "kind": "sqlalchemy-columns",
+          "truth": ["sqlalchemy_columns.py", "mealie"],
+          "measure": ["columns"],
+          "minimum": { "tables.recall": 1, "columns.precision": 1, "columns.recall": 1 }
+        }
+      ]
+    },
+    {
+      "name": "immich",
+      "url": "https://github.com/immich-app/immich.git",
+      "commit": "2998cfc4a802831abd3d8a2ccb422a570184f672",
+      "stack": "NestJS, Kysely",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_operations.py", "open-api/immich-openapi-specs.json", "/api"],
+          "measure": ["endpoints"],
+          "endpointFiles": "server/",
+          "$comment": "The spec omits routes served outside /api or marked @ApiExcludeEndpoint(); they are real, so precision is below 1 by design and pinned at the measured value.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.94 }
+        }
+      ]
+    }
+  ]
+}

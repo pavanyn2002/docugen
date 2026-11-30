@@ -92,9 +92,18 @@ build have not been measured yet.
 | Fresh install into an empty project | 8 s, 27 packages, 57 MB `node_modules` |
 | Largest dependencies installed | `typescript` 23 MB, `@pavanyn/docugen` 8.5 MB, `zod` 8.2 MB, `tree-sitter-python` 7.3 MB, `tree-sitter` 4.6 MB |
 
+## Accuracy suite (`bench/`)
+
+`node bench/run.mjs` from fresh clones at the pinned commits, 2026-11-30:
+
+| Repository | Truth | Endpoints P / R | Guards exact | Tables R | Columns P / R |
+|---|---|---|---|---|---|
+| mealie @ 9a00ce8 | AST walk of the FastAPI app; SQLAlchemy models | 1.000 / 1.000 (292) | 1.000 | 1.000 (54) | 1.000 / 1.000 (488) |
+| immich @ 2998cfc | its generated OpenAPI spec | 0.945 / 1.000 (291 of 308) | not measured | not measured | not measured |
+
 ## Not yet measured
 
-- Precision and recall per extractor across a committed, pinned corpus (roadmap item 4).
+- Precision and recall for Django, Spring, Express, Rails and the other readers. The suite covers only FastAPI, SQLAlchemy and NestJS so far.
 - `check` and `sync` wall time separately from `extract` on large repositories.
 - `docgen index` (symbol graph). The 1.4.0 sentry index took 219 s, which has not been re-measured.
 - Drift-detection accuracy beyond the controlled fixtures in `tests/semantic-drift.test.ts`.

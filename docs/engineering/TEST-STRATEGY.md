@@ -14,7 +14,7 @@ every change has to bring with it.
 | **Command integration** | `sync-check`, `cli-workflows`, `semantic-drift`, … | Commands end to end against temporary Git repositories, covering exit codes, `--json` shapes and refusal paths. | every CI run |
 | **Determinism** | CI `determinism` job | Two runs give identical bytes. `check` agrees with `extract`. The repository's own committed docs are current. | every CI run |
 | **Packed artifact** | CI `package` jobs | The published tarball installs and runs through `npx` on Node 22 and Node 20.11. | every CI run |
-| **Real-repository accuracy** | not yet in the repository (roadmap item 4) | Precision and recall against independent ground truth on pinned public repositories. | manually, per release |
+| **Real-repository accuracy** | `bench/` (`node bench/run.mjs`) | Precision and recall against independent ground truth on public repositories pinned to a commit; fails below the recorded minimum. | manually and per release (needs network) |
 | **AI lane** | `narrate-*`, `infer-*` tests with stub backends; manual live runs | Citations, the verification pass and caching. Live model quality is checked by hand and recorded in release notes. | stubs every CI run; live manually |
 
 Coverage (v8) is enforced at 80% lines, 80% functions, 75% branches and 80%
@@ -89,7 +89,7 @@ its docs, then makes deliberate edits and asserts the exact change list:
 
 - No linter. Type checking with `strict` and `exactOptionalPropertyTypes` is
   the only static check.
-- Real-repository accuracy is not regression-tested in CI (roadmap item 4).
+- The accuracy suite (`bench/`) needs network, so it is not part of the offline CI suite. It runs manually and before a release. It covers FastAPI, SQLAlchemy and NestJS today.
 - No job or configuration reader has been compared with independent ground
   truth on a real repository.
 - Memory and time are not tracked automatically between releases.

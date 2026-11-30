@@ -16,7 +16,7 @@ are, but get no new investment until the core is reliable.
 | 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done, unreleased** (semantic snapshot and `docgen diff`) |
 | 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **opt-out done, unreleased**; default unchanged pending a decision |
 | 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done, unreleased** (bin alias, docs, CI and test guard); the name itself is not ours |
-| 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | planned |
+| 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | **done, unreleased** (`bench/`) |
 | 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done, unreleased** |
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
 | 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
@@ -115,6 +115,24 @@ until it was replaced. A regression in a reader would not be caught by CI.
 
 Run it manually or nightly. It needs network to clone, so it is not part of the
 offline unit suite. Record results in BENCHMARKS.md.
+
+**Done.**
+- `bench/manifest.json` pins mealie and immich.
+- The `bench/truth/` scripts parse with Python's `ast` and never import the
+  target. The FastAPI one now derives router-class guards from the syntax
+  tree instead of hard-coding mealie's class names, and still reproduces the
+  earlier 292-route truth exactly.
+- `bench/run.mjs` clones at the commit, runs docgen with `--no-config-exec`,
+  compares `snapshot.json`, prints precision and recall, and exits 1 below a
+  minimum.
+- First run from fresh clones:
+  - mealie: 292/292 endpoints, 292/292 guard sets, 54/54 tables, 488/488
+    columns.
+  - immich: 291/291 spec operations (recall 1). Precision is 0.945, because 17
+    real routes are absent from the spec (served outside `/api` or marked
+    `@ApiExcludeEndpoint()`, checked).
+- Next step: add a Django, Spring and Express repository with an equally
+  independent truth.
 
 ## 5. Guard reporting
 
