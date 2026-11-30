@@ -63,7 +63,7 @@ describe('partition invalidation', () => {
     let largest = 0;
     for (let seed = 1; seed <= 50; seed += 1) {
       const { graph, files } = randomGraph(seed);
-      const fingerprints = { schemaVersion: 1 as const, files: files.map((file) => ({ file, sha256: '0'.repeat(64) })) };
+      const fingerprints = { schemaVersion: 1 as const, files: files.map((file) => ({ file, bytes: 0, sha256: '0'.repeat(64) })) };
       const manifest = partitionEvidenceGraph(graph, fingerprints, PROFILE);
       const changedFile = files[seed % files.length] as string;
       const plan = planGraphPartitionRebuild({
