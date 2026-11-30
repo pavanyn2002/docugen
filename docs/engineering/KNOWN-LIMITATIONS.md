@@ -47,8 +47,8 @@ worse than a reported one.
 
 | Limit | Reported? |
 |---|---|
-| The whole repository is held in memory during a run. On getsentry/sentry (about 23,000 files), `extract` peaks at 1.7–3.3 GB and `docgen index` near 6 GB (measured, see BENCHMARKS.md). Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | Progress is shown per phase and extractor on a terminal. Memory is not reported. |
-| `extract`, `check` and `sync` re-read the whole repository on every run. Incremental partitions exist only for `docgen index`. | No. |
+| The whole repository is held in memory during a run. On getsentry/sentry (about 23,000 files), `extract` completes within a 1.5 GB heap, and `index --no-symbols` within 3 GB both fresh and incremental (measured, see BENCHMARKS.md). Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | Progress is shown per phase and extractor on a terminal. Memory is not reported. |
+| `extract`, `check` and `sync` re-read the whole repository on every run. Incremental partitions exist only for `docgen index`, and even there a one-file change on sentry took 97 s against 94 s for a fresh index: most extractors still read every file in a scoped run. | No. |
 
 ## Packaging
 

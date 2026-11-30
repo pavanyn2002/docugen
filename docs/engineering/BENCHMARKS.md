@@ -93,6 +93,23 @@ the same build varied by up to 1.3 GB between runs, so treat the memory
 column as noisy. Profile method: `node --cpu-prof` on `extract`, summarized
 by self time per function.
 
+## Memory needed on getsentry/sentry (heap cap, not peak RSS)
+
+Peak RSS mostly measures how lazily the garbage collector runs. Running under
+`--max-old-space-size` shows what a command actually needs.
+
+| Command | Before the fixes | After |
+|---|---|---|
+| `extract --dry-run`, 1.5 GB heap | completes, 83.9 s | (unchanged) |
+| `index --no-symbols`, fresh, 3 GB heap | completes, 93.6 s | (unchanged) |
+| `index --no-symbols`, rerun with no change, 3 GB heap | **out of memory** at about 57 s | completes: cache hit, 10.0 s, 868 MB RSS |
+| `index --no-symbols`, one file changed, 3 GB heap | **out of memory** at about 60 s | completes: scoped (19 files), 96.8 s, 2.9 GB RSS |
+
+The cause was the partition planner. It materialized every (source file,
+target file) pair of every edge, and took 46 s and about 3.8 GB of heap to plan
+a 2-partition rebuild. It now takes 0.38 s and about 63 MB, with the same plan.
+A second, smaller cost was the cache check, which parsed the previous graph.
+
 ## Test suite
 
 | Run | Result | Wall |

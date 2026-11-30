@@ -317,13 +317,30 @@ unjustified until a measured miss calls for it.
 - **Progress:** each phase and extractor is reported on stderr when running on
   a terminal.
 
+**Memory, measured with a heap cap instead of peak RSS.** `index` appeared to
+need about 6 GB on sentry. Under `--max-old-space-size=3072`, a fresh index
+completed, but every *incremental* rerun ran out of memory. That includes a
+rerun with no changes, which is the commonest case. Two causes, both fixed:
+- **The partition planner** expanded every edge into all (source file × target
+  file) pairs. A hub node such as `package:react` made that hundreds of
+  millions of pairs: 46 s and about 3.8 GB to plan a 2-partition rebuild. It
+  now walks the same relation on demand: 0.38 s, about 63 MB, the same plan.
+  `tests/partition-invalidation.test.ts` checks equivalence against the old
+  algorithm.
+- **The cache check** parsed the previous 71 MB graph next to the merged
+  partitions. It now compares bytes.
+
+A no-change rerun is now a 10 s cache hit using 868 MB. A one-file change
+completes within 3 GB.
+
 **Remaining.**
-- `index` peaks near 6 GB on sentry, before and after this change.
+- A scoped incremental `index` still costs about as much as a fresh one,
+  because most extractors read every file regardless of the partition scope.
+  Scope them before calling incremental indexing fast.
 - `extract` peaks at 1.7–3.3 GB depending on the run.
 - The next hotspots in the profile are the TypeScript parser (17% of samples,
   mostly `js-routers` and `ts-ast`) and Python model scanning (about 10 s).
-- Reduce `index` memory before advertising repositories much larger than
-  sentry.
+
 
 ## 9. Command sprawl
 

@@ -56,6 +56,13 @@ All notable changes to Docugen are documented here.
 
 ### Fixed
 
+- **`docgen index` ran out of memory on reruns of large repositories.** On
+  getsentry/sentry, a fresh index fit within a 3 GB heap, but any incremental
+  rerun did not, even one with no changes. The partition planner materialized
+  every (file, file) dependency pair: 46 s and about 3.8 GB to plan a
+  2-partition rebuild. It now takes 0.38 s and about 63 MB. The cache check no
+  longer parses the previous graph. A no-change rerun is a 10 s cache hit.
+
 - **Express middleware applied with `use()` was not shown on routes.**
   `app.use(authenticate)`, `router.use(audit)` and
   `app.use('/admin', requireAuth, adminRouter)` are the usual ways an Express
