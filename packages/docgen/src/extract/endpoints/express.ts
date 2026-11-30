@@ -76,6 +76,25 @@ interface UseHandler {
   readonly column: number;
 }
 
+/** One `use(...)` call, every argument in order: middleware, routers, or both. */
+interface UseCall {
+  readonly routerVariable: string;
+  readonly useCall: string;
+  readonly prefix: string;
+  readonly prefixExpression?: ts.Expression;
+  readonly args: readonly { readonly symbol?: string; readonly label?: string }[];
+  readonly line: number;
+  readonly column: number;
+}
+
+/** Middleware a `use(...)` call applies to what is registered after it on the same router. */
+interface ScopedMiddleware {
+  readonly prefix: string;
+  readonly labels: readonly string[];
+  readonly line: number;
+  readonly column: number;
+}
+
 interface ApplicationRoot {
   readonly owner: string;
   readonly discriminator: string;
@@ -90,6 +109,7 @@ interface FileAnalysis extends StaticModule {
   /** Functions that build a router and return it, by name: the router variable(s) returned. */
   readonly routerFactories: ReadonlyMap<string, readonly string[]>;
   readonly useHandlers: readonly UseHandler[];
+  readonly useCalls: readonly UseCall[];
 }
 
 export interface ExpressSourceOwnership {
@@ -114,6 +134,8 @@ export interface ExpressResult {
 interface Location {
   readonly prefix: string;
   readonly resolved: boolean;
+  /** Middleware the mounts on the way here run before this router's routes. */
+  readonly middleware: readonly string[];
 }
 
 interface MountEdge {
@@ -124,6 +146,8 @@ interface MountEdge {
   readonly sourceFile: string;
   readonly line: number;
   readonly symbol: string;
+  /** Middleware run before the mounted router: earlier arguments of the same `use`, and earlier `use(mw)` calls. */
+  readonly middleware: readonly string[];
 }
 
 export async function extractExpressEndpoints(args: {
@@ -251,6 +275,10 @@ export async function extractExpressEndpoints(args: {
     }
   }
 
+  // Which arguments of which `use` calls turned out to be routers. Everything
+  // else a `use` passes is middleware, and runs before what comes after it.
+  const routerArguments = new Set<string>();
+  const pendingEdges: { analysis: FileAnalysis; mount: Mount; from: string; edge: Omit<MountEdge, 'middleware'> }[] = [];
   for (const analysis of analyses.values()) {
     for (const mount of analysis.mounts) {
       const evaluated = mount.prefixExpression === undefined
@@ -271,7 +299,8 @@ export async function extractExpressEndpoints(args: {
         for (const target of await resolveFactory(analysis.file, callee)) factoryTargets.add(target);
       }
       if (factoryTargets.size > 0) {
-        mountEdges.set(from, [...(mountEdges.get(from) ?? []), ...[...factoryTargets].sort(compareStrings).map((to) => ({ to, ...edge }))]);
+        routerArguments.add(`${analysis.file}\u0000${mount.useCall ?? ''}\u0000${mount.symbol}`);
+        for (const to of [...factoryTargets].sort(compareStrings)) pendingEdges.push({ analysis, mount, from, edge: { to, ...edge } });
         continue;
       }
       // A call that does not resolve to a router factory was never a mount
@@ -297,8 +326,12 @@ export async function extractExpressEndpoints(args: {
         }
         continue;
       }
-      const to = routerKey(resolved.file, targetVariable(resolved));
-      mountEdges.set(from, [...(mountEdges.get(from) ?? []), { to, ...edge }]);
+      const variable = targetVariable(resolved);
+      const to = routerKey(resolved.file, variable);
+      if (analyses.get(resolved.file)?.routerVariables.has(variable) === true || variable === '$default') {
+        routerArguments.add(`${analysis.file}\u0000${mount.useCall ?? ''}\u0000${mount.symbol}`);
+      }
+      pendingEdges.push({ analysis, mount, from, edge: { to, ...edge } });
     }
     if (analysis.unconfirmedRouters.length > 0) {
       gaps.push({
@@ -309,12 +342,52 @@ export async function extractExpressEndpoints(args: {
     }
   }
 
-  const queue: Array<{ key: string; prefix: string; application: string; resolved: boolean }> = [];
+  // `router.use(authenticate)` applies to every route registered on that
+  // router after it (under its path, when it has one), and to every router
+  // mounted on it after it. Middleware written before a router in one
+  // `use('/admin', requireAuth, adminRouter)` runs before all of that router's
+  // routes. Neither was read, so routes protected this way showed no guard.
+  const scopedMiddleware = new Map<string, ScopedMiddleware[]>();
+  const mountMiddleware = new Map<string, readonly string[]>();
+  for (const analysis of analyses.values()) {
+    for (const use of analysis.useCalls) {
+      if (terminalUseCalls.has(`${analysis.file}\u0000${use.useCall}`)) continue;
+      const isRouter = (arg: UseCall['args'][number]): boolean =>
+        arg.symbol !== undefined && routerArguments.has(`${analysis.file}\u0000${use.useCall}\u0000${arg.symbol}`);
+      const labels: string[] = [];
+      for (const arg of use.args) {
+        if (isRouter(arg)) {
+          mountMiddleware.set(`${analysis.file}\u0000${use.useCall}\u0000${arg.symbol}`, [...labels]);
+          continue;
+        }
+        if (arg.label !== undefined && !INFRASTRUCTURE_MIDDLEWARE.test(arg.label)) labels.push(arg.label);
+      }
+      if (labels.length === 0 || use.args.some(isRouter)) continue;
+      const prefix = use.prefixExpression === undefined
+        ? use.prefix
+        : (await evaluateStaticString({ module: analysis, expression: use.prefixExpression, files: fileSet, aliases, loadModule })).value;
+      const key = routerKey(analysis.file, use.routerVariable);
+      scopedMiddleware.set(key, [...(scopedMiddleware.get(key) ?? []), { prefix, labels, line: use.line, column: use.column }]);
+    }
+  }
+  const scopedBefore = (key: string, line: number, column: number, routePath: string): string[] =>
+    (scopedMiddleware.get(key) ?? [])
+      .filter((scoped) => (scoped.line < line || (scoped.line === line && scoped.column < column)) && pathUnder(routePath, scoped.prefix))
+      .flatMap((scoped) => scoped.labels);
+  for (const pending of pendingEdges) {
+    const middleware = [
+      ...scopedBefore(pending.from, pending.mount.line, 0, pending.edge.prefix),
+      ...(mountMiddleware.get(`${pending.analysis.file}\u0000${pending.mount.useCall ?? ''}\u0000${pending.mount.symbol}`) ?? []),
+    ];
+    mountEdges.set(pending.from, [...(mountEdges.get(pending.from) ?? []), { ...pending.edge, middleware }]);
+  }
+
+  const queue: Array<{ key: string; prefix: string; application: string; resolved: boolean; middleware: readonly string[] }> = [];
   for (const analysis of analyses.values()) {
     const workspace = owningWorkspace(analysis.file, workspaces);
     for (const root of analysis.applicationRoots) {
       queue.push({
-        key: routerKey(analysis.file, root.owner), prefix: '', resolved: true,
+        key: routerKey(analysis.file, root.owner), prefix: '', resolved: true, middleware: [],
         application: applicationScope(workspace, 'express', root.discriminator),
       });
     }
@@ -325,12 +398,14 @@ export async function extractExpressEndpoints(args: {
   while (queue.length > 0) {
     const current = queue.shift();
     if (current === undefined) continue;
-    const visitKey = `${current.key}\u0000${current.application}\u0000${current.prefix}\u0000${current.resolved}`;
+    const visitKey = `${current.key}\u0000${current.application}\u0000${current.prefix}\u0000${current.resolved}\u0000${current.middleware.join('\u0001')}`;
     if (visited.has(visitKey)) continue;
     visited.add(visitKey);
     const byApplication = locationsByRouter.get(current.key) ?? new Map();
     const bucket = byApplication.get(current.application) ?? new Map();
-    bucket.set(`${current.prefix}\u0000${current.resolved}`, { prefix: current.prefix, resolved: current.resolved });
+    bucket.set(`${current.prefix}\u0000${current.resolved}\u0000${current.middleware.join('\u0001')}`, {
+      prefix: current.prefix, resolved: current.resolved, middleware: current.middleware,
+    });
     byApplication.set(current.application, bucket);
     locationsByRouter.set(current.key, byApplication);
     for (const edge of mountEdges.get(current.key) ?? []) {
@@ -347,7 +422,7 @@ export async function extractExpressEndpoints(args: {
           });
         }
       }
-      queue.push({ key: edge.to, prefix, application: current.application, resolved });
+      queue.push({ key: edge.to, prefix, application: current.application, resolved, middleware: [...current.middleware, ...edge.middleware] });
     }
   }
 
@@ -405,7 +480,7 @@ export async function extractExpressEndpoints(args: {
       if (routePath === undefined) continue;
       const locations = locationsByRouter.get(routerKey(analysis.file, registration.routerVariable)) ?? new Map();
       const effective = locations.size === 0
-        ? [{ application: undefined, prefix: '', resolved: false }]
+        ? [{ application: undefined, prefix: '', resolved: false, middleware: [] as readonly string[] }]
         : [...locations.entries()].flatMap(([application, values]) => [...values.values()].map((value) => ({ application, ...value })))
             .sort((a, b) => compareStrings(a.application ?? '', b.application ?? '') || compareStrings(a.prefix, b.prefix));
       for (const location of effective) {
@@ -420,7 +495,11 @@ export async function extractExpressEndpoints(args: {
             ? { finalPathResolved: false }
             : { application: location.application, finalPathResolved: location.resolved }),
           params: paramsOf(fullPath), handler: { file: analysis.file, line: registration.line },
-          middleware: registration.middleware,
+          middleware: [...new Set([
+            ...location.middleware,
+            ...scopedBefore(routerKey(analysis.file, registration.routerVariable), registration.line, registration.column, routePath),
+            ...registration.middleware,
+          ])],
           ...(registration.requestShape === undefined ? {} : { requestShape: registration.requestShape }),
         });
       }
@@ -454,6 +533,32 @@ export async function extractExpressEndpoints(args: {
   }
 
   return { entries, gaps: dedupeGaps(gaps), found: true, sourceOwnership };
+}
+
+/**
+ * Middleware that prepares or logs a request but never decides who may make
+ * it. Listing it on every route would bury the guards the column is for.
+ */
+const INFRASTRUCTURE_MIDDLEWARE =
+  /^(?:express\.)?(?:json|urlencoded|static|raw|text)\(\)$|^(?:bodyParser|body-parser)\.\w+\(\)$|^(?:cors|helmet|morgan|compression|cookieParser|methodOverride|responseTime|serveStatic|favicon)(?:\(\))?$|^helmet\.\w+\(\)$/;
+
+/** How a `use` argument is shown as middleware. */
+function useMiddlewareLabel(argument: ts.Expression, source: ts.SourceFile): string | undefined {
+  const node = unwrapExpression(argument);
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) return node.getText(source).replace(/\s+/g, '');
+  if (ts.isCallExpression(node)) {
+    if (ts.isIdentifier(node.expression)) return `${node.expression.text}()`;
+    if (ts.isPropertyAccessExpression(node.expression)) return `${node.expression.getText(source).replace(/\s+/g, '')}()`;
+  }
+  return undefined;
+}
+
+/** Whether `use(prefix, ...)` covers a route path: Express matches whole segments. */
+function pathUnder(routePath: string, prefix: string): boolean {
+  const base = prefix.replace(/\/+$/, '');
+  if (base === '') return true;
+  return routePath === base || routePath.startsWith(`${base}/`);
 }
 
 function mountedSymbolName(argument: ts.Expression): string | undefined {
@@ -514,6 +619,33 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
     if (ts.isExportAssignment(node) && node.isExportEquals !== true && isRouterChain(node.expression)) routerVariables.add('$default');
   });
 
+  // `app.use('/admin', auth, express.Router().get('/stats', h))`: a router
+  // built in place, never named. It gets a name of its own so its routes and
+  // its mount are read like any other router's; they used to vanish.
+  const inlineRouters = new Map<ts.Node, string>();
+  walk(source, (node) => {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'use') return;
+    for (const argument of node.arguments) {
+      if (!ts.isCallExpression(argument) || !ts.isPropertyAccessExpression(argument.expression) || !builtOnRouterFactory(argument)) continue;
+      const position = positionOf(source, argument, file);
+      const name = `$inline@${position.line}:${position.column ?? 0}`;
+      inlineRouters.set(argument, name);
+      routerVariables.add(name);
+    }
+  });
+  const inlineOwner = (call: ts.CallExpression): string | undefined => {
+    if (inlineRouters.size === 0) return undefined;
+    let current: ts.Node = call;
+    while (current !== undefined && !ts.isStatement(current)) {
+      const name = inlineRouters.get(current);
+      if (name !== undefined) return name;
+      const parent: ts.Node | undefined = current.parent;
+      if (parent === undefined || !(ts.isPropertyAccessExpression(parent) || (ts.isCallExpression(parent) && parent.expression === current))) return undefined;
+      current = parent;
+    }
+    return undefined;
+  };
+
   // What each name is assigned from a call to, which functions build and
   // return a router, and which handlers provably end the request. Scoping is
   // by name, like the router variables above.
@@ -540,6 +672,7 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
     if (returned.length > 0) routerFactories.set(fn.name, [...new Set(returned)].sort(compareStrings));
   }
   const useHandlers: UseHandler[] = [];
+  const useCalls: UseCall[] = [];
 
   // Resolve harmless aliases such as `const server = this.app` before calls are
   // inspected. Fixed-point iteration also handles alias-of-alias chains.
@@ -564,6 +697,7 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       (chainedRoute !== undefined && ts.isPropertyAccessExpression(chainedRoute.expression)
         ? expressionOwner(chainedRoute.expression.expression, aliases)
         : undefined) ??
+      inlineOwner(node) ??
       ownerOfChain(node);
     if (routerVariable === undefined) return;
     const methodName = callee.name.text.toLowerCase();
@@ -582,8 +716,16 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
         prefix: hasPrefix ? literalString(first) ?? '' : '',
         ...(hasPrefix && literalString(first) === undefined ? { prefixExpression: first } : {}),
       };
+      useCalls.push({
+        routerVariable, useCall, ...prefixFields, line: position.line, column: position.column ?? 0,
+        args: mounted.map((argument) => {
+          const symbol = mountedSymbolName(argument) ?? inlineRouters.get(argument);
+          const label = useMiddlewareLabel(argument, source);
+          return { ...(symbol === undefined ? {} : { symbol }), ...(label === undefined ? {} : { label }) };
+        }),
+      });
       for (const argument of mounted) {
-        const symbol = mountedSymbolName(argument);
+        const symbol = mountedSymbolName(argument) ?? inlineRouters.get(argument);
         if (symbol !== undefined) {
           // A variable that is not itself a router but holds what other
           // functions return: directus api/src/controllers/auth.ts assigns
@@ -679,7 +821,7 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
   return {
     file, source, bindings, routerVariables, applicationRoots: [...appRoots.values()].sort((a, b) => compareStrings(a.owner, b.owner)),
     registrations, mounts, unconfirmedRouters: [...unconfirmed].sort(compareStrings),
-    routerFactories, useHandlers,
+    routerFactories, useHandlers, useCalls,
   };
 }
 
@@ -867,6 +1009,21 @@ function isPrefixExpression(expression: ts.Expression, source: ts.SourceFile, bi
     if (node.name.text === expression.text) initializer = node.initializer;
   });
   return initializer !== undefined;
+}
+
+/**
+ * `express.Router().get(...)` or `Router().get(...).post(...)`: a chain of verb
+ * calls on a router created in the same expression. (isRouterChain stops one
+ * link too far for `express.Router()`; named routers are also confirmed by
+ * their factory, inline ones have nothing else.)
+ */
+function builtOnRouterFactory(expression: ts.Expression): boolean {
+  let current: ts.Expression = expression;
+  while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) {
+    if (ROUTER_FACTORIES.has(current.expression.name.text)) return true;
+    current = current.expression.expression;
+  }
+  return ts.isCallExpression(current) && ts.isIdentifier(current.expression) && ROUTER_FACTORIES.has(current.expression.text);
 }
 
 function isRouterChain(expression: ts.Expression): boolean {

@@ -56,6 +56,16 @@ All notable changes to Docugen are documented here.
 
 ### Fixed
 
+- **Express middleware applied with `use()` was not shown on routes.**
+  `app.use(authenticate)`, `router.use(audit)` and
+  `app.use('/admin', requireAuth, adminRouter)` are the usual ways an Express
+  app protects routes, and every route protected that way showed no guard.
+  Middleware now reaches the routes it runs before: in registration order, by
+  path prefix, and through nested mounts. Request plumbing (body parsers,
+  `cors`, `helmet`, `morgan`, `compression`, `cookie-parser`, static files) is
+  not listed. A router built inline,
+  `app.use('/admin', auth, express.Router().get(...))`, is now read too.
+
 - **Laravel route files outside an application were skipped silently.** A
   repository requiring `laravel/framework` with `routes/*.php` but no
   `artisan` file now gets a `laravel-app-root-not-found` gap. Before, the
@@ -97,6 +107,11 @@ All notable changes to Docugen are documented here.
   `spring-security-config-not-read` gap now points at the configuration.
 
 ### Changed
+
+- **`api.md` lists middleware shared by every route once.** Rows then show
+  `_shared_` followed by what differs, or `_shared only_`. On directus, the
+  same names used to repeat on all 302 rows. `snapshot.json` keeps the full
+  list for each endpoint.
 
 - **Faster on large repositories.** The graph builder re-sorted a node's whole
   evidence list every time the node was added again, which is quadratic for

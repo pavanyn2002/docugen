@@ -53,6 +53,15 @@ export function renderApiPage(args: {
     }
   }
 
+  // Middleware every route of an application runs first (app-wide `use()`,
+  // global guards) is shown once instead of on every row; directus listed the
+  // same fifteen names on all 302 routes, burying the one guard per route
+  // that differs. A row still says when shared middleware applies, so no row
+  // reads as unprotected because its guards moved up.
+  const shared = sharedMiddleware(result.entries);
+  const ownMiddleware = (entry: EndpointEntry): readonly string[] =>
+    entry.middleware.slice(shared.get(entry.application ?? '')?.length ?? 0);
+
   const columns = [
     ...(result.entries.some((entry) => entry.workspace !== undefined)
       ? [{ header: 'Workspace', render: (entry: EndpointEntry) => code(workspaceLabel(entry.workspace ?? '')) }]
@@ -64,9 +73,11 @@ export function renderApiPage(args: {
     { header: 'Path', render: (entry: EndpointEntry) => code(entry.path) },
     {
       header: 'Middleware',
-      render: (entry: EndpointEntry) => entry.middleware.length === 0
-        ? '—'
-        : entry.middleware.map((name) => `\`${name}\``).join(', '),
+      render: (entry: EndpointEntry) => {
+        const own = ownMiddleware(entry).map((name) => `\`${name}\``);
+        if ((shared.get(entry.application ?? '')?.length ?? 0) === 0) return own.length === 0 ? '—' : own.join(', ');
+        return own.length === 0 ? '_shared only_' : ['_shared_', ...own].join(', ');
+      },
     },
     {
       header: 'Request',
@@ -88,6 +99,18 @@ export function renderApiPage(args: {
   const grouped = new Set<string>();
   const endpointSurfaces = args.surfaces.filter((surface) => surface.endpoints.length > 0);
   if (args.surfaceNotes.length > 0) body += note(args.surfaceNotes);
+  if (shared.size > 0) {
+    const multiple = new Set(result.entries.map((entry) => entry.application ?? '')).size > 1;
+    body += section('Middleware shared by every route', [
+      'Every route of the application runs these first, in this order. Rows marked _shared_ run them, then',
+      'the middleware listed on the row.',
+      '',
+      ...[...shared.entries()].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([application, names]) =>
+        `- ${multiple ? `${code(applicationLabel({ application: application === '' ? undefined : application } as EndpointEntry))}: ` : ''}` +
+        names.map((name) => `\`${name}\``).join(', ')),
+      '',
+    ].join('\n'));
+  }
   body += section(`Endpoints (${result.entries.length})`, '');
   for (const surface of endpointSurfaces) {
     const rows = surface.endpoints.map((id) => byId.get(id))
@@ -100,6 +123,32 @@ export function renderApiPage(args: {
   if (ungrouped.length > 0) body += section('Other', table(columns, ungrouped), 3);
   body += renderGaps(result.gaps, outDir);
   return body;
+}
+
+/**
+ * Per application, the leading middleware every one of its routes runs, when
+ * it has more than one route and they share any. Only a common *prefix* is
+ * factored out, so order is kept and nothing a route runs is hidden.
+ */
+function sharedMiddleware(entries: readonly EndpointEntry[]): ReadonlyMap<string, readonly string[]> {
+  const byApplication = new Map<string, EndpointEntry[]>();
+  for (const entry of entries) {
+    const key = entry.application ?? '';
+    byApplication.set(key, [...(byApplication.get(key) ?? []), entry]);
+  }
+  const out = new Map<string, readonly string[]>();
+  for (const [application, group] of byApplication) {
+    if (group.length < 2) continue;
+    let common = [...(group[0]?.middleware ?? [])];
+    for (const entry of group.slice(1)) {
+      let length = 0;
+      while (length < common.length && length < entry.middleware.length && common[length] === entry.middleware[length]) length += 1;
+      common = common.slice(0, length);
+      if (common.length === 0) break;
+    }
+    if (common.length > 0) out.set(application, common);
+  }
+  return out;
 }
 
 function applicationLabel(entry: EndpointEntry): string {

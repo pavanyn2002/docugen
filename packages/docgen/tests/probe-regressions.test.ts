@@ -5,6 +5,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { extractDjangoEndpoints } from '../src/extract/endpoints/django.js';
 import { extractExpressEndpoints } from '../src/extract/endpoints/express.js';
 import { extractLaravelEndpoints } from '../src/extract/endpoints/laravel.js';
+import { runExtractCommand } from '../src/commands/extract.js';
+import { createLogger } from '../src/util/logger.js';
 
 // Each case was found by probing a reader with valid code that no repository
 // in the test corpus happened to use; each was dropped or unguarded silently.
@@ -137,5 +139,69 @@ describe('Laravel route files with no application root', () => {
     expect(await extractLaravelEndpoints({ root: other, exclude: [] })).toMatchObject({ found: false, gaps: [] });
     const consoleOnly = await repo({ 'composer.json': '{"require":{"laravel/framework":"^11.0"}}', 'routes/console.php': '<?php\n' });
     expect((await extractLaravelEndpoints({ root: consoleOnly, exclude: [] })).gaps).toEqual([]);
+  });
+});
+
+describe('Express middleware applied with use()', () => {
+  // `app.use('/admin', requireAuth, admin)` and `router.use(authenticate)` are
+  // the usual ways an Express app protects routes; neither reached the routes,
+  // so every route protected that way was documented with no guard.
+  it('applies middleware by order, path and mount, and leaves out request plumbing', async () => {
+    const root = await repo({
+      'package.json': '{"dependencies":{"express":"^4"}}',
+      'src/admin.js':
+        "const express = require('express');\nconst router = express.Router();\n" +
+        "router.get('/open-early', (req, res) => res.end());\n" +
+        "router.use(audit);\n" +
+        "router.get('/stats', (req, res) => res.end());\n" +
+        "module.exports = router;\n",
+      'src/app.js':
+        "const express = require('express');\nconst cors = require('cors');\nconst admin = require('./admin');\nconst passport = require('passport');\n" +
+        "const app = express();\n" +
+        "app.use(express.json());\napp.use(cors());\n" +
+        "app.get('/health', (req, res) => res.end());\n" +
+        "app.use('/admin', requireAuth, admin);\n" +
+        "app.use('/api', passport.authenticate('jwt'));\n" +
+        "app.get('/api/me', (req, res) => res.end());\n" +
+        "app.get('/public', (req, res) => res.end());\n" +
+        "app.use(rateLimit);\n" +
+        "app.get('/late', (req, res) => res.end());\n" +
+        "app.listen(3000);\n",
+    });
+    const result = await extractExpressEndpoints({ root, exclude: [] });
+    const rows = Object.fromEntries(result.entries.map((entry) => [`${entry.method} ${entry.path}`, entry.middleware]));
+    expect(rows).toEqual({
+      // Registered before any use(): nothing runs first except plumbing.
+      'GET /health': [],
+      // Mount middleware, then the router's own use() for routes after it.
+      'GET /admin/open-early': ['requireAuth'],
+      'GET /admin/stats': ['requireAuth', 'audit'],
+      // Path-scoped use() covers /api/... only.
+      'GET /api/me': ['passport.authenticate()'],
+      'GET /public': [],
+      // A use() applies only to what is registered after it.
+      'GET /late': ['rateLimit'],
+    });
+  });
+});
+
+describe('API page with middleware every route shares', () => {
+  it('lists the shared middleware once and marks each row that runs it', async () => {
+    const root = await repo({
+      'package.json': '{"dependencies":{"express":"^4"}}',
+      'src/app.js':
+        "const express = require('express');\nconst app = express();\n" +
+        "app.use(express.json());\napp.use(requestId);\napp.use(authenticate);\n" +
+        "app.get('/a', (req, res) => res.end());\napp.get('/b', isAdmin, (req, res) => res.end());\napp.listen(3000);\n",
+    });
+    await runExtractCommand({ cwd: root, dryRun: false, json: false, logger: createLogger({ level: 'error' }) });
+    const page = await fs.readFile(path.join(root, 'docs/generated/api.md'), 'utf8');
+    expect(page).toContain('## Middleware shared by every route');
+    expect(page).toContain('- `requestId`, `authenticate`');
+    expect(page).toMatch(/\| `GET` \| `\/a` \| _shared only_ \|/);
+    expect(page).toMatch(/\| `GET` \| `\/b` \| _shared_, `isAdmin` \|/);
+    // The snapshot keeps the full list, so `docgen diff` still sees a guard dropped app-wide.
+    const snapshot = JSON.parse(await fs.readFile(path.join(root, 'docs/generated/snapshot.json'), 'utf8'));
+    expect(snapshot.endpoints['GET /b'].guards).toEqual(['requestId', 'authenticate', 'isAdmin']);
   });
 });

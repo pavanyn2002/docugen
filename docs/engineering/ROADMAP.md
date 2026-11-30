@@ -261,6 +261,26 @@ Laravel, and its routes page was empty without explanation. It now gets a
 Laravel package that ships routes. koel is unchanged (`docgen diff`: 0
 changes).
 
+**Express `use()` middleware (found while fixing inline routers).** Middleware
+applied with `app.use(mw)`, `router.use(mw)` or `use('/admin', requireAuth,
+adminRouter)` never reached the routes, so a route protected that way showed
+no guard. It is now applied the way Express runs it:
+- in registration order, so a route declared before `app.use(authenticate)`
+  does not get it;
+- by path prefix;
+- through nested mounts.
+
+Request plumbing is left out. On directus, every route now shows
+`authenticate` where it applies. Routes registered before it (`/`,
+`/server/ping`, `/.well-known/*`) correctly do not; this was checked against
+the order in `api/src/app.ts`. On mastodon, the streaming route now shows
+`authenticationMiddleware`.
+
+A new section of `api.md` lists the middleware every route of an application
+shares, once, so rows show only what differs. `snapshot.json` keeps the full
+list per endpoint, so `docgen diff` still reports an app-wide guard being
+dropped.
+
 **Status.** Every endpoint reader has now been probed. The defects found are
 fixed and tested. Moving the Python readers onto the syntax tree stays
 unjustified until a measured miss calls for it.
