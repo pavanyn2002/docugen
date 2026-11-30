@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig } from '../config/load.js';
 import { runExtraction } from '../pipeline.js';
@@ -6,7 +7,6 @@ import type { RunResult } from '../pipeline.js';
 import {
   DEFAULT_GRAPH_INDEX,
   ensureDefaultGraphCacheIgnored,
-  readEvidenceGraphIfExists,
   writeEvidenceGraph,
 } from '../graph/store.js';
 import type { EvidenceGraph, GraphEdgeKind, GraphNodeKind } from '../graph/types.js';
@@ -104,7 +104,7 @@ export async function runIndexGraphCommand(options: IndexGraphCommandOptions): P
     configSha256: createHash('sha256').update(JSON.stringify(resolvedConfig)).digest('hex'),
     symbolAdaptersSha256: createHash('sha256').update(JSON.stringify(symbolAdapters)).digest('hex'),
   } as const;
-  const [fingerprints, previousFingerprints, previousPartitions, previousGraph] = await Promise.all([
+  const [fingerprints, previousFingerprints, previousPartitions, previousGraphBytes] = await Promise.all([
     fingerprintFiles({
       root: config.root,
       include: config.include,
@@ -119,7 +119,10 @@ export async function runIndexGraphCommand(options: IndexGraphCommandOptions): P
     }),
     readFileFingerprints(fingerprintFile),
     readGraphPartitions(partitionFile),
-    readEvidenceGraphIfExists(file),
+    // Raw bytes, not a parsed graph: the cache check below only needs to know
+    // whether the file equals the partitions, and on getsentry/sentry parsing
+    // it next to the merged partitions ran a no-change rerun out of a 3 GB heap.
+    readBytesIfExists(file),
   ]);
   const changes = diffFileFingerprints(previousFingerprints, fingerprints);
   const changeCounts = {
@@ -135,22 +138,20 @@ export async function runIndexGraphCommand(options: IndexGraphCommandOptions): P
     previousPartitions.includeSymbols === profile.includeSymbols &&
     previousPartitions.configSha256 === profile.configSha256 &&
     previousPartitions.symbolAdaptersSha256 === profile.symbolAdaptersSha256;
-  let graphMatchesPartitions = false;
-  if (previousGraph !== undefined && previousPartitions !== undefined) {
-    graphMatchesPartitions =
-      serialiseEvidenceGraph(previousGraph) ===
-      serialiseEvidenceGraph(mergeGraphPartitions(previousPartitions));
+  // The cache holds only when nothing changed, and the graph on disk is
+  // exactly what the partitions merge into. The cheap conditions are checked
+  // first, so a run with changes never merges and serialises the old graph.
+  let previousGraph: EvidenceGraph | undefined;
+  if (noFingerprintChanges && profileMatches && previousPartitions !== undefined && previousGraphBytes !== undefined) {
+    const merged = mergeGraphPartitions(previousPartitions);
+    if (previousGraphBytes.toString('utf8') === serialiseEvidenceGraph(merged)) previousGraph = merged;
   }
-  const cacheHit =
-    noFingerprintChanges && profileMatches && graphMatchesPartitions && previousGraph !== undefined;
-
-  if (cacheHit) {
+  if (previousGraph !== undefined && previousGraphBytes !== undefined && previousPartitions !== undefined) {
     const counts = summary(previousGraph);
-    const contents = serialiseEvidenceGraph(previousGraph);
     const cached = {
       file: path.resolve(file),
-      bytes: Buffer.byteLength(contents),
-      sha256: createHash('sha256').update(contents).digest('hex'),
+      bytes: previousGraphBytes.length,
+      sha256: createHash('sha256').update(previousGraphBytes).digest('hex'),
     };
     const partitionSummary = {
       mode: 'cached' as const,
@@ -364,4 +365,13 @@ export async function runIndexGraphCommand(options: IndexGraphCommandOptions): P
   options.logger.info(`  written   ${written.file}`);
   options.logger.info(`  tracked   ${fingerprints.files.length} files`);
   if (ignored) options.logger.info(`  ${colors().dim('created cache-local .gitignore')}`);
+}
+
+async function readBytesIfExists(file: string): Promise<Buffer | undefined> {
+  try {
+    return await fs.readFile(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
 }
