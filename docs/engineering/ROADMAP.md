@@ -19,7 +19,7 @@ are, but get no new investment until the core is reliable.
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | **done, unreleased** (`bench/`) |
 | 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done, unreleased** |
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
-| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **measured misses fixed, unreleased**; full syntax-tree move not started |
+| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **done, unreleased**: every endpoint reader probed, all misses found fixed; syntax-tree rewrite not justified by measurement |
 | 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | **profiled; hotspot fixed and progress added, unreleased**; `index` memory remains |
 | 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done, unreleased** |
 | 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | **vitest done**; katex accepted, see below |
@@ -237,7 +237,31 @@ build before and after these fixes):
 | sentry | 21 endpoints now show `login_required` (checked: `confirm_email` is decorated with it) |
 | polar | 135 backoffice endpoints added, all `api_route(..., methods=["GET", "POST"])` (68 GET, 67 POST), plus two honest new gaps: `methods=[callback_method]` and an include of a function parameter |
 
-Next: probe Rails, Laravel, Go and ASP.NET the same way.
+**Third probe round: Rails, Laravel, Go and ASP.NET. No defects found.**
+- **Rails:** nested `resources` with `only` / `except`, `member` routes,
+  `namespace`, `scope module:`, `match via: [...]`, singular `resource`, and
+  `before_action ... only:` per action.
+- **Laravel:** middleware and prefix groups, `apiResource()->only()`,
+  `Route::match`, a multi-line closure route, `Route::controller()` groups.
+- **Go (Gin):** groups with middleware and constant prefixes, multi-line
+  registrations, `Handle(http.MethodPatch, ...)`, `Any`, and Go 1.22
+  `ServeMux` method patterns.
+- **ASP.NET:**
+  - `[Route("api/[controller]")]`;
+  - class `[Authorize]` overridden by `[AllowAnonymous]`;
+  - combined attributes such as `[HttpDelete("{id}"), Authorize(Roles = ...)]`;
+  - `MapGroup().RequireAuthorization()`, `MapMethods` and `.AllowAnonymous()`.
+
+All were read as written, and commented-out routes were ignored everywhere.
+
+One behaviour, recorded in KNOWN-LIMITATIONS rather than changed: a repository
+whose `composer.json` requires `laravel/framework` but has no `artisan` file is
+reported as Laravel, and no routes are read. That is correct for a Laravel
+*package*, which has none.
+
+**Status.** Every endpoint reader has now been probed. The defects found are
+fixed and tested. Moving the Python readers onto the syntax tree stays
+unjustified until a measured miss calls for it.
 
 ## 8. Large repositories
 

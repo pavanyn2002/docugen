@@ -21,6 +21,7 @@ worse than a reported one.
 | **GraphQL, tRPC, gRPC, WebSocket and SignalR APIs are not read.** | Yes: they are listed as recognised but not read when detected. |
 | **Express: a router built inline inside `use()`** (`app.use('/admin', auth, express.Router().get('/stats', h))`) is not read. | No. Found by probing; uncommon in the measured repositories. |
 | **FastAPI routes registered on an app passed in as a function parameter** (polar's `app.add_api_route("/openapi.json", ...)` inside a setup function) are not documented. | Partly: an `include_router` of a parameter is a gap; a route on one is not. |
+| **Laravel without an `artisan` file**: a repository requiring `laravel/framework` is reported as Laravel, but routes are read only from an application root (where `artisan` is). That is right for a Laravel package, and silent for an unusual application layout. | Partly: the stack shows Laravel; the routes page is empty without saying why. |
 | **Configuration is names only.** Values from `.env` files are never read. Defaults are recorded only when they are literal fallbacks in code and the name is not secret-shaped. | Not applicable. |
 | **The module graph covers JavaScript and TypeScript only.** | Yes: `modules.mmd` is empty for other languages. |
 
