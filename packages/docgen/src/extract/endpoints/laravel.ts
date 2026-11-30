@@ -41,6 +41,45 @@ export interface LaravelResult {
 
 const EMPTY: LaravelResult = { found: false, entries: [], gaps: [] };
 
+/**
+ * `routes/*.php` beside a composer.json that requires laravel/framework, with
+ * no `artisan` file to mark an application root. Routes are read only from an
+ * application, so they are not read; say so instead of leaving the page
+ * empty. A Laravel package that ships routes looks the same, and the message
+ * says that too.
+ */
+async function unrootedRouteFiles(root: string, exclude: readonly string[], markers: readonly string[]): Promise<LaravelResult> {
+  if (markers.length > 0) return EMPTY;
+  const routeFiles = (
+    await fg(['routes/*.php', '**/routes/*.php'], { cwd: root, ignore: [...exclude, ...PHP_IGNORE_GLOBS], onlyFiles: true })
+  ).map(toPosix).sort(compareStrings);
+  const gaps: Gap[] = [];
+  const seen = new Set<string>();
+  for (const file of routeFiles) {
+    const dir = path.posix.dirname(path.posix.dirname(file));
+    const appDir = dir === '.' ? '' : dir;
+    if (seen.has(appDir) || NON_HTTP_ROUTE_FILES.has(path.posix.basename(file))) continue;
+    let composer = '';
+    try {
+      composer = await fs.readFile(path.join(root, appDir, 'composer.json'), 'utf8');
+    } catch {
+      continue;
+    }
+    if (!/"laravel\/framework"/.test(composer)) continue;
+    seen.add(appDir);
+    gaps.push({
+      extractor: 'endpoints',
+      kind: 'laravel-app-root-not-found',
+      message:
+        `${file} looks like a Laravel route file, but ${appDir === '' ? 'the repository root' : appDir} has no artisan ` +
+        'file marking a Laravel application, so its routes were not read. A package that ships routes for ' +
+        'an application to load looks the same.',
+      source: { file },
+    });
+  }
+  return gaps.length === 0 ? EMPTY : { found: true, entries: [], gaps };
+}
+
 /** Route files that declare no HTTP routes. */
 const NON_HTTP_ROUTE_FILES: ReadonlySet<string> = new Set(['console.php', 'channels.php']);
 
@@ -75,7 +114,7 @@ export async function extractLaravelEndpoints(args: {
     gaps.push(...controllers.gaps);
   }
 
-  if (!found) return EMPTY;
+  if (!found) return unrootedRouteFiles(args.root, args.exclude, markers);
 
   return {
     found: true,

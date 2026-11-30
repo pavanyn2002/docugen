@@ -56,6 +56,11 @@ All notable changes to Docugen are documented here.
 
 ### Fixed
 
+- **Laravel route files outside an application were skipped silently.** A
+  repository requiring `laravel/framework` with `routes/*.php` but no
+  `artisan` file now gets a `laravel-app-root-not-found` gap. Before, the
+  routes page was simply empty.
+
 - **Django access control was invisible.** `@login_required`,
   `@permission_required(...)`, `@staff_member_required`,
   `@user_passes_test(...)` and custom `*_required` decorators on function

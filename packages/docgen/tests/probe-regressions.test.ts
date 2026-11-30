@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { extractDjangoEndpoints } from '../src/extract/endpoints/django.js';
 import { extractExpressEndpoints } from '../src/extract/endpoints/express.js';
+import { extractLaravelEndpoints } from '../src/extract/endpoints/laravel.js';
 
 // Each case was found by probing a reader with valid code that no repository
 // in the test corpus happened to use; each was dropped or unguarded silently.
@@ -116,5 +117,25 @@ describe('Express route forms', () => {
     const result = await extractExpressEndpoints({ root, exclude: [] });
     expect(result.entries.map((entry) => `${entry.method} ${entry.path}`).sort()).toEqual(['GET /a', 'GET /b']);
     expect(result.gaps.map((gap) => gap.kind)).toContain('route-path-unresolved');
+  });
+});
+
+describe('Laravel route files with no application root', () => {
+  const ROUTES = "<?php\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/orders', fn () => 1);\n";
+
+  it('says why routes were not read when there is no artisan file', async () => {
+    const root = await repo({ 'composer.json': '{"require":{"laravel/framework":"^11.0"}}', 'routes/api.php': ROUTES });
+    const result = await extractLaravelEndpoints({ root, exclude: [] });
+    expect(result.entries).toEqual([]);
+    expect(result.gaps.map((gap) => `${gap.kind} ${gap.source?.file}`)).toEqual(['laravel-app-root-not-found routes/api.php']);
+  });
+
+  it('reads the routes once artisan marks the application, and stays quiet for non-Laravel code', async () => {
+    const app = await repo({ 'composer.json': '{"require":{"laravel/framework":"^11.0"}}', 'routes/api.php': ROUTES, artisan: '#!/usr/bin/env php\n' });
+    expect((await extractLaravelEndpoints({ root: app, exclude: [] })).entries.map((entry) => entry.path)).toEqual(['/api/orders']);
+    const other = await repo({ 'composer.json': '{"require":{"slim/slim":"^4.0"}}', 'routes/api.php': ROUTES });
+    expect(await extractLaravelEndpoints({ root: other, exclude: [] })).toMatchObject({ found: false, gaps: [] });
+    const consoleOnly = await repo({ 'composer.json': '{"require":{"laravel/framework":"^11.0"}}', 'routes/console.php': '<?php\n' });
+    expect((await extractLaravelEndpoints({ root: consoleOnly, exclude: [] })).gaps).toEqual([]);
   });
 });

@@ -254,10 +254,12 @@ build before and after these fixes):
 
 All were read as written, and commented-out routes were ignored everywhere.
 
-One behaviour, recorded in KNOWN-LIMITATIONS rather than changed: a repository
-whose `composer.json` requires `laravel/framework` but has no `artisan` file is
-reported as Laravel, and no routes are read. That is correct for a Laravel
-*package*, which has none.
+One behaviour was silent. A repository whose `composer.json` requires
+`laravel/framework`, with `routes/*.php` but no `artisan` file, was reported as
+Laravel, and its routes page was empty without explanation. It now gets a
+`laravel-app-root-not-found` gap naming the route file, which also covers a
+Laravel package that ships routes. koel is unchanged (`docgen diff`: 0
+changes).
 
 **Status.** Every endpoint reader has now been probed. The defects found are
 fixed and tested. Moving the Python readers onto the syntax tree stays
