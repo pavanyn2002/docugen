@@ -66,6 +66,9 @@ framework.
   on an interface, `@Embedded` columns and `@JoinTable` join tables are
   reported as gaps, not documented. Kotlin entities whose properties are in the
   primary constructor are not read.
+  Access rules in a Spring Security `HttpSecurity` / `SecurityFilterChain`
+  configuration are not interpreted; a `spring-security-config-not-read` gap
+  points at it, so an empty guard column is not read as "unprotected".
 - **Go:** a call is treated as a route only when its receiver is proven to be
   a router. Routes registered in a loop, or through a router the reader cannot
   follow, are listed with a gap and without their mount prefix.
