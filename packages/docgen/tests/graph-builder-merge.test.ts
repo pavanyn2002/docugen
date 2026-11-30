@@ -54,3 +54,25 @@ describe('merging a node or edge added many times', () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
+
+describe('gap order', () => {
+  // getsentry/sentry: two "Relation target 'seer.SeerRun' was not found" gaps
+  // from two files came out in the order extraction finished, so two runs on
+  // the same commit wrote different graphs.
+  it('is the same whatever order the gaps were added in', () => {
+    const gaps = [
+      { extractor: 'schema' as const, kind: 'graph-relation-target-unresolved', message: 'Relation target X was not found.', source: { file: 'b.py', line: 3 } },
+      { extractor: 'schema' as const, kind: 'graph-relation-target-unresolved', message: 'Relation target X was not found.', source: { file: 'a.py', line: 9 } },
+      { extractor: 'schema' as const, kind: 'graph-relation-target-unresolved', message: 'Relation target X was not found.', source: { file: 'a.py', line: 2 } },
+      { extractor: 'schema' as const, kind: 'graph-relation-target-unresolved', message: 'Relation target X was not found.' },
+    ];
+    const build = (order: typeof gaps) => {
+      const builder = new EvidenceGraphBuilder();
+      for (const gap of order) builder.addGap(gap);
+      return JSON.stringify(builder.build().gaps);
+    };
+    expect(build(gaps)).toBe(build([...gaps].reverse()));
+    expect(JSON.parse(build(gaps)).map((gap: { source?: { file: string; line: number } }) => gap.source === undefined ? '-' : `${gap.source.file}:${gap.source.line}`))
+      .toEqual(['-', 'a.py:2', 'a.py:9', 'b.py:3']);
+  });
+});

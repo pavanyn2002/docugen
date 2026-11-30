@@ -1,4 +1,4 @@
-import { EvidenceGraphBuilder } from './builder.js';
+import { compareGaps, EvidenceGraphBuilder } from './builder.js';
 import { EVIDENCE_GRAPH_SCHEMA_VERSION } from './types.js';
 import type { EvidenceGraph, GraphEdge, GraphNode, GraphProvenance } from './types.js';
 import type { Gap } from '../types/core.js';
@@ -119,9 +119,7 @@ export function partitionEvidenceGraph(
         ...partition,
         nodes: partition.nodes.sort((a, b) => compareStrings(a.id, b.id)),
         edges: partition.edges.sort((a, b) => compareStrings(a.id, b.id)),
-        gaps: partition.gaps.sort(
-          (a, b) => compareStrings(a.extractor, b.extractor) || compareStrings(a.kind, b.kind),
-        ),
+        gaps: partition.gaps.sort(compareGaps),
       })),
   };
 }

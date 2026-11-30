@@ -188,7 +188,12 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
           compareStrings(a.id, b.id),
       ),
       gaps: [...gaps, ...duplicateGaps, ...crossCheck.gaps].sort(
-        (a, b) =>compareStrings(a.kind, b.kind) ||compareStrings((a.source?.file ?? ''), b.source?.file ?? '') ||compareStrings(a.message, b.message),
+        (a, b) =>
+          compareStrings(a.kind, b.kind) ||
+          compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
+          compareStrings(a.message, b.message) ||
+          (a.source?.line ?? 0) - (b.source?.line ?? 0) ||
+          (a.source?.column ?? 0) - (b.source?.column ?? 0),
       ),
       skips,
       ...(crossCheck.summary === undefined ? {} : { openapi: crossCheck.summary }),

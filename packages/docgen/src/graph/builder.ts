@@ -20,6 +20,26 @@ function compareSourceRefs(a: SourceRef, b: SourceRef): number {
   );
 }
 
+function compareOptionalSourceRefs(a: SourceRef | undefined, b: SourceRef | undefined): number {
+  if (a === undefined || b === undefined) return a === b ? 0 : a === undefined ? -1 : 1;
+  return compareSourceRefs(a, b);
+}
+
+/**
+ * A total order on gaps. The source is the last key: two gaps can share a
+ * message (sentry reports "Relation target 'seer.SeerRun' was not found" from
+ * two files), and without it their order followed the order extraction
+ * finished in, so the same repository could give two different graphs.
+ */
+export function compareGaps(a: Gap, b: Gap): number {
+  return (
+    compareStrings(a.extractor, b.extractor) ||
+    compareStrings(a.kind, b.kind) ||
+    compareStrings(a.message, b.message) ||
+    compareOptionalSourceRefs(a.source, b.source)
+  );
+}
+
 function evidenceKey(ref: SourceRef): string {
   return `${ref.file}:${ref.line ?? ''}:${ref.column ?? ''}`;
 }
@@ -279,9 +299,7 @@ export class EvidenceGraphBuilder {
       edges: [...this.#edges.values()]
         .map((edge) => withEvidence(edge, this.#edgeEvidence.get(edge.id)))
         .sort((a, b) => compareStrings(a.id, b.id)),
-      gaps: [...this.#gaps].sort(
-        (a, b) => compareStrings(a.extractor, b.extractor) || compareStrings(a.kind, b.kind) || compareStrings(a.message, b.message),
-      ),
+      gaps: [...this.#gaps].sort(compareGaps),
     };
     const issues = validateEvidenceGraph(graph);
     if (issues.length > 0) {
