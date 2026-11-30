@@ -19,8 +19,8 @@ are, but get no new investment until the core is reliable.
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | **done, unreleased** (`bench/`) |
 | 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done, unreleased** |
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done, unreleased** |
-| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | planned, Python first |
-| 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | benchmark first |
+| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **measured misses fixed, unreleased**; full syntax-tree move not started |
+| 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | **profiled; hotspot fixed and progress added, unreleased**; `index` memory remains |
 | 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done, unreleased** |
 | 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | **vitest done**; katex accepted, see below |
 
@@ -184,6 +184,31 @@ used for Django. Move FastAPI and Flask decorator reading onto the syntax tree,
 keep the mealie and polar results as the regression bar, and only then
 consider other languages.
 
+**Done so far (measured, not speculative).** The FastAPI and Flask readers were
+probed with awkward but valid code:
+- decorators split over lines;
+- comments inside arguments;
+- quotes inside paths;
+- stacked decorators;
+- docstrings containing route-like text;
+- tuple `methods=`;
+- blueprint prefixes.
+
+Three real misses were found and fixed, each with a test in
+`tests/fastapi-route-forms.test.ts`:
+- `api_route(...)` and `add_api_route(...)` were dropped without a gap. They
+  are now read, including `methods=`, `endpoint=` and `dependencies=`.
+- `"/v1" "/health"` (adjacent literals) produced a gap instead of the path.
+- A `methods=` that cannot be evaluated is now a `route-methods-unresolved`
+  gap.
+
+Mealie and immich results are unchanged (bench), and so are the 61 existing
+FastAPI and Python endpoint tests.
+
+Moving the readers onto the syntax tree is **not started**. With no further
+measured misses, a rewrite of working, tested readers is not justified yet.
+Probe Django, Rails and Spring the same way next.
+
 ## 8. Large repositories
 
 **Measured.**
@@ -198,6 +223,31 @@ consider other languages.
 - Add phase-level progress on stderr.
 - Consider incremental extraction only if profiling shows that re-reading
   dominates.
+
+**Done.**
+- **Profile:** a V8 CPU profile of `extract` on sentry (112.8 s sampled)
+  showed `mergeEvidence` in the graph builder at 12.1 s, the largest single
+  function. It re-sorted a node's whole evidence list on every add, which is
+  quadratic for nodes such as `package:react`.
+- **Fix:** evidence is now collected once and sorted once. Measured
+  sequentially on the same machine:
+  - `extract`: 107.7 / 101.2 s before, 89.0 / 86.5 s after (about 15%
+    faster).
+  - `index --no-symbols`: 223 s before, 149 s after.
+  - Peak memory is unchanged within its run-to-run noise.
+  - The graphs are identical: byte for byte on mall, polar and cal.com, and
+    node for node on sentry. Sentry's gap *order* differed between runs, which
+    exposed a separate determinism bug, now fixed (`compareGaps`).
+- **Progress:** each phase and extractor is reported on stderr when running on
+  a terminal.
+
+**Remaining.**
+- `index` peaks near 6 GB on sentry, before and after this change.
+- `extract` peaks at 1.7–3.3 GB depending on the run.
+- The next hotspots in the profile are the TypeScript parser (17% of samples,
+  mostly `js-routers` and `ts-ast`) and Python model scanning (about 10 s).
+- Reduce `index` memory before advertising repositories much larger than
+  sentry.
 
 ## 9. Command sprawl
 

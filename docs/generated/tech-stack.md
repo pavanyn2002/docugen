@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 1.5.3
-evidence_fingerprint: sha256:2c5e95be3f16c80c3cc7f90a9b1393692687427931d9a7fbe8ccd59d5fd4b9c2
+evidence_fingerprint: sha256:b11efb36e39b120862d17dd94fd5bd6f87b5c557a4fee814a2fc6375d5892d67
 confidence: verified
 ---
 
@@ -63,7 +63,7 @@ _None detected in this repository._
 | npm / Yarn workspaces | Monorepo tool | _not stated_ | [package.json](../../package.json) |
 | npm | Package manager | _not stated_ | [package-lock.json](../../package-lock.json) |
 | Playwright | Test runner | `>=1.50.0 <2` | [packages/docgen/package.json:73](../../packages/docgen/package.json#L73) |
-| Vitest | Test runner | `^4.1.10` | [packages/docgen/package.json:70](../../packages/docgen/package.json#L70) |
+| Vitest | Test runner | `^4.1.12` | [packages/docgen/package.json:70](../../packages/docgen/package.json#L70) |
 
 ## Runtime and infrastructure
 

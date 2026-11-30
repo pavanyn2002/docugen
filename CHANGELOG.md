@@ -56,6 +56,15 @@ All notable changes to Docugen are documented here.
 
 ### Fixed
 
+- **FastAPI `api_route` and `add_api_route` were dropped without a trace.**
+  Both are now read, with their `methods=` (GET when absent, as in FastAPI). A
+  `methods=` that cannot be evaluated is reported as a gap. Adjacent string
+  literals (`"/v1" "/health"`) now evaluate to one path instead of a gap.
+- **The same commit could give two different evidence graphs.** Gaps that
+  shared a message (two files reporting the same unresolved relation) kept
+  the order extraction finished in. Gaps now sort by their source location
+  too.
+
 - **NestJS routes no longer look protected when the global guard lets them
   through.** A global guard that injects a `Reflector` decides per route from
   metadata. immich's `POST /api/auth/login` carries
@@ -68,6 +77,16 @@ All notable changes to Docugen are documented here.
   `spring-security-config-not-read` gap now points at the configuration.
 
 ### Changed
+
+- **Faster on large repositories.** The graph builder re-sorted a node's whole
+  evidence list every time the node was added again, which is quadratic for
+  packages imported by thousands of files. On getsentry/sentry, `extract` went
+  from about 104 s to 88 s and `index --no-symbols` from 223 s to 149 s, with
+  identical output.
+- **Progress on a terminal.** Long runs report each phase and extractor
+  ("endpoints: 1186 entries, 240 gaps, 41.2s") on stderr. Nothing changes in
+  CI logs, with `--quiet`, or for `--json` consumers. Use `DOCGEN_PROGRESS=1`
+  or `0` to force it on or off.
 
 - **`docgen --help` is grouped.** The 31 commands are listed under four
   headings: Core (no model, no network, no cost), AI mode, Evidence graph and

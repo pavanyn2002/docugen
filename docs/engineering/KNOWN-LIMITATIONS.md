@@ -44,7 +44,7 @@ worse than a reported one.
 
 | Limit | Reported? |
 |---|---|
-| The whole repository is held in memory during a run. The largest measured run (getsentry/sentry, about 23,000 files) peaked at 3.3 GB resident (measured, see BENCHMARKS.md). That is close to Node's default heap limit on some machines. Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | No progress indicator for the extraction phase. |
+| The whole repository is held in memory during a run. On getsentry/sentry (about 23,000 files), `extract` peaks at 1.7–3.3 GB and `docgen index` near 6 GB (measured, see BENCHMARKS.md). Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | Progress is shown per phase and extractor on a terminal. Memory is not reported. |
 | `extract`, `check` and `sync` re-read the whole repository on every run. Incremental partitions exist only for `docgen index`. | No. |
 
 ## Packaging

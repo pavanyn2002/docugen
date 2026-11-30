@@ -8,7 +8,7 @@
     "COMSPEC": {"name":"COMSPEC","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false,"default":"'cmd.exe'"}
   },
   "jobs": {},
-  "packages": ["commander","fast-glob","jiti","node:child_process","node:crypto","node:fs","node:module","node:path","node:process","node:readline","node:stream","node:url","node:util","picocolors","picomatch","playwright","tree-sitter","tree-sitter-python","typescript","vitest","yaml","zod"],
+  "packages": ["commander","fast-glob","jiti","node:child_process","node:crypto","node:fs","node:module","node:os","node:path","node:process","node:readline","node:stream","node:url","node:util","picocolors","picomatch","playwright","tree-sitter","tree-sitter-python","typescript","vitest","yaml","zod"],
   "gaps": {
     "config/env-read-never-declared": 1,
     "deps/import-cycle": 1,

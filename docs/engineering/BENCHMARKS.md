@@ -77,6 +77,22 @@ run, so it cannot account for that. Most likely it is garbage-collection timing,
 and single-run memory figures should be read as noisy. Repeated runs of one
 build have not been measured yet.
 
+## Graph builder fix (2026-11-30)
+
+Sequential runs on getsentry/sentry @ 2d91cbc6 with no other work on the
+machine. Builds: before = `0866843`, after = `253b60b`.
+
+| Command | Before | After |
+|---|---|---|
+| `extract --dry-run`, run 1 | 107.7 s, 3,272 MB | 89.0 s, 3,266 MB |
+| `extract --dry-run`, run 2 | 101.2 s, 1,993 MB | 86.5 s, 1,663 MB |
+| `index --no-symbols` | 223.1 s, 5,776 MB | 149.2 s, 6,360 MB |
+
+The outputs are identical: the same graph nodes, edges and gaps. Peak RSS of
+the same build varied by up to 1.3 GB between runs, so treat the memory
+column as noisy. Profile method: `node --cpu-prof` on `extract`, summarized
+by self time per function.
+
 ## Test suite
 
 | Run | Result | Wall |

@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 1.5.3
-evidence_fingerprint: sha256:a3ea5e7f855fdabaf564c6d1678936575bf36514e837b662ab0bff1e4b2adb39
+evidence_fingerprint: sha256:c39931954648317faa3e14eb7524ea56e22216d915d0f7f24df0546f670464db
 confidence: verified
 ---
 
@@ -19,7 +19,7 @@ The structural inventories below are derived from the code by static analysis. N
 | --- | --- | --- |
 | [Routes and screens](routes.md) | _not applicable_ | — |
 | [Database schema](schema.md) | 0 | 1 |
-| Module dependency graph | 290 | 1 |
+| Module dependency graph | 291 | 1 |
 | [API endpoints](api.md) | 0 | — |
 | [Background jobs](jobs.md) | _not applicable_ | — |
 | [Environment and configuration](config.md) | 1 | 1 |
@@ -47,7 +47,7 @@ Nothing has been triaged yet. Answer questions with `docgen ask`, then run `docg
 | [Modules](diagrams/modules.mmd) | Internal dependency graph |
 | [Integrations](diagrams/integrations.mmd) | External services this system talks to |
 
-## Findings (3)
+## Findings (4)
 
 These compare one extractor's output against another's. They are observations for a human to
 judge, not defects.
@@ -56,12 +56,13 @@ judge, not defects.
 
 _Not run: No routes were extracted from this repository._
 
-### Modules nothing imports (2)
+### Modules nothing imports (3)
 
 No other module in the repository imports these. Files another extractor proved are a route, an endpoint or a job are excluded, as are tests, entry points and config files — all of those are reached by a framework or a runner rather than by an import. A dynamic import built from a variable would still make a module reachable in a way this cannot see.
 
 | Item | Detail | Source |
 | --- | --- | --- |
+| `bench/run.mjs` | — | — |
 | `packages/docgen/src/infer/write-behaviour.ts` | — | — |
 | `packages/docgen/src/util/boundaries.ts` | — | — |
 
