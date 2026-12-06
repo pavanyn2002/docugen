@@ -1,21 +1,35 @@
 import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { Gap } from '../../types/core.js';
+import type { Gap, SourceRef } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
-import { CSHARP_IGNORE_GLOBS, compact, matchingBracket, readCSharpSource, topLevelRanges } from '../csharp-source.js';
-import type { CSharpSource, CSharpTypeDecl } from '../csharp-source.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { descendants, field, lineOf, loadGrammar, namedChildren, syntaxErrorGap, withTreeSync } from '../../parse/tree-sitter.js';
+import {
+  CSHARP_TREE_IGNORE_GLOBS,
+  argumentValue,
+  baseTextsOf,
+  compact,
+  literalOf,
+  modifiersOf,
+  readPendingConstants,
+  resolveConstants,
+  simpleTypeName,
+  stringExpr,
+  typeText,
+} from '../csharp-tree.js';
+import { readQuartz } from './dotnet-quartz.js';
+import type { QuartzFacts, QuartzTrigger } from './dotnet-quartz.js';
 
 /**
  * Background work in .NET services: hosted services, Hangfire recurring jobs
- * and Quartz jobs.
+ * and Quartz.NET jobs with their triggers, read from the C# syntax tree.
  *
- * Read heuristically (see csharp-source.ts), so every entry is `regex` / low
- * certainty. A schedule is recorded exactly as written — `Cron.Daily` stays
- * `Cron.Daily` — because translating Hangfire's helpers to a cron string would
- * state a time of day the source does not.
+ * A schedule is recorded exactly as written — `Cron.Daily` stays `Cron.Daily`
+ * — because translating Hangfire's helpers to a cron string would state a time
+ * of day the source does not.
  */
 
 export interface DotnetJobsResult {
@@ -23,8 +37,29 @@ export interface DotnetJobsResult {
   readonly gaps: readonly Gap[];
 }
 
-const HINT = /\bBackgroundService\b|\bIHostedService\b|\bAddOrUpdate\b|\bIJob\b/;
-const ADD_OR_UPDATE = /\b([A-Za-z_]\w*)\s*\.\s*AddOrUpdate\s*(?:<[^<>()]*>)?\s*\(/g;
+const HINT = /\bBackgroundService\b|\bIHostedService\b|\bAddOrUpdate\b|\bIJob\b|\bWith(?:Cron|Simple)?Schedule\b|\bJobBuilder\b|\bAddJob\b/;
+const HOSTED_ROOTS: readonly string[] = Object.freeze(['BackgroundService', 'IHostedService']);
+const MANAGER_TYPE = /^I?RecurringJobManager(?:V2)?$/;
+
+/** A class as far as jobs are concerned. */
+interface JobClass {
+  readonly file: string;
+  readonly name: string;
+  readonly line: number;
+  readonly bases: readonly string[];
+  readonly isAbstract: boolean;
+  /** Implements `IJob`, and the file or the class shows it is Quartz's `IJob`. */
+  readonly isQuartzJob: boolean;
+}
+
+/** What one file says about jobs, read from its tree once. */
+interface FileJobs {
+  readonly classes: readonly JobClass[];
+  readonly hangfire: readonly JobEntry[];
+  readonly gaps: readonly Gap[];
+  readonly quartz: QuartzFacts;
+  readonly syntaxGap?: Gap;
+}
 
 export async function extractDotnetJobs(args: {
   root: string;
@@ -33,7 +68,7 @@ export async function extractDotnetJobs(args: {
   const files = (
     await fg(['**/*.cs'], {
       cwd: args.root,
-      ignore: [...args.exclude, ...CSHARP_IGNORE_GLOBS],
+      ignore: [...args.exclude, ...CSHARP_TREE_IGNORE_GLOBS],
       onlyFiles: true,
     })
   )
@@ -48,6 +83,18 @@ export async function extractDotnetJobs(args: {
       continue;
     }
   }
+  if (![...sources.values()].some((text) => HINT.test(text))) return { entries: [], gaps: [] };
+  await loadGrammar('c_sharp');
+
+  const read = new Map<string, FileJobs>();
+  const factsOf = (file: string): FileJobs => {
+    let facts = read.get(file);
+    if (facts === undefined) {
+      facts = readFileJobs(file, sources.get(file) ?? '');
+      read.set(file, facts);
+    }
+    return facts;
+  };
 
   // A worker usually derives from a project base class, declared in another
   // file, rather than from BackgroundService itself. Collect every class that
@@ -58,29 +105,18 @@ export async function extractDotnetJobs(args: {
     let grew = false;
     for (const [file, contents] of sources) {
       if (!names.test(contents)) continue;
-      for (const decl of readCSharpSource(file, contents).types) {
-        if (decl.keyword !== 'class' || hostedBases.has(decl.name)) continue;
-        if (!decl.bases.some((base) => hostedBases.has(base))) continue;
-        hostedBases.add(decl.name);
+      for (const cls of factsOf(file).classes) {
+        if (hostedBases.has(cls.name) || !cls.bases.some((base) => hostedBases.has(base))) continue;
+        hostedBases.add(cls.name);
         grew = true;
       }
     }
     if (!grew) break;
   }
+  for (const [file, contents] of sources) if (HINT.test(contents)) factsOf(file);
 
-  const hostedNames = wordPattern(hostedBases);
-  const entries: JobEntry[] = [];
-  const gaps: Gap[] = [];
-  for (const [file, contents] of sources) {
-    if (!HINT.test(contents) && !hostedNames.test(contents)) continue;
-    const parsed = parseDotnetJobs(file, contents, hostedBases);
-    entries.push(...parsed.entries);
-    gaps.push(...parsed.gaps);
-  }
-  return { entries: sortEntries(entries), gaps };
+  return combine([...read.values()], hostedBases);
 }
-
-const HOSTED_ROOTS: readonly string[] = Object.freeze(['BackgroundService', 'IHostedService']);
 
 /** Matches any of `names` as a whole word. Names are C# identifiers, so need no escaping. */
 function wordPattern(names: ReadonlySet<string>): RegExp {
@@ -88,7 +124,8 @@ function wordPattern(names: ReadonlySet<string>): RegExp {
 }
 
 /**
- * Read the jobs one file declares.
+ * Read the jobs one file declares. Synchronous: the `c_sharp` grammar must
+ * have been loaded with `loadGrammar`.
  *
  * `hostedBases` names classes known, from other files, to be hosted services;
  * a class deriving from one is a hosted service too.
@@ -98,123 +135,128 @@ export function parseDotnetJobs(
   contents: string,
   hostedBases: ReadonlySet<string> = new Set(HOSTED_ROOTS),
 ): DotnetJobsResult {
-  const source = readCSharpSource(file, contents);
-  const entries: JobEntry[] = [];
-  const gaps: Gap[] = [];
+  return combine([readFileJobs(file, contents)], hostedBases);
+}
 
-  // Bases declared in this same file count as well.
-  const hosted = new Set(hostedBases);
-  for (let pass = 0; pass <= source.types.length; pass += 1) {
-    const before = hosted.size;
-    for (const decl of source.types) {
-      if (decl.keyword === 'class' && decl.bases.some((base) => hosted.has(base))) hosted.add(decl.name);
-    }
-    if (hosted.size === before) break;
-  }
-
-  for (const decl of source.types) {
-    if (decl.keyword !== 'class' || decl.isAbstract) continue;
-    const where = { file, line: decl.line };
-    if (decl.bases.some((base) => hosted.has(base))) {
-      entries.push({
-        id: `job:dotnet-hosted-service:${decl.name}`,
-        source: where,
-        extractionMethod: 'regex',
-        certainty: 'low',
-        name: decl.name,
-        kind: 'worker',
-        handler: where,
-        runtime: 'dotnet-hosted-service',
-      });
-    }
-    if (decl.bases.includes('IJob') && isQuartzJob(source, decl)) {
-      entries.push({
-        id: `job:quartz:${decl.name}`,
-        source: where,
-        extractionMethod: 'regex',
-        certainty: 'low',
-        name: decl.name,
-        kind: 'scheduled-task',
-        handler: where,
-        runtime: 'quartz',
-      });
-      gaps.push({
-        extractor: 'jobs',
-        kind: 'quartz-schedule-not-linked',
-        message:
-          `'${decl.name}' is a Quartz job. Its trigger is configured separately from the class and is not ` +
-          'linked to it, so no schedule is shown.',
-        source: where,
-      });
-    }
-  }
-
-  // No `using Hangfire` is required: a project-wide `global using` removes it
-  // from every file, and the receiver check in readHangfire is the real proof.
-  readHangfire(source, entries, gaps);
-  return { entries: sortEntries(entries), gaps };
+function readFileJobs(file: string, contents: string): FileJobs {
+  return withTreeSync('c_sharp', contents, (root) => {
+    const constants = resolveConstants(readPendingConstants(root));
+    const mentionsQuartz = descendants(root, 'identifier').some((identifier) => identifier.text === 'Quartz');
+    const classes = descendants(root, 'class_declaration').flatMap((decl): JobClass[] => {
+      const name = field(decl, 'name');
+      if (name === undefined) return [];
+      const bases = baseTextsOf(decl).map(simpleTypeName);
+      return [
+        {
+          file,
+          name: name.text,
+          line: lineOf(name),
+          bases,
+          isAbstract: modifiersOf(decl).includes('abstract'),
+          isQuartzJob: bases.includes('IJob') && (mentionsQuartz || executesJobContext(decl)),
+        },
+      ];
+    });
+    const hangfire = readHangfire(file, root);
+    const syntaxGap = HINT.test(contents) ? syntaxErrorGap('jobs', file, root, 'Jobs') : undefined;
+    return {
+      classes,
+      hangfire: hangfire.entries,
+      gaps: hangfire.gaps,
+      quartz: contents.includes('Schedule') || contents.includes('AddJob') || contents.includes('JobBuilder')
+        ? readQuartz(file, root, constants)
+        : { triggers: [], registrations: [] },
+      ...(syntaxGap === undefined ? {} : { syntaxGap }),
+    };
+  });
 }
 
 /**
  * `IJob` is a common name for a project's own interface. The class is Quartz's
- * when the file says so, or when it implements Quartz's own signature,
- * `Execute(IJobExecutionContext)`.
+ * when the file names Quartz (`using Quartz;`), or when it implements Quartz's
+ * own signature, `Execute(IJobExecutionContext)`.
  */
-function isQuartzJob(source: CSharpSource, decl: CSharpTypeDecl): boolean {
-  if (/\bQuartz\b/.test(source.masked)) return true;
-  if (decl.bodyStart === undefined || decl.bodyEnd === undefined) return false;
-  return /\bExecute\s*\(\s*IJobExecutionContext\b/.test(source.masked.slice(decl.bodyStart, decl.bodyEnd));
+function executesJobContext(decl: SyntaxNode): boolean {
+  return descendants(decl, 'method_declaration').some((method) => {
+    if (field(method, 'name')?.text !== 'Execute') return false;
+    const parameters = field(method, 'parameters');
+    const first = parameters === undefined ? undefined : namedChildren(parameters).find((child) => child.type === 'parameter');
+    return first !== undefined && simpleTypeName(typeText(field(first, 'type'))) === 'IJobExecutionContext';
+  });
 }
 
 /**
  * `RecurringJob.AddOrUpdate("id", () => ..., schedule)`.
  *
  * `AddOrUpdate` is also a method of every concurrent dictionary, so the
- * receiver has to be Hangfire's: the static `RecurringJob`, or a variable
- * declared as an `IRecurringJobManager`.
+ * receiver has to be Hangfire's: the static `RecurringJob`, or a variable,
+ * parameter, field or property declared as an `IRecurringJobManager`. No
+ * `using Hangfire` is required: a project-wide `global using` removes it from
+ * every file, and the receiver is the real proof.
  */
-function readHangfire(source: CSharpSource, entries: JobEntry[], gaps: Gap[]): void {
-  const { masked, code, file } = source;
-  const managers = new Set(
-    [...source.flat.matchAll(/\bI?RecurringJobManager(?:V2)?\s+([A-Za-z_]\w*)/g)].map((match) => match[1] as string),
-  );
+function readHangfire(file: string, root: SyntaxNode): { entries: JobEntry[]; gaps: Gap[] } {
+  const entries: JobEntry[] = [];
+  const gaps: Gap[] = [];
+  const managers = new Set<string>();
+  for (const parameter of descendants(root, 'parameter')) {
+    const name = field(parameter, 'name')?.text;
+    if (name !== undefined && MANAGER_TYPE.test(simpleTypeName(typeText(field(parameter, 'type'))))) managers.add(name);
+  }
+  for (const declaration of descendants(root, 'variable_declaration')) {
+    if (!MANAGER_TYPE.test(simpleTypeName(typeText(field(declaration, 'type'))))) continue;
+    for (const declarator of namedChildren(declaration).filter((child) => child.type === 'variable_declarator')) {
+      const name = field(declarator, 'name')?.text;
+      if (name !== undefined) managers.add(name);
+    }
+  }
+  for (const property of descendants(root, 'property_declaration')) {
+    const name = field(property, 'name')?.text;
+    if (name !== undefined && MANAGER_TYPE.test(simpleTypeName(typeText(field(property, 'type'))))) managers.add(name);
+  }
 
-  ADD_OR_UPDATE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ADD_OR_UPDATE.exec(masked)) !== null) {
-    const receiver = match[1] as string;
-    if (receiver !== 'RecurringJob' && !managers.has(receiver)) continue;
-    const open = match.index + match[0].length - 1;
-    const close = matchingBracket(masked, open);
-    if (close === -1) continue;
+  for (const call of descendants(root, 'invocation_expression')) {
+    const fn = field(call, 'function');
+    if (fn?.type !== 'member_access_expression') continue;
+    const method = field(fn, 'name');
+    const methodName = method?.type === 'generic_name' ? namedChildren(method)[0]?.text : method?.text;
+    if (methodName !== 'AddOrUpdate') continue;
+    const receiverNode = field(fn, 'expression');
+    const receiver = receiverNode?.type === 'member_access_expression' ? field(receiverNode, 'name')?.text : receiverNode?.text;
+    if (receiver === undefined || (receiver !== 'RecurringJob' && !managers.has(receiver))) continue;
 
-    const where = { file, line: source.lineAt(match.index) };
-    const args = topLevelRanges(masked, open + 1, close).map(([start, end]) => code.slice(start, end).trim());
-    const id = /^"([^"]+)"$/.exec(args[0] ?? '')?.[1];
-    if (id === undefined) {
+    const where = { file, line: lineOf(call) };
+    const args = namedChildren(field(call, 'arguments') ?? call).filter((child) => child.type === 'argument');
+    const idArg = args[0];
+    const idValue = idArg === undefined ? undefined : argumentValue(idArg);
+    const id = idValue?.type === 'string_literal' || idValue?.type === 'verbatim_string_literal' ? literalOf(stringExpr(idValue)) : undefined;
+    if (id === undefined || id === '') {
       gaps.push({
         extractor: 'jobs',
         kind: 'hangfire-job-id-unresolved',
-        message: `A Hangfire recurring job is registered with the id ${compact(args[0] ?? '')}, which is not a string literal, so it is not listed.`,
+        message: `A Hangfire recurring job is registered with the id ${compact(idArg?.text ?? '')}, which is not a string literal, so it is not listed.`,
         source: where,
       });
       continue;
     }
 
-    // The schedule is the first argument after the job expression that is not a lambda or an option.
-    const scheduleText = args.slice(1).find((arg) => !/=>/.test(arg) && !/^[A-Za-z_]\w*\s*:/.test(arg));
-    const literal = scheduleText === undefined ? undefined : /^"([^"]+)"$/.exec(scheduleText)?.[1];
+    const scheduleNode = scheduleArgument(args);
+    const scheduleText = scheduleNode === undefined ? undefined : compact(argumentValue(scheduleNode)?.text ?? scheduleNode.text);
+    const scheduleValue = scheduleNode === undefined ? undefined : argumentValue(scheduleNode);
+    const literal =
+      scheduleValue?.type === 'string_literal' || scheduleValue?.type === 'verbatim_string_literal'
+        ? literalOf(stringExpr(scheduleValue))
+        : undefined;
     const helper =
       scheduleText !== undefined && /^Cron\s*\.\s*[A-Za-z]+\s*(?:\([\d\s,]*\))?$/.test(scheduleText)
-        ? compact(scheduleText).replace(/\(\)$/, '')
+        ? scheduleText.replace(/\s*\.\s*/, '.').replace(/\(\)$/, '')
         : undefined;
-    const schedule = literal ?? helper;
+    const schedule = literal !== undefined && literal !== '' ? literal : helper;
     if (schedule === undefined) {
       gaps.push({
         extractor: 'jobs',
         kind: 'hangfire-schedule-unresolved',
         message:
-          `The schedule of the Hangfire job '${id}' is ${compact(scheduleText ?? '(missing)')}, which is not a ` +
+          `The schedule of the Hangfire job '${id}' is ${scheduleText ?? '(missing)'}, which is not a ` +
           'cron literal or a Cron helper, so it is listed without one.',
         source: where,
       });
@@ -222,14 +264,174 @@ function readHangfire(source: CSharpSource, entries: JobEntry[], gaps: Gap[]): v
     entries.push({
       id: `job:hangfire:${id}`,
       source: where,
-      extractionMethod: 'regex',
-      certainty: 'low',
+      extractionMethod: 'ast',
+      certainty: 'high',
       name: id,
       kind: 'cron',
       ...(schedule === undefined ? {} : { schedule }),
       runtime: 'hangfire',
     });
   }
+  return { entries, gaps };
+}
+
+/**
+ * The cron argument of `AddOrUpdate`. Hangfire's overloads put it after the
+ * job expression (`(id, () => Job(), cron)` and `(id, queue, () => Job(), cron)`),
+ * or name it `cronExpression:`. Without a job expression in view, the first
+ * positional argument after the id is taken, as before.
+ */
+function scheduleArgument(args: readonly SyntaxNode[]): SyntaxNode | undefined {
+  const named = args.find((arg) => field(arg, 'name')?.text === 'cronExpression');
+  if (named !== undefined) return named;
+  const positional = args.slice(1).filter((arg) => field(arg, 'name') === undefined);
+  const job = positional.findIndex((arg) => arg.text.includes('=>'));
+  if (job !== -1) return positional[job + 1];
+  return positional.find((arg) => !arg.text.includes('=>'));
+}
+
+/** Hosted services, Hangfire and Quartz from the files read, with Quartz triggers linked to their jobs. */
+function combine(files: readonly FileJobs[], hostedBases: ReadonlySet<string>): DotnetJobsResult {
+  const classes = files.flatMap((item) => item.classes);
+  const entries: JobEntry[] = files.flatMap((item) => item.hangfire);
+  const gaps: Gap[] = files.flatMap((item) => [...item.gaps, ...(item.syntaxGap === undefined ? [] : [item.syntaxGap])]);
+
+  const hosted = closure(classes, new Set(hostedBases));
+  const quartzRoots = new Set(classes.filter((cls) => cls.isQuartzJob).map((cls) => cls.name));
+  const quartz = closure(classes, quartzRoots);
+
+  const triggers = linkTriggers(files);
+  const linked = new Set<string>();
+  for (const trigger of triggers.unlinked) {
+    gaps.push({
+      extractor: 'jobs',
+      kind: 'quartz-trigger-job-unresolved',
+      message:
+        `A Quartz trigger${trigger.identity === undefined ? '' : ` '${trigger.identity}'`} is configured here, but the job ` +
+        'it runs could not be established from the code, so its schedule is not linked to a job.',
+      source: { file: trigger.file, line: trigger.line },
+    });
+  }
+
+  for (const cls of classes) {
+    if (cls.isAbstract) continue;
+    const where = { file: cls.file, line: cls.line };
+    if (cls.bases.some((base) => hosted.has(base))) {
+      entries.push({
+        id: `job:dotnet-hosted-service:${cls.name}`,
+        source: where,
+        extractionMethod: 'ast',
+        certainty: 'high',
+        name: cls.name,
+        kind: 'worker',
+        handler: where,
+        runtime: 'dotnet-hosted-service',
+      });
+    }
+    if (!quartz.has(cls.name) || !(cls.isQuartzJob || cls.bases.some((base) => quartz.has(base)))) continue;
+    const own = triggers.byClass.get(cls.name) ?? [];
+    linked.add(cls.name);
+    if (own.length === 0) {
+      entries.push(quartzEntry(cls.name, where, where, undefined, own.length));
+      gaps.push({
+        extractor: 'jobs',
+        kind: 'quartz-schedule-not-linked',
+        message:
+          `'${cls.name}' is a Quartz job, but no trigger in this repository could be tied to it (by ` +
+          '`ScheduleJob<T>`, its job key, or `ScheduleJob(job, trigger)`), so no schedule is shown.',
+        source: where,
+      });
+      continue;
+    }
+    for (const trigger of own) {
+      entries.push(quartzEntry(cls.name, where, where, trigger, own.length));
+      gaps.push(...scheduleGaps(cls.name, trigger));
+    }
+  }
+
+  // A trigger for a class this repository does not declare as a Quartz job
+  // (a base class from a package, or a job in another project) is still a job.
+  for (const [name, own] of [...triggers.byClass].sort(([a], [b]) => compareStrings(a, b))) {
+    if (linked.has(name)) continue;
+    for (const trigger of own) {
+      const where = { file: trigger.file, line: trigger.line };
+      entries.push(quartzEntry(name, where, undefined, trigger, own.length));
+      gaps.push(...scheduleGaps(name, trigger));
+    }
+  }
+  return { entries: sortEntries(entries), gaps };
+}
+
+/** Class names that reach one of `roots` through their base lists. */
+function closure(classes: readonly JobClass[], roots: Set<string>): ReadonlySet<string> {
+  for (let pass = 0; pass <= classes.length; pass += 1) {
+    const before = roots.size;
+    for (const cls of classes) if (cls.bases.some((base) => roots.has(base))) roots.add(cls.name);
+    if (roots.size === before) break;
+  }
+  return roots;
+}
+
+function quartzEntry(
+  name: string,
+  source: SourceRef,
+  handler: SourceRef | undefined,
+  trigger: QuartzTrigger | undefined,
+  triggerCount: number,
+): JobEntry {
+  const suffix =
+    trigger === undefined || triggerCount < 2 ? '' : `:${trigger.identity ?? `${trigger.file}:${trigger.line}`}`;
+  return {
+    id: `job:quartz:${name}${suffix}`,
+    source,
+    extractionMethod: 'ast',
+    certainty: 'high',
+    name,
+    kind: trigger?.schedule !== undefined && trigger.isCron ? 'cron' : 'scheduled-task',
+    ...(trigger?.schedule === undefined ? {} : { schedule: trigger.schedule }),
+    ...(handler === undefined ? {} : { handler }),
+    runtime: 'quartz',
+  };
+}
+
+function scheduleGaps(name: string, trigger: QuartzTrigger): readonly Gap[] {
+  if (trigger.unreadSchedule === undefined) return [];
+  return [
+    {
+      extractor: 'jobs',
+      kind: 'quartz-schedule-unresolved',
+      message:
+        `The Quartz job '${name}' is triggered with the schedule ${trigger.unreadSchedule}, which is not a cron ` +
+        'literal, a constant or a schedule builder call docgen reads, so it is listed without one.',
+      source: { file: trigger.file, line: trigger.line },
+    },
+  ];
+}
+
+/** Each trigger tied to the class it runs, by class name or through a key registered for a class. */
+function linkTriggers(files: readonly FileJobs[]): {
+  byClass: ReadonlyMap<string, readonly QuartzTrigger[]>;
+  unlinked: readonly QuartzTrigger[];
+} {
+  const keys = new Map<string, Set<string>>();
+  for (const registration of files.flatMap((item) => item.quartz.registrations)) {
+    keys.set(registration.jobKey, new Set([...(keys.get(registration.jobKey) ?? []), registration.jobClass]));
+  }
+  const byClass = new Map<string, QuartzTrigger[]>();
+  const unlinked: QuartzTrigger[] = [];
+  for (const trigger of files.flatMap((item) => item.quartz.triggers)) {
+    const target = trigger.target;
+    let jobClass: string | undefined;
+    if (target !== undefined && 'jobClass' in target) jobClass = target.jobClass;
+    else if (target !== undefined) {
+      const classes = keys.get(target.jobKey);
+      // A key registered for two classes does not say which one runs.
+      if (classes?.size === 1) jobClass = [...classes][0];
+    }
+    if (jobClass === undefined) unlinked.push(trigger);
+    else byClass.set(jobClass, [...(byClass.get(jobClass) ?? []), trigger]);
+  }
+  return { byClass, unlinked };
 }
 
 function sortEntries(entries: readonly JobEntry[]): readonly JobEntry[] {
@@ -238,6 +440,7 @@ function sortEntries(entries: readonly JobEntry[]): readonly JobEntry[] {
       compareStrings(a.runtime ?? '', b.runtime ?? '') ||
       compareStrings(a.name, b.name) ||
       compareStrings(a.source.file, b.source.file) ||
-      (a.source.line ?? 0) - (b.source.line ?? 0),
+      (a.source.line ?? 0) - (b.source.line ?? 0) ||
+      compareStrings(a.id, b.id),
   );
 }
