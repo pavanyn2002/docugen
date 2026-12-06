@@ -5,19 +5,15 @@ import type { Gap } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
-import {
-  GO_IGNORE,
-  goLineOf,
-  goSnakeCase,
-  maskGoStrings,
-  matchingClose,
-  readGoImports,
-  resolveGoImportDir,
-  splitGoArgs,
-  stripGoComments,
-} from '../go-source.js';
+import { loadGrammar } from '../../parse/tree-sitter.js';
+import { resolveGoImportDir } from '../endpoints/go-packages.js';
+import { GO_SCHEMA_IGNORE, goSnakeCase, parseGormStructs } from './gorm-parse.js';
+import type { GormFileParse, GormRawField, GormStruct } from './gorm-parse.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+
+export { goSnakeCase, parseGormStructs } from './gorm-parse.js';
+export type { GormFileParse, GormRawField, GormStruct } from './gorm-parse.js';
 
 /**
  * GORM models.
@@ -27,131 +23,11 @@ import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from
  * an embedded `gorm.Model`, a `gorm:"..."` tag, or an appearance in
  * `AutoMigrate(...)` — and treats a struct with none of them as plain data.
  *
- * Go is read without a parser here (see `go-source.ts`), so every entry is
- * `regex` / low certainty, and names that GORM derives by convention rather
- * than reading from the source are reported as such.
+ * Each file is read from its Go syntax tree (gorm-parse.ts), so entries are
+ * `ast` / high certainty. Names that GORM derives by convention rather than
+ * reading from the source are still reported as such: the tree proves what
+ * the struct says, not what a NamingStrategy configured at runtime does.
  */
-
-/** A struct field exactly as declared, before GORM's conventions are applied. */
-export interface GormRawField {
-  readonly name: string;
-  readonly type: string;
-  /** The value of the `gorm:"..."` tag, when the field has one. */
-  readonly gormTag?: string;
-}
-
-export interface GormStruct {
-  readonly file: string;
-  readonly name: string;
-  readonly line: number;
-  /** Embedded types as written, e.g. `gorm.Model`, `Base`, `base.Timestamps`. */
-  readonly embedded: readonly string[];
-  readonly fields: readonly GormRawField[];
-}
-
-export interface GormFileParse {
-  readonly file: string;
-  readonly structs: readonly GormStruct[];
-  /** Struct name -> the literal a `TableName()` method returns; undefined when it is computed. */
-  readonly tableNames: ReadonlyMap<string, string | undefined>;
-  /** Structs named in `AutoMigrate(...)`, with their package qualifier when written. */
-  readonly migrated: readonly { readonly qualifier?: string; readonly name: string }[];
-  readonly imports: ReadonlyMap<string, string>;
-  readonly usesGorm: boolean;
-}
-
-const STRUCT_HEADER = /^[ \t]*type\s+([A-Za-z_]\w*)\s+struct\s*\{/gm;
-const TABLE_NAME_METHOD = /func\s*\(\s*(?:[A-Za-z_]\w*\s+)?\*?\s*([A-Za-z_]\w*)\s*\)\s*TableName\s*\(\s*\)\s*string\s*\{([^}]*)\}/g;
-const GORM_TAG = /gorm:"((?:[^"\\]|\\.)*)"/;
-
-/** Read one Go file's structs and the GORM facts stated about them. Pure. */
-export function parseGormStructs(file: string, rawContents: string): GormFileParse {
-  const stripped = stripGoComments(rawContents);
-  const masked = maskGoStrings(stripped);
-  const imports = readGoImports(stripped);
-
-  const structs: GormStruct[] = [];
-  STRUCT_HEADER.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = STRUCT_HEADER.exec(masked)) !== null) {
-    const open = match.index + match[0].length - 1;
-    const close = matchingClose(masked, open);
-    if (close === -1) continue;
-
-    const embedded: string[] = [];
-    const fields: GormRawField[] = [];
-    let depth = 0;
-    let offset = open + 1;
-    for (const maskedLine of masked.slice(open + 1, close).split('\n')) {
-      const line = stripped.slice(offset, offset + maskedLine.length);
-      offset += maskedLine.length + 1;
-      // A nested anonymous struct's fields belong to it, not to this struct.
-      const startsNested = depth > 0;
-      for (const char of maskedLine) {
-        if (char === '{') depth += 1;
-        else if (char === '}') depth -= 1;
-      }
-      if (startsNested) continue;
-      readFieldLine(line, embedded, fields);
-    }
-
-    structs.push({
-      file,
-      name: match[1] as string,
-      line: goLineOf(masked, match.index + match[0].indexOf('type')),
-      embedded,
-      fields,
-    });
-  }
-
-  const tableNames = new Map<string, string | undefined>();
-  TABLE_NAME_METHOD.lastIndex = 0;
-  while ((match = TABLE_NAME_METHOD.exec(stripped)) !== null) {
-    tableNames.set(match[1] as string, /^\s*return\s+"([^"\\]+)"\s*$/.exec(match[2] as string)?.[1]);
-  }
-
-  const migrated: { qualifier?: string; name: string }[] = [];
-  const autoMigrate = /\bAutoMigrate\s*\(/g;
-  while ((match = autoMigrate.exec(masked)) !== null) {
-    const open = match.index + match[0].length - 1;
-    const close = matchingClose(masked, open);
-    if (close === -1) continue;
-    for (const span of splitGoArgs(masked, open + 1, close)) {
-      const arg = /^\s*(?:&\s*|new\s*\(\s*)(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*(?:\{\s*\}|\))\s*$/.exec(
-        masked.slice(span.start, span.end),
-      );
-      if (arg?.[2] === undefined) continue;
-      migrated.push({ ...(arg[1] === undefined ? {} : { qualifier: arg[1] }), name: arg[2] });
-    }
-  }
-
-  const usesGorm = [...imports.values()].some(
-    (importPath) => importPath === 'gorm.io/gorm' || importPath.startsWith('github.com/jinzhu/gorm'),
-  );
-  return { file, structs, tableNames, migrated, imports, usesGorm };
-}
-
-function readFieldLine(line: string, embedded: string[], fields: GormRawField[]): void {
-  const tag = /`([^`]*)`\s*$/.exec(line);
-  const declaration = (tag === null ? line : line.slice(0, tag.index)).trim();
-  if (declaration.length === 0) return;
-  const gormTag = tag === null ? undefined : GORM_TAG.exec(tag[1] as string)?.[1];
-
-  const embeddedType = /^\*?([A-Za-z_][\w.]*)$/.exec(declaration)?.[1];
-  if (embeddedType !== undefined) {
-    embedded.push(embeddedType);
-    return;
-  }
-  const named = /^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+(.+)$/.exec(declaration);
-  if (named === null) return;
-  for (const name of (named[1] as string).split(',')) {
-    fields.push({
-      name: name.trim(),
-      type: (named[2] as string).trim(),
-      ...(gormTag === undefined ? {} : { gormTag }),
-    });
-  }
-}
 
 /** GORM's default table name: the struct name, snake-cased and pluralised. */
 export function gormTableName(structName: string): string {
@@ -294,7 +170,8 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
   }
   const modelSet = new Set(models);
 
-  const gaps: Gap[] = [];
+  // Unread AutoMigrate arguments and syntax errors, found while reading each file.
+  const gaps: Gap[] = parses.flatMap((parse) => parse.gaps ?? []);
   // A struct embedded as a field of a table is a group of its columns, not a
   // table that went unrecognised.
   const embeddedAsField = new Set<Located>();
@@ -481,8 +358,8 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
     return {
       id: `schema:table:${name}`,
       source: { file: item.struct.file, line: item.struct.line },
-      extractionMethod: 'regex',
-      certainty: 'low',
+      extractionMethod: 'ast',
+      certainty: 'high',
       name,
       kind: 'table',
       ...(name === item.struct.name ? {} : { modelName: item.struct.name }),
@@ -494,13 +371,6 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
     };
   });
 
-  gaps.push({
-    extractor: 'schema',
-    kind: 'go-parsed-heuristically',
-    message:
-      `${entries.length} GORM model(s) were read with pattern matching rather than a Go parser. ` +
-      'Column types and constraints should be verified before being relied on.',
-  });
   if (derived.length > 0) {
     gaps.push({
       extractor: 'schema',
@@ -529,12 +399,13 @@ export const gormProvider: SchemaProvider = {
 
   async run(context: SchemaProviderContext): Promise<SchemaProviderResult> {
     const files = (
-      await fg(['**/*.go'], { cwd: context.root, ignore: [...context.exclude, ...GO_IGNORE], onlyFiles: true })
+      await fg(['**/*.go'], { cwd: context.root, ignore: [...context.exclude, ...GO_SCHEMA_IGNORE], onlyFiles: true })
     )
       .map(toPosix)
       .sort(compareStrings);
     if (files.length === 0) return EMPTY_RESULT;
 
+    await loadGrammar('go');
     const parses: GormFileParse[] = [];
     for (const relative of files) {
       let contents: string;
