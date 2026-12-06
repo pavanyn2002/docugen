@@ -42,7 +42,9 @@ export default defineConfig({
 
 The value may be literals, arrays and objects, `defineConfig(...)`, `satisfies`
 / `as` / `as const`, top-level `const`s that hold literals, and spreads of them.
-Both `export default` and `module.exports =` work.
+Both `export default` and `module.exports =` work. Only the exported value is
+read: other statements in the file are not run, so a stray top-level side
+effect is simply ignored.
 
 Anything else needs code to run, and is refused. For example:
 

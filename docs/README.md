@@ -25,6 +25,7 @@ Start with **[Getting started](getting-started.md)** — about five minutes, on 
 |---|---|
 | [Getting started](getting-started.md) | First run, from `extract` through answering a question |
 | [AI mode](ai-mode.md) | The written guide, the checks each sentence passes, cost, and auditing existing docs |
+| [Upgrading to 2.0](upgrading-to-2.md) | Config files no longer run, regenerating once, and re-baselining CI gates |
 | [Supported stacks](supported-stacks.md) | Languages and frameworks read today, what is only recognised, and measured accuracy |
 | [The trust model](trust-model.md) | `verified` / `inferred` / `unknown`, and how they are kept apart |
 | [Command reference](commands.md) | Every command, every flag, every exit code |
