@@ -26,7 +26,7 @@ import type { ComboValue, Frame, RouteGraph, RouterState, Value } from './go-rou
 export function wrapperCall(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterState, name: string): Value | undefined {
   const spec = state.wrapper as WrapperSpec;
   const method = spec.methods.get(name);
-  if (method === undefined) return unprovenCall(graph, frame, call, spec, name);
+  if (method === undefined) return unprovenCall(graph, frame, call, state, spec, name);
   switch (method.kind) {
     case 'route':
       evaluateArgs(graph, frame, call.args);
@@ -79,8 +79,20 @@ export function comboCall(graph: RouteGraph, frame: Frame, call: CallExpr, combo
   return method.chain ? combo : undefined;
 }
 
-function unprovenCall(graph: RouteGraph, frame: Frame, call: CallExpr, spec: WrapperSpec, name: string): undefined {
-  evaluateArgs(graph, frame, call.args);
+/**
+ * A method of the wrapper that is not proven. Its arguments are still read
+ * (a function literal among them may register routes on the wrapper), but
+ * what the method does around them is unknown, so whatever they register is
+ * marked unresolved.
+ */
+function unprovenCall(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterState, spec: WrapperSpec, name: string): undefined {
+  const resolved = state.resolved;
+  state.resolved = false;
+  try {
+    evaluateArgs(graph, frame, call.args);
+  } finally {
+    state.resolved = resolved;
+  }
   const reason = spec.unproven.get(name);
   if ((reason !== undefined || REGISTRATION_NAMES.has(name)) && frame.analysis.support !== true) {
     graph.gap(
