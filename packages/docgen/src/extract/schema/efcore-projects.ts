@@ -7,12 +7,15 @@
  * depends on the project, which is read here from its MSBuild files as text
  * (nothing is evaluated): the nearest `.csproj` at or above the file, and
  * failing a setting there, the nearest `Directory.Build.props` at or above
- * that project, which MSBuild imports into it.
+ * that project, which MSBuild imports into it (and the next one above when
+ * that file imports its parent's `Directory.Build.props`).
  */
 
 /** Project files the reader looks at, as globs for the provider. */
 export const PROJECT_FILE_GLOBS: readonly string[] = Object.freeze(['**/*.csproj', '**/Directory.Build.props']);
 
+/** `<Import Project="...Directory.Build.props" />`, usually through `GetPathOfFileAbove`. */
+const IMPORTS_PARENT_PROPS = /<Import\b[^>]*\bProject\s*=\s*"[^"]*Directory\.Build\.props/i;
 const NULLABLE = /<Nullable>\s*(enable|disable|warnings|annotations)\s*<\/Nullable>/i;
 
 /** `true` when the setting enables the annotation context. Undefined when the file does not set it. */
@@ -58,7 +61,7 @@ export function nullableProjects(projectFiles: ReadonlyMap<string, string>): (fi
       const text = props.get(current);
       if (text !== undefined) {
         // MSBuild imports only the nearest Directory.Build.props; it imports a parent only when told to.
-        enabled = settingOf(text) ?? false;
+        enabled = settingOf(text) ?? (IMPORTS_PARENT_PROPS.test(text) ? undefined : false);
       }
     }
     const result = enabled ?? false;

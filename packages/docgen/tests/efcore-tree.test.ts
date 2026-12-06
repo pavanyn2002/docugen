@@ -141,6 +141,23 @@ describe('EF Core on the syntax tree', () => {
       expect(nullability(result).Title).toBe(false);
     });
 
+    // jellyfin: src/Directory.Build.props sets no <Nullable> but imports the root one, which does.
+    it('follows a Directory.Build.props that imports the one above it, and stops at one that does not', () => {
+      const projects = (nearest: string): Map<string, string> =>
+        new Map([
+          ['src/App/App.csproj', '<Project></Project>'],
+          ['src/Directory.Build.props', nearest],
+          ['Directory.Build.props', '<Project><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>'],
+        ]);
+      const importing = analyseEfCoreSources(
+        new Map(Object.entries(files)),
+        projects(`<Project><Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" /></Project>`),
+      );
+      const standalone = analyseEfCoreSources(new Map(Object.entries(files)), projects('<Project></Project>'));
+      expect(nullability(importing).Title).toBe(false);
+      expect(nullability(standalone).Title).toBeUndefined();
+    });
+
     it('states nothing about a bare string when nullable reference types are off', () => {
       const result = analyse(files);
       expect(nullability(result)).toEqual({ Blob: undefined, Body: true, Id: false, Legacy: undefined, Title: undefined });
