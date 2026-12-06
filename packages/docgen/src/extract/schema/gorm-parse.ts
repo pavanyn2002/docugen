@@ -121,7 +121,7 @@ function readGormFile(file: string, root: SyntaxNode): GormFileParse {
         kind: 'gorm-automigrate-argument-unresolved',
         message:
           `AutoMigrate is given '${compact(arg.text)}', which is not a struct literal or new(T), so the model it ` +
-          'migrates is not known. Tables are then recognised by their tags alone.',
+          'migrates is not known. Unless another AutoMigrate call names its models, tables are recognised by their tags.',
         source: { file, line: lineOf(arg) },
       });
     }

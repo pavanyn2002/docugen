@@ -104,6 +104,38 @@ describe('Rails job classes on the syntax tree', () => {
   });
 });
 
+describe('jobs that inherit perform from an application base class', () => {
+  // discourse: `Jobs::Base` includes Sidekiq::Worker and defines perform; ~400
+  // jobs subclass it (directly or through Jobs::Scheduled) in files that never
+  // mention Sidekiq.
+  it('lists the subclasses, skips the intermediate base, and keeps the base that defines perform', async () => {
+    const root = await repo({
+      'app/jobs/base.rb':
+        'module Jobs\n  class Base\n    include Sidekiq::Worker\n    def perform(*args)\n      execute(*args)\n    end\n  end\n' +
+        '  class Scheduled < Base\n  end\nend\n',
+      'app/jobs/regular/send_email.rb': 'module Jobs\n  class SendEmail < ::Jobs::Base\n    sidekiq_options queue: "low"\n    def execute(args); end\n  end\nend\n',
+      'app/jobs/scheduled/cleanup.rb': 'module Jobs\n  class Cleanup < Jobs::Scheduled\n    def execute(args); end\n  end\nend\n',
+      'app/models/user.rb': 'class User < ApplicationRecord\nend\n',
+    });
+    const result = await extractRailsJobs({ root, exclude: [] });
+    expect(result.entries.map((entry) => [entry.name, entry.channel, entry.handler])).toEqual([
+      ['Jobs::Base', undefined, { file: 'app/jobs/base.rb', line: 4 }],
+      ['Jobs::Cleanup', undefined, undefined],
+      ['Jobs::SendEmail', 'low', undefined],
+    ]);
+    const base = result.gaps.find((gap) => gap.kind === 'rails-job-base-not-listed');
+    expect(base?.message).toContain('Jobs::Scheduled');
+  });
+
+  it('reads jobs kept in an engine or plugin jobs directory', async () => {
+    const root = await repo({
+      'plugins/events/jobs/regular/remind.rb': 'class RemindJob < ApplicationJob\n  def perform; end\nend\n',
+    });
+    const result = await extractRailsJobs({ root, exclude: [] });
+    expect(result.entries.map((entry) => entry.name)).toEqual(['RemindJob']);
+  });
+});
+
 describe('whenever on the syntax tree', () => {
   it('reads parenthesised and brace forms', () => {
     const parsed = parseWheneverSchedule(
