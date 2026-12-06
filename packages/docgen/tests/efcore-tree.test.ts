@@ -112,6 +112,41 @@ describe('EF Core on the syntax tree', () => {
     expect(seats?.indexes).toEqual([{ fields: ['Row', 'Section'], unique: true }]);
   });
 
+  describe('nullable reference types', () => {
+    const files = {
+      'src/App/Db.cs': context('  public DbSet<Note> Notes { get; set; }'),
+      'src/App/Note.cs':
+        'public class Note {\n  public int Id { get; set; }\n  public string Title { get; set; }\n  public string? Body { get; set; }\n' +
+        '#nullable disable\n  public string Legacy { get; set; }\n#nullable restore\n  public byte[] Blob { get; set; }\n}\n',
+    };
+    const nullability = (result: SchemaProviderResult): Record<string, boolean | undefined> =>
+      Object.fromEntries((table(result, 'Notes')?.fields ?? []).map((field) => [field.name, field.nullable]));
+
+    it('takes a string without ? as required when the project enables them', () => {
+      const result = analyseEfCoreSources(
+        new Map(Object.entries(files)),
+        new Map([['src/App/App.csproj', '<Project><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>']]),
+      );
+      expect(nullability(result)).toEqual({ Blob: false, Body: true, Id: false, Legacy: undefined, Title: false });
+    });
+
+    it('reads the setting from Directory.Build.props when the project does not set it', () => {
+      const result = analyseEfCoreSources(
+        new Map(Object.entries(files)),
+        new Map([
+          ['src/App/App.csproj', '<Project></Project>'],
+          ['Directory.Build.props', '<Project><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>'],
+        ]),
+      );
+      expect(nullability(result).Title).toBe(false);
+    });
+
+    it('states nothing about a bare string when nullable reference types are off', () => {
+      const result = analyse(files);
+      expect(nullability(result)).toEqual({ Blob: undefined, Body: true, Id: false, Legacy: undefined, Title: undefined });
+    });
+  });
+
   it('reports a model file that does not parse completely, and reads what did', () => {
     const result = analyse({
       'Db.cs':

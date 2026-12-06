@@ -28,6 +28,9 @@ const VALUE_TYPES: ReadonlySet<string> = new Set([
   'Guid', 'DateTime', 'DateTimeOffset', 'DateOnly', 'TimeOnly', 'TimeSpan', 'Int32', 'Int64', 'Boolean', 'Decimal',
 ]);
 
+/** Reference types whose `?` (or its absence) decides nullability: strings and arrays. */
+const REFERENCE_TYPE = /^(?:(?:System\.)?String|string|.+\[\])$/;
+
 /** A class's identity: where it is declared. Names repeat across namespaces. */
 export function classKey(cls: EfClass): string {
   return `${cls.file}:${cls.line}`;
@@ -48,6 +51,8 @@ export interface EfModelInput {
   readonly snakeCaseNames: boolean;
   readonly constantsOf: (file: string) => CSharpConstants;
   readonly namespaces: NamespaceIndex;
+  /** Whether the project a file belongs to enables nullable reference types (`<Nullable>enable</Nullable>`). */
+  readonly projectNullable: (file: string) => boolean;
 }
 
 interface Entity {
@@ -455,7 +460,16 @@ export class EfModel {
     if (isPrimaryKey || property.attributes.some((candidate) => candidate.name === 'Required')) return false;
     if (property.type.endsWith('?')) return true;
     const bare = simpleTypeName(property.type);
-    return VALUE_TYPES.has(bare) || this.input.enums.has(bare) ? false : undefined;
+    if (VALUE_TYPES.has(bare) || this.input.enums.has(bare)) return false;
+    // With nullable reference types enabled, EF maps a reference type written
+    // without `?` as required. Without them, its nullability is not stated.
+    if (REFERENCE_TYPE.test(property.type) && this.nullableContext(property)) return false;
+    return undefined;
+  }
+
+  private nullableContext(property: EfProperty): boolean {
+    if (property.nullableDirective !== undefined) return property.nullableDirective === 'enable';
+    return this.input.projectNullable(property.file);
   }
 
   private navigationTarget(type: string): { target: string; collection: boolean } | undefined {

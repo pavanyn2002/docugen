@@ -8,11 +8,12 @@ import {
   memberPath,
   modifiersOf,
   namespaceOf,
+  nullableDirectives,
   simpleTypeName,
   stringExpr,
   typeText,
 } from '../csharp-tree.js';
-import type { CsAttribute, StringExpr } from '../csharp-tree.js';
+import type { CsAttribute, NullableDirective, StringExpr } from '../csharp-tree.js';
 
 /**
  * The first of two passes over an EF Core model, on the C# syntax tree.
@@ -33,7 +34,13 @@ export interface EfProperty {
   readonly isStatic: boolean;
   /** EF maps a property by convention only when it can also write it. */
   readonly hasSetter: boolean;
+  readonly file: string;
   readonly line: number;
+  /**
+   * The  state in force at the property, when a directive in the
+   * file sets it; otherwise the project's setting applies.
+   */
+  readonly nullableDirective?: 'enable' | 'disable';
 }
 
 export interface EfClass {
@@ -113,6 +120,7 @@ export function scanEfClasses(file: string, root: SyntaxNode): readonly EfClass[
     const baseTexts = baseTextsOf(decl);
     const modifiers = new Set(modifiersOf(decl));
     const namespace = namespaceOf(decl, root);
+    const directives = nullableDirectives(root);
     return [
       {
         file,
@@ -123,7 +131,7 @@ export function scanEfClasses(file: string, root: SyntaxNode): readonly EfClass[
         isGeneric: namedChildren(decl).some((child) => child.type === 'type_parameter_list'),
         isAbstract: modifiers.has('abstract'),
         attributes: attributesOf(decl),
-        properties: readProperties(decl),
+        properties: readProperties(file, decl, directives),
         isPartial: modifiers.has('partial'),
         ...(namespace === undefined ? {} : { namespace }),
       },
@@ -135,7 +143,11 @@ export function scanEfClasses(file: string, root: SyntaxNode): readonly EfClass[
  * Public properties declared directly in the type's body, and the positional
  * parameters of a record, which are public init-only properties.
  */
-function readProperties(decl: SyntaxNode): readonly EfProperty[] {
+function readProperties(file: string, decl: SyntaxNode, directives: readonly NullableDirective[]): readonly EfProperty[] {
+  const nullableAt = (line: number): Pick<EfProperty, 'nullableDirective'> => {
+    const state = directives.filter((directive) => directive.line < line).at(-1)?.state;
+    return state === undefined || state === 'restore' ? {} : { nullableDirective: state };
+  };
   const properties: EfProperty[] = [];
   if (decl.type === 'record_declaration') {
     const parameters = namedChildren(decl).find((child) => child.type === 'parameter_list');
@@ -148,7 +160,9 @@ function readProperties(decl: SyntaxNode): readonly EfProperty[] {
         attributes: attributesOf(parameter),
         isStatic: false,
         hasSetter: true,
+        file,
         line: lineOf(parameter),
+        ...nullableAt(lineOf(parameter)),
       });
     }
   }
@@ -168,7 +182,9 @@ function readProperties(decl: SyntaxNode): readonly EfProperty[] {
       isStatic: modifiers.some((modifier) => modifier.text === 'static'),
       // `=> expression` has no setter; `{ get; private set; }` and `init` do.
       hasSetter: /\bget\b/.test(accessorText) && /\b(?:set|init)\b/.test(accessorText),
+      file,
       line: lineOf(modifiers[0] ?? member),
+      ...nullableAt(lineOf(member)),
     });
   }
   return properties;

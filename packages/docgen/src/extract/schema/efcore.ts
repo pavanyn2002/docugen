@@ -17,6 +17,7 @@ import {
 } from '../csharp-tree.js';
 import type { CSharpConstants, CsUsing } from '../csharp-tree.js';
 import { EfModel } from './efcore-model.js';
+import { PROJECT_FILE_GLOBS, nullableProjects } from './efcore-projects.js';
 import type { NamespaceIndex } from './efcore-model.js';
 import { scanConfigScopes, scanDbSets, scanEfClasses } from './efcore-scan.js';
 import type { EfClass, EfConfigScope, EfDbSet } from './efcore-scan.js';
@@ -61,8 +62,21 @@ export const efCoreProvider: SchemaProvider = {
       }
     }
     if (![...contents.values()].some((text) => CONTEXT_HINT.test(text))) return EMPTY_RESULT;
+    const projects = new Map<string, string>();
+    const projectFiles = await fg([...PROJECT_FILE_GLOBS], {
+      cwd: context.root,
+      ignore: [...context.exclude, '**/bin/**', '**/obj/**', '**/node_modules/**'],
+      onlyFiles: true,
+    });
+    for (const relative of projectFiles.map(toPosix).sort(compareStrings)) {
+      try {
+        projects.set(relative, await fs.readFile(path.join(context.root, relative), 'utf8'));
+      } catch {
+        continue;
+      }
+    }
     await loadGrammar('c_sharp');
-    return analyseEfCoreSources(contents);
+    return analyseEfCoreSources(contents, projects);
   },
 };
 
@@ -117,9 +131,14 @@ function callsMethod(root: SyntaxNode, name: string): boolean {
 
 /**
  * Analyse C# sources already in memory: repo-relative path → contents.
+ * `projectFiles` holds the `.csproj` and `Directory.Build.props` files, whose
+ * `<Nullable>` setting decides what a `string` written without `?` means.
  * Synchronous: the `c_sharp` grammar must have been loaded with `loadGrammar`.
  */
-export function analyseEfCoreSources(files: ReadonlyMap<string, string>): SchemaProviderResult {
+export function analyseEfCoreSources(
+  files: ReadonlyMap<string, string>,
+  projectFiles: ReadonlyMap<string, string> = new Map(),
+): SchemaProviderResult {
   const sorted = [...files].sort(([a], [b]) => compareStrings(a, b));
   if (!sorted.some(([, text]) => CONTEXT_HINT.test(text))) return EMPTY_RESULT;
 
@@ -194,6 +213,7 @@ export function analyseEfCoreSources(files: ReadonlyMap<string, string>): Schema
     snakeCaseNames,
     constantsOf: (file) => factsOf(file).constants,
     namespaces: indexNamespaces(sorted, factsOf),
+    projectNullable: nullableProjects(projectFiles),
   });
   const built = model.build();
   return withSyntaxGaps({ entries: built.entries, gaps: [...built.gaps, ...identityGaps] }, factsCache, relevant);

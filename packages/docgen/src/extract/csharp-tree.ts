@@ -379,6 +379,26 @@ export function usingsOf(root: SyntaxNode): readonly CsUsing[] {
   return found;
 }
 
+/** A `#nullable` directive that sets the annotation context, by line. */
+export interface NullableDirective {
+  readonly line: number;
+  /** `restore` returns to the project's setting. */
+  readonly state: 'enable' | 'disable' | 'restore';
+}
+
+/**
+ * The `#nullable` directives of a file that change the annotation context
+ * (what `string` versus `string?` means). `#nullable enable warnings` changes
+ * only warnings and is not listed.
+ */
+export function nullableDirectives(root: SyntaxNode): readonly NullableDirective[] {
+  return descendants(root, 'preproc_nullable').flatMap((node): NullableDirective[] => {
+    const match = /^#\s*nullable\s+(enable|disable|restore)\b\s*(annotations|warnings)?/.exec(node.text.trim());
+    if (match === null || match[2] === 'warnings') return [];
+    return [{ line: lineOf(node), state: match[1] as NullableDirective['state'] }];
+  });
+}
+
 /** The base types of a type declaration, as written (whitespace removed). */
 export function baseTextsOf(declaration: SyntaxNode): readonly string[] {
   const list = namedChildren(declaration).find((child) => child.type === 'base_list');
