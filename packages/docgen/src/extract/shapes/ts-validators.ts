@@ -31,7 +31,8 @@ function chainOf(expression: ts.Expression): { base: ts.Expression; steps: Step[
 
 /** True for `z`, `zod`, `z.coerce`, or a namespace / named import from zod. */
 function isZodNamespace(module: TsModule, expression: ts.Expression): boolean {
-  if (ts.isPropertyAccessExpression(expression) && expression.name.text === 'coerce') return isZodNamespace(module, expression.expression);
+  // `z.coerce.number()`, `z.iso.datetime()`: a namespace inside zod's.
+  if (ts.isPropertyAccessExpression(expression) && ['coerce', 'iso', 'string_format'].includes(expression.name.text)) return isZodNamespace(module, expression.expression);
   if (!ts.isIdentifier(expression)) return false;
   const imported = module.bindings.imports.get(expression.text);
   if (imported !== undefined) return /^zod(\/|$)/.test(imported.specifier);
@@ -126,6 +127,12 @@ async function zodConstructor(context: ShapeContext, module: TsModule, name: str
   return { fields, complete, kind: 'zod', source: sourceOf(module, node) };
 }
 
+/** A zod shape written as a plain object literal (`createZodDto({ force: z.boolean() })`). */
+export async function readZodShapeLiteral(context: ShapeContext, module: TsModule, shape: ts.ObjectLiteralExpression, depth: number): Promise<Read> {
+  const { fields, complete } = await zodProperties(context, module, shape, depth);
+  return { fields, complete, kind: 'zod', source: sourceOf(module, shape) };
+}
+
 async function zodProperties(context: ShapeContext, module: TsModule, shape: ts.ObjectLiteralExpression, depth: number): Promise<{ fields: ShapeField[]; complete: boolean }> {
   let fields: ShapeField[] = [];
   let complete = true;
@@ -158,7 +165,6 @@ interface FieldRead {
   readonly known: boolean;
 }
 
-const ZOD_SCALARS = new Set(['string', 'number', 'boolean', 'date', 'bigint', 'any', 'unknown', 'null', 'undefined', 'void', 'never', 'nan', 'symbol', 'int', 'email', 'uuid', 'url', 'file']);
 
 /** One property of a zod object: its base type and the modifiers around it. */
 async function zodField(context: ShapeContext, module: TsModule, expression: ts.Expression, depth: number): Promise<FieldRead> {
@@ -252,7 +258,7 @@ async function zodBaseType(
     }
     case 'lazy': return { ...plain, type: 'lazy', known: false };
     default:
-      return { ...plain, type: ZOD_SCALARS.has(constructor.name) ? constructor.name : `z.${constructor.name}` };
+      return { ...plain, type: constructor.name };
   }
 }
 
@@ -262,6 +268,12 @@ async function applyStep(context: ShapeContext, module: TsModule, read: Read, st
   if (NEUTRAL.has(step.name)) return read;
   if (step.name === 'extend' || step.name === 'keys' || step.name === 'append') {
     const shape = first === undefined ? undefined : unwrapExpression(first);
+    // `.extend(Other.shape)`: the fields of another object schema.
+    if (shape !== undefined && ts.isPropertyAccessExpression(shape) && shape.name.text === 'shape') {
+      const other = await readSchemaValue(context, module, shape.expression, depth);
+      if (other === undefined) return { ...read, complete: false };
+      return { ...read, fields: mergeFields(read.fields, other.fields), complete: read.complete && other.complete };
+    }
     if (shape === undefined || !ts.isObjectLiteralExpression(shape)) return { ...read, complete: false };
     const extra = read.kind === 'joi' ? await joiKeys(module, shape, shape) : { ...(await zodProperties(context, module, shape, depth)) };
     return { ...read, fields: mergeFields(read.fields, extra.fields), complete: read.complete && extra.complete };

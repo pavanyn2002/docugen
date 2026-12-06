@@ -3,6 +3,7 @@ import { literalString, ts } from '../../util/ts-ast.js';
 import { MAX_DEPTH, mergeFields, partial, propertyName, required, sourceOf, textOf, unwrapExpression } from './ts-context.js';
 import type { Read, ShapeContext } from './ts-context.js';
 import type { TsModule } from './ts-modules.js';
+import { readZodShapeLiteral } from './ts-validators.js';
 
 /**
  * Object shapes declared as TypeScript types: classes (NestJS DTOs with
@@ -70,6 +71,11 @@ async function readHeritage(context: ShapeContext, module: TsModule, expression:
     : ts.isPropertyAccessExpression(value.expression) ? value.expression.name.text : undefined;
   const [first, second] = value.arguments;
   if (first === undefined) return undefined;
+  // nestjs-zod: `class AlbumResponseDto extends createZodDto(AlbumResponseSchema) {}`.
+  if (callee === 'createZodDto') {
+    const schema = unwrapExpression(first);
+    return ts.isObjectLiteralExpression(schema) ? readZodShapeLiteral(context, module, schema, depth) : context.readValue(module, first, depth);
+  }
   if (callee === 'PartialType') {
     const base = await readHeritage(context, module, first, depth);
     return base === undefined ? undefined : { ...base, fields: partial(base.fields) };
