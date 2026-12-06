@@ -125,7 +125,7 @@ async def weird(body: Weird, other: Weird):
 
   it('uses a model return annotation, names a list response without fields, and skips response_model=None and several bodies', async () => {
     const routes = byRoute(await extract(files));
-    expect(routes.get('GET /items/{item_id}')?.responseShape).toMatchObject({ name: 'models.ItemOut', fields: [{ name: 'id' }, { name: 'name' }] });
+    expect(routes.get('GET /items/{item_id}')?.responseShape).toMatchObject({ name: 'ItemOut', fields: [{ name: 'id' }, { name: 'name' }] });
     expect(routes.get('GET /items')?.responseShape).toEqual({ name: 'list[ItemOut]', kind: 'pydantic' });
     expect(routes.get('GET /items')).not.toHaveProperty('requestShape');
     expect(routes.get('PUT /weird')).not.toHaveProperty('requestShape');
@@ -243,5 +243,19 @@ urlpatterns = [path("api/", include(router.urls))]
     const shape = byRoute(await extract(files)).get('POST /api/model-orders')?.requestShape;
     expect(shape?.fieldsComplete).toBe(false);
     expect(brief(shape)).toEqual(['id:?', 'note:CharField?', 'total:']);
+  });
+
+  it('follows `from . import serializers` and star re-exports, and names the shape by its class', async () => {
+    const result = await extract({
+      ...files,
+      'shop/serializers.py': 'from .serializers_.orders import *\n',
+      'shop/serializers_/__init__.py': '',
+      'shop/serializers_/orders.py': SERIALIZERS,
+      'shop/views.py': 'from rest_framework import viewsets\nfrom . import serializers\n\n\nclass OrderViewSet(viewsets.ModelViewSet):\n    serializer_class = serializers.OrderSerializer\n',
+      'shop/urls.py': 'from django.urls import include, path\nfrom rest_framework.routers import DefaultRouter\nfrom shop import views\n\nrouter = DefaultRouter()\nrouter.register("orders", views.OrderViewSet)\n\nurlpatterns = [path("api/", include(router.urls))]\n',
+    });
+    expect(byRoute(result).get('GET /api/orders')?.responseShape).toMatchObject({
+      name: 'OrderSerializer', source: { file: 'shop/serializers_/orders.py', line: 12 }, fieldsComplete: true,
+    });
   });
 });

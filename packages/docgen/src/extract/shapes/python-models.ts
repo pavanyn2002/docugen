@@ -24,6 +24,8 @@ import { camelize, pascalize, pyString, pyTypeFacts } from './python-types.js';
  */
 
 export interface PyRead {
+  /** The class name as declared, so a shape named `schemas.Item` at one use and `Item` at another is one shape. */
+  readonly name: string;
   readonly fields: readonly ShapeField[];
   readonly complete: boolean;
   readonly kind: 'pydantic' | 'drf-serializer';
@@ -99,6 +101,7 @@ export class PyShapeReader {
     const fields = read.fields.map(({ declared, aliased, ...field }) =>
       ({ ...field, name: aliased || rename === undefined ? field.name : rename(declared) }));
     return {
+      name: cls.name,
       fields,
       // An alias generator docgen does not know renames fields in a way it cannot tell.
       complete: read.complete && read.model === 'yes' && (generator === undefined || rename !== undefined),
@@ -267,7 +270,7 @@ export class PyShapeReader {
     } else if (modelSerializer) {
       complete = false;
     }
-    return { fields, complete, kind: 'drf-serializer', source: { file: module.file, line: cls.line } };
+    return { name: cls.name, fields, complete, kind: 'drf-serializer', source: { file: module.file, line: cls.line } };
   }
 
   private async nestedSerializer(module: PyModule, name: string, depth: number): Promise<string | undefined> {

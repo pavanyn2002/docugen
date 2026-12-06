@@ -64,7 +64,7 @@ interface Named {
 }
 
 const withRead = (name: string, kind: string, read: PyRead | undefined): ShapeRef =>
-  read === undefined ? { name, kind } : { name, kind: read.kind, source: read.source, fields: read.fields, fieldsComplete: read.complete };
+  read === undefined ? { name, kind } : { name: read.name, kind: read.kind, source: read.source, fields: read.fields, fieldsComplete: read.complete };
 
 async function fastApiShapes(project: PyProject, reader: PyShapeReader, entry: EndpointEntry): Promise<Named> {
   const module = await project.module(entry.source.file);

@@ -62,6 +62,8 @@ export interface PyModule {
   readonly file: string;
   /** Local name → `{ module, name }`; `name` is undefined for `import a.b`. */
   readonly imports: ReadonlyMap<string, { readonly module: string; readonly name?: string }>;
+  /** Modules imported with `from x import *`, in order. */
+  readonly starImports: readonly string[];
   readonly classes: ReadonlyMap<string, PyClass>;
   readonly functions: readonly PyFunction[];
 }
@@ -163,11 +165,13 @@ function readFunction(node: SyntaxNode): PyFunction | undefined {
   return { name: text(field(definition, 'name')), lines, decorators, parameters, ...(returns === undefined ? {} : { returns: text(returns) }) };
 }
 
-function readImports(root: SyntaxNode): Map<string, { module: string; name?: string }> {
+function readImports(root: SyntaxNode): { imports: Map<string, { module: string; name?: string }>; stars: string[] } {
   const out = new Map<string, { module: string; name?: string }>();
+  const stars: string[] = [];
   for (const statement of namedChildren(root)) {
     if (statement.type === 'import_from_statement') {
       const module = text(field(statement, 'module_name'));
+      if (namedChildren(statement).some((child) => child.type === 'wildcard_import')) stars.push(module);
       for (const name of statement.childrenForFieldName('name')) {
         if (name === null) continue;
         if (name.type === 'aliased_import') out.set(text(field(name, 'alias')), { module, name: text(field(name, 'name')) });
@@ -181,7 +185,7 @@ function readImports(root: SyntaxNode): Map<string, { module: string; name?: str
       }
     }
   }
-  return out;
+  return { imports: out, stars };
 }
 
 /** Parse one file into plain data. The grammar must be loaded (`loadGrammar('python')`). */
@@ -198,7 +202,8 @@ export function readPyModule(file: string, source: string): PyModule {
       const read = readFunction(node);
       if (read !== undefined) functions.push(read);
     });
-    return { file, imports: readImports(root), classes, functions };
+    const { imports, stars } = readImports(root);
+    return { file, imports, starImports: stars, classes, functions };
   });
 }
 
@@ -228,12 +233,21 @@ export class PyProject {
       const local = module.classes.get(name);
       if (local !== undefined) return { module, cls: local };
       const imported = module.imports.get(name);
-      if (imported === undefined || imported.name === undefined) return undefined;
-      // `from pkg import Item`: Item is in pkg (or pkg/__init__.py re-exports it), or pkg.Item is a module.
-      const target = resolvePythonModule(module.file, imported.module, this.files);
-      const next = target === undefined ? undefined : await this.module(target);
-      if (next === undefined) return undefined;
-      return this.findClass(next, imported.name, hops + 1);
+      if (imported !== undefined) {
+        if (imported.name === undefined) return undefined;
+        // `from pkg import Item`: Item is in pkg (or pkg/__init__.py re-exports it).
+        const target = resolvePythonModule(module.file, imported.module, this.files);
+        const next = target === undefined ? undefined : await this.module(target);
+        return next === undefined ? undefined : this.findClass(next, imported.name, hops + 1);
+      }
+      // `from .serializers_.sites import *` (netbox's api/serializers.py).
+      for (const star of module.starImports) {
+        const target = resolvePythonModule(module.file, star, this.files);
+        const next = target === undefined ? undefined : await this.module(target);
+        const found = next === undefined ? undefined : await this.findClass(next, name, hops + 1);
+        if (found !== undefined) return found;
+      }
+      return undefined;
     }
     // `schemas.Item` with `from app import schemas` or `import app.schemas as schemas`.
     const head = module.imports.get(parts[0] as string);

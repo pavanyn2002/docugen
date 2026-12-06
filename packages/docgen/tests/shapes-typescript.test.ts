@@ -240,6 +240,24 @@ export const jsonBody = { type: 'object', required: ['title'], properties: { tit
     expect((await read('Listy')).entry.requestShape).toEqual({ name: 'Listy', kind: 'trpc-input' });
   });
 
+  it('reads nestjs-zod createZodDto classes, .extend(Other.shape) and zod 4 namespaces such as z.iso', async () => {
+    const { entry: result, shapes } = await resolve({
+      'src/dto.ts': `import { createZodDto } from 'nestjs-zod';
+import z from 'zod';
+const User = z.object({ id: z.uuidv4() });
+const Album = z.object({ name: z.string(), when: z.iso.datetime().optional(), owner: User }).extend(z.object({ shared: z.boolean() }).shape);
+export class AlbumDto extends createZodDto(Album) {}
+export class DeleteDto extends createZodDto({ force: z.boolean().optional() }) {}
+`,
+    }, 'src/dto.ts', { name: 'AlbumDto', kind: 'typescript' });
+    expect(result.requestShape).toMatchObject({ kind: 'typescript', fieldsComplete: true, source: { line: 5 } });
+    expect(brief(result.requestShape)).toEqual(['name:string', 'when:datetime?', 'owner:User ->User', 'shared:boolean']);
+    expect(shapes.map((shape) => shape.name)).toEqual(['User']);
+    const literal = (await resolve({ 'src/dto.ts': "import { createZodDto } from 'nestjs-zod';\nimport { z } from 'zod';\nexport class DeleteDto extends createZodDto({ force: z.boolean().optional() }) {}\n" },
+      'src/dto.ts', { name: 'DeleteDto', kind: 'typescript' })).entry.requestShape;
+    expect(brief(literal)).toEqual(['force:boolean?']);
+  });
+
   it('follows a property of an object of schemas (tRPC .input(schemas.create))', async () => {
     expect((await read('schemas.create')).entry.requestShape).toMatchObject({ name: 'schemas.create', kind: 'zod', fieldsComplete: true });
   });
