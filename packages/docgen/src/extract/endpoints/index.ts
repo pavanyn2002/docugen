@@ -24,9 +24,14 @@ import { extractTrpcEndpoints } from './trpc.js';
 import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
 import { applyGatewayPolicies } from '../gateway/index.js';
+import { extractGrpc } from '../proto/index.js';
+import { buildGrpcEndpoints } from '../proto/endpoints.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { findWorkspaces } from '../../detect/workspaces.js';
+
+/** Methods of endpoints that are not HTTP operations (gRPC, WebSocket connections and their events). */
+const NON_HTTP_METHODS: ReadonlySet<string> = new Set(['RPC', 'WS', 'EVENT']);
 
 /**
  * Every API endpoint the repo serves.
@@ -170,6 +175,16 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...graphql.gaps);
     }
 
+    // gRPC services from .proto contracts and the servers that implement them; RPC
+    // entries another reader found (ASP.NET MapGrpcService) are reconciled with them.
+    const grpc = await extractGrpc({ root: context.root, exclude });
+    if (grpc.found) {
+      const built = await buildGrpcEndpoints(context.root, grpc, entries, workspaces);
+      entries.splice(0, entries.length, ...entries.filter((entry) => !built.consumed.has(entry)), ...built.entries);
+      gaps.splice(0, gaps.length, ...gaps.filter((gap) => !built.superseded(gap)), ...built.gaps);
+      detected.push('grpc');
+    }
+
     if (detected.length === 0) {
       return inapplicable<EndpointEntry>(
         'endpoints',
@@ -191,11 +206,13 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     const gateway = await applyGatewayPolicies({ root: context.root, exclude, config: context.config, entries: deduped, workspaces: workspaces.map((workspace) => workspace.dir) });
     detected.push(...gateway.detected);
 
-    // Code first, spec second — the spec annotates, it never overrides.
+    // Code first, spec second — the spec annotates, it never overrides. gRPC methods and
+    // WebSocket connections and events are not HTTP operations an OpenAPI document lists.
+    const persistent = gateway.entries.filter((entry) => NON_HTTP_METHODS.has(entry.method));
     const crossCheck = await crossCheckAgainstSpec({
       root: context.root,
       exclude,
-      entries: gateway.entries,
+      entries: gateway.entries.filter((entry) => !NON_HTTP_METHODS.has(entry.method)),
       workspaces,
       expressOwnership: express.sourceOwnership,
     });
@@ -205,7 +222,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       extractor: 'endpoints',
       applicable: true,
       detected: [...detected].sort(),
-      entries: [...crossCheck.annotated, ...operations].sort(
+      entries: [...crossCheck.annotated, ...persistent, ...operations].sort(
         (a, b) =>
           compareStrings(a.workspace ?? '', b.workspace ?? '') ||
           compareStrings(a.application ?? '', b.application ?? '') ||
