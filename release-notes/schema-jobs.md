@@ -310,6 +310,10 @@ New test files, with test counts:
 
 `jpa-schema.test.ts` also gained one new case.
 
+## Test results
+
+Full suite on the merged branch (`npx vitest run --maxWorkers=2`): 179 files and 3296 tests passed, in 286 s. Typecheck and build are clean.
+
 ## Differential check (old = `release/2.0.0` at `3b241c6`, new = lane branch; `extract --only schema,jobs`)
 
 | Repository | Stack | Tables old → new | Columns old → new | Jobs old → new | Wall old → new |
