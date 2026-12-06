@@ -66,7 +66,8 @@ function truth(check, dir) {
   return JSON.parse(run('python3', argv, here));
 }
 
-const normalisePath = (value) => value.replace(/:(\w+)\??/g, '{}').replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '') || '/';
+// Braces first: an ASP.NET constraint (`{id:int}`) must not be read as an Express `:param`.
+const normalisePath = (value) => value.replace(/\{[^}]+\}/g, '{}').replace(/:(\w+)\??/g, '{}').replace(/\/+$/, '') || '/';
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
 function measureEndpoints(snapshot, expected, check) {

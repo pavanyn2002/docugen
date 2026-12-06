@@ -36,6 +36,22 @@
           "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.94 }
         }
       ]
+    },
+    {
+      "name": "eshop",
+      "url": "https://github.com/dotnet/eShop.git",
+      "commit": "f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd",
+      "stack": "ASP.NET Core minimal APIs (versioned route groups)",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_union.py", "", "src/Catalog.API/Catalog.API.json", "src/Catalog.API/Catalog.API_v2.json"],
+          "measure": ["endpoints"],
+          "endpointFiles": "src/Catalog.API/",
+          "$comment": "Catalog.API commits the OpenAPI documents its build generates (OpenApiDocumentsDirectory in Catalog.API.csproj), one per API version; both versions are served at once, so the truth is their union. Only Catalog.API commits such documents, so only its endpoints are measured.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
+        }
+      ]
     }
   ]
 }
