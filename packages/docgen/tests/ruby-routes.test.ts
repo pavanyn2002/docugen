@@ -114,6 +114,29 @@ describe('Rails routes on the syntax tree', () => {
     expect(routes[0]).toMatchObject({ method: 'ALL', path: '/sidekiq', mount: 'Sidekiq::Web', routeGuards: ['authenticate :user'] });
   });
 
+  it('treats scope path: nil as no prefix', () => {
+    const { routes, gaps } = evaluate("scope path: nil, constraints: { format: /json/ } do\n  get 'latest', to: 'list#latest'\nend");
+    expect(routes.map((route) => `${route.path} ${route.resolved} ${route.constrained === true}`)).toEqual(['/latest true true']);
+    expect(gaps).toEqual([]);
+  });
+
+  it('unrolls each_with_index over a literal list', () => {
+    const body = "%w[users u].each_with_index do |root, index|\n  get \"#{root}/random\" => 'users#random'\nend";
+    expect(routesOf(body)).toEqual(['GET /u/random', 'GET /users/random']);
+  });
+
+  it('reads a literal options hash passed with ** even when merged with name-only options', () => {
+    const body = [
+      '%w[users u].each_with_index do |root, index|',
+      '  post(**{ "#{root}/confirm" => "users#confirm" }.merge(index == 1 ? { as: :confirm } : {}))',
+      'end',
+      "get(**{ 'plain' => 'plain#show' })",
+      "get(**{ 'other' => 'other#show' }.merge(options))",
+    ].join('\n');
+    expect(routesOf(body)).toEqual(['GET /plain', 'POST /u/confirm', 'POST /users/confirm']);
+    expect(gapsOf(body)).toEqual(['rails-route-path-unresolved']);
+  });
+
   it('reports a mount whose path is not a literal', () => {
     expect(gapsOf('mount Sidekiq::Web => SIDEKIQ_PATH')).toEqual(['rails-mounted-engine-not-extracted']);
   });

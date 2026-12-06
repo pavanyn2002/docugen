@@ -179,7 +179,13 @@ class RailsReader {
     const syntax = this.repo.takeSyntaxGap(file);
     if (syntax !== undefined) this.gaps.push(syntax);
     const { syntaxError: _reported, ...clean } = parsed;
-    return evaluateRailsRoutes(file, '', { ...options, parsed: clean });
+    return evaluateRailsRoutes(file, '', {
+      ...options,
+      parsed: clean,
+      constant: (name, nesting) => this.repo.constant(name, nesting ?? []),
+      routeBlock: (name, nesting) => this.repo.constantEntry(name, nesting),
+      qualify: (name, nesting) => (nesting.length === 0 ? undefined : this.repo.resolve(name, nesting)),
+    });
   }
 
   private take(
@@ -208,7 +214,14 @@ class RailsReader {
   /** The engine a mount names, when its routes are drawn in the repository. */
   private engineFor(target: string): string | undefined {
     const name = target.replace(/^::/, '');
-    return this.engines.has(name) ? name : undefined;
+    if (this.engines.has(name)) return name;
+    // `module Plugin; AdminEngine.routes.draw do ... end; end` draws `Plugin::AdminEngine`.
+    for (const [written, files] of this.engines) {
+      if (!name.endsWith(`::${written}`)) continue;
+      const namespace = name.slice(0, -(written.length + 2));
+      if (files.some((file) => this.repo.declarationsIn(file).some((declaration) => declaration.name === namespace))) return written;
+    }
+    return undefined;
   }
 
   private readEngine(engine: string, mount: RailsRoute, apiOnly: boolean, roots: readonly string[], visiting: ReadonlySet<string>): void {

@@ -110,6 +110,8 @@ export interface RubyCall extends At {
   /** True when the arguments include `*x`, `**x` or `&x`: they cannot all be known. */
   readonly splat: boolean;
   readonly block?: RubyBlock;
+  /** `&value` passed in place of a block. */
+  readonly blockArgument?: RubyNode;
   /** The call's first source line, trimmed, for messages. */
   readonly text: string;
 }
@@ -247,6 +249,25 @@ function blockOf(node: SyntaxNode | undefined): RubyBlock | undefined {
   return { line: lineOf(node), params, body: statementsOf(field(node, 'body')) };
 }
 
+/**
+ * The options of `**{...}` when they are known: a literal hash, or a literal
+ * hash merged with hashes that only name the route (`.merge(i == 1 ? { as: :x } : {})`,
+ * as Discourse writes). Anything else is left as a splat.
+ */
+function foldedOptions(node: RubyNode): readonly RubyPair[] | undefined {
+  if (node.kind === 'hash') return node.splat ? undefined : node.pairs;
+  const namesOnly = (value: RubyNode | undefined): boolean => {
+    if (value?.kind === 'hash') return !value.splat && value.pairs.every((pair) => pair.symbolKey === 'as');
+    if (value?.kind === 'other' && value.type === 'conditional') return value.children.length === 3 && value.children.slice(1).every(namesOnly);
+    if (value?.kind === 'other' && value.type === 'parenthesized_statements') return value.children.length === 1 && namesOnly(value.children[0]);
+    return false;
+  };
+  if (node.kind === 'call' && node.name === 'merge' && node.receiver?.kind === 'hash' && node.args.length === 1 && namesOnly(node.args[0])) {
+    return node.receiver.splat ? undefined : node.receiver.pairs;
+  }
+  return undefined;
+}
+
 function convertCall(node: SyntaxNode): RubyCall {
   const receiverNode = field(node, 'receiver');
   const method = field(node, 'method');
@@ -254,6 +275,7 @@ function convertCall(node: SyntaxNode): RubyCall {
   const args: RubyNode[] = [];
   const pairs: RubyPair[] = [];
   let splat = false;
+  let blockArgument: RubyNode | undefined;
   for (const argument of argumentsNode === undefined ? [] : namedChildren(argumentsNode)) {
     switch (argument.type) {
       case 'comment':
@@ -261,9 +283,21 @@ function convertCall(node: SyntaxNode): RubyCall {
       case 'pair':
         pairs.push(convertPair(argument));
         break;
+      case 'hash_splat_argument': {
+        const inner = namedChildren(argument)[0];
+        const folded = inner === undefined ? undefined : foldedOptions(convert(inner));
+        if (folded === undefined) splat = true;
+        else pairs.push(...folded);
+        break;
+      }
+      case 'block_argument': {
+        // `routes.prepend(&DRAW)`: the block is passed as a value.
+        const inner = namedChildren(argument)[0];
+        if (inner !== undefined) blockArgument = convert(inner);
+        splat = true;
+        break;
+      }
       case 'splat_argument':
-      case 'hash_splat_argument':
-      case 'block_argument':
       case 'forward_argument':
         splat = true;
         break;
@@ -288,6 +322,7 @@ function convertCall(node: SyntaxNode): RubyCall {
     pairs,
     splat,
     ...(block === undefined ? {} : { block }),
+    ...(blockArgument === undefined ? {} : { blockArgument }),
     text: excerpt(node),
   };
 }

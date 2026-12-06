@@ -223,6 +223,14 @@ export class RubyRepo {
 
   /** A constant's literal value: `PREFIX = '/api'` inside `API::Mount` for `API::Mount::PREFIX`. */
   constant(fullName: string, nesting: readonly string[] = []): RubyNode | undefined {
+    return this.constantEntry(fullName, nesting)?.value;
+  }
+
+  /** A constant's value with where it is declared: the file and the namespaces around it. */
+  constantEntry(
+    fullName: string,
+    nesting: readonly string[] = [],
+  ): { readonly value: RubyNode; readonly file: string; readonly nesting: readonly string[] } | undefined {
     const parts = fullName.replace(/^::/, '').split('::');
     const constName = parts.pop() as string;
     const owners = parts.length > 0 ? [parts.join('::')] : [...nesting].reverse().map((_, index) => nesting.slice(0, nesting.length - index).join('::'));
@@ -230,7 +238,9 @@ export class RubyRepo {
       const resolved = parts.length > 0 ? (this.resolve(owner, nesting) ?? owner) : owner;
       for (const declaration of this.find(resolved)) {
         for (const statement of declaration.body) {
-          if (statement.kind === 'assign' && statement.target === constName) return statement.value;
+          if (statement.kind === 'assign' && statement.target === constName) {
+            return { value: statement.value, file: declaration.file, nesting: declaration.name.split('::') };
+          }
         }
       }
     }

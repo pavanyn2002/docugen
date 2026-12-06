@@ -179,6 +179,50 @@ describe('Rails engines and mounts', () => {
     expect(listed(result.entries)).toEqual(['GET /chat/channels', 'GET /home']);
   });
 
+  it('follows routes passed as a proc constant, run with instance_exec, mounting an engine by its relative name', async () => {
+    const result = await extract({
+      'config/routes.rb': routes("  get 'home', to: 'home#show'"),
+      'plugins/blog/plugin.rb': lines('after_initialize do', '  Discourse::Application.routes.prepend(&Blog::Routes::DRAW)', 'end'),
+      'plugins/blog/lib/blog/configuration.rb': lines('module Blog', '  module Configuration', "    PATH_PREFIX = '/blog'", '  end', 'end'),
+      'plugins/blog/lib/blog/engine.rb': lines('module Blog', '  class Engine < ::Rails::Engine', '  end', 'end'),
+      'plugins/blog/lib/blog/routes.rb': lines(
+        'module Blog',
+        '  module Routes',
+        '    ARTICLES = proc do',
+        "      get '/about' => 'articles#about'",
+        '    end',
+        '    DRAW =',
+        '      proc do',
+        '        scope Configuration::PATH_PREFIX do',
+        '          instance_exec(&ARTICLES)',
+        '        end',
+        "        mount Engine, at: '/'",
+        '      end',
+        '  end',
+        'end',
+      ),
+      'plugins/blog/config/routes.rb': lines('Blog::Engine.routes.draw do', "  get '/admin/plugins/blog' => 'admin#index'", 'end'),
+    });
+    expect(listed(result.entries)).toEqual(['GET /admin/plugins/blog', 'GET /blog/about', 'GET /home']);
+    expect(find(result.entries, 'GET', '/blog/about')?.source).toEqual({ file: 'plugins/blog/lib/blog/routes.rb', line: 4 });
+    expect(result.gaps).toEqual([]);
+  });
+
+  it('matches an engine drawn by its name inside its module to the mount of its full name', async () => {
+    const result = await extract({
+      'config/routes.rb': routes("  mount Chat::AdminEngine, at: '/admin/chat'"),
+      'plugins/chat/lib/engines.rb': lines('module Chat', '  class AdminEngine < ::Rails::Engine', '  end', 'end'),
+      'plugins/chat/app/routes/chat.rb': lines('module Chat', '  AdminEngine.routes.draw do', "    get '/providers' => 'chat#providers'", '  end', 'end'),
+    });
+    expect(listed(result.entries)).toEqual(['GET /admin/chat/providers']);
+    expect(result.gaps).toEqual([]);
+  });
+
+  it('reports routes passed as a value it cannot follow', async () => {
+    const result = await extract({ 'config/routes.rb': 'Rails.application.routes.draw(&ROUTES_FROM_GEM)\n' });
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(['rails-routes-block-not-followed']);
+  });
+
   it('lists a gem mount as one route and says what it serves is not read', async () => {
     const result = await extract({ 'config/routes.rb': routes("  mount Sidekiq::Web => '/sidekiq'") });
     expect(listed(result.entries)).toEqual(['ALL /sidekiq']);

@@ -1,30 +1,43 @@
-import type { Gap } from '../../types/core.js';
 import type { HttpMethod } from '../../types/entries.js';
 import { dottedName, option, parseRubySync, visitRuby, withOptionsBody } from '../ruby-ast.js';
-import type { ParsedRuby, RubyBlock, RubyCall, RubyNode, RubyPair } from '../ruby-ast.js';
-import { constantText, isFalsy, iterationValues, listValue, resolveNode, stringValue } from '../ruby-values.js';
-import type { ValueScope } from '../ruby-values.js';
+import type { ParsedRuby, RubyCall, RubyNode, RubyPair } from '../ruby-ast.js';
+import { constantText, isFalsy, iterationValues, listValue } from '../ruby-values.js';
 import {
   RESOURCE_OPTIONS,
   ROOT_SCOPE,
   VERBS,
-  actionFromPath,
   collectionScope,
   makeResource,
   memberScopeOf,
   mergePath,
   nestedScopeOf,
   newScope,
-  parseTarget,
   pathForAction,
   qualifyController,
-  shorthandTarget,
   splitModule,
 } from './rails-route-scope.js';
 import type { ActionOptions, ResourceFrame, RouteScope } from './rails-route-scope.js';
+import { RouteEmitter } from './rails-route-emitter.js';
+import type { Frame } from './rails-route-emitter.js';
+import {
+  INERT,
+  LOOP_METHODS,
+  OPAQUE_MACROS,
+  PASS_THROUGH,
+  REQUEST_GATES,
+  describe,
+  drawOwner,
+  isApplicationOwner,
+  opaqueMessage,
+  procBody,
+  withIndex,
+} from './rails-route-dsl.js';
+import type { RailsRouteEvaluation, RailsRouteOptions } from './rails-route-dsl.js';
 
 export type { RouteScope } from './rails-route-scope.js';
 export { ROOT_SCOPE } from './rails-route-scope.js';
+export type { RailsRoute, RailsRouteEvaluation, RailsRouteOptions } from './rails-route-dsl.js';
+export { drawOwner, isApplicationOwner } from './rails-route-dsl.js';
 
 /**
  * An interpreter for the Rails routing DSL, on Ruby syntax trees.
@@ -37,132 +50,12 @@ export { ROOT_SCOPE } from './rails-route-scope.js';
  * method defined in the routes file — is recorded as a gap and never guessed.
  */
 
-export interface RailsRoute {
-  readonly method: HttpMethod;
-  readonly path: string;
-  /** Controller path as Rails names it: `admin/reports`. */
-  readonly controller?: string;
-  readonly action?: string;
-  readonly file: string;
-  readonly line: number;
-  /** False when a prefix above this route could not be read. */
-  readonly resolved: boolean;
-  /** Guards declared in the routes file itself, e.g. Devise's `authenticate`. */
-  readonly routeGuards: readonly string[];
-  /**
-   * A request constraint (`constraints:` or a `constraints` block) gates this
-   * route, so a request it rejects falls through to the next matching route.
-   */
-  readonly constrained?: boolean;
-  /** For `mount`: the application mounted, as written (`Sidekiq::Web`, `ActionCable.server`). */
-  readonly mount?: string;
-}
-
-export interface RailsRouteEvaluation {
-  readonly routes: readonly RailsRoute[];
-  readonly gaps: readonly Gap[];
-}
-
-export interface RailsRouteOptions {
-  /** `config.api_only = true`: resources get no `new` and `edit` routes. */
-  readonly apiOnly: boolean;
-  /** Reads a file named by `draw :name`; undefined when it does not exist. */
-  readonly readDrawn?: (name: string) => { readonly file: string; readonly contents: string } | undefined;
-  /** Resolves a constant used as a path (`mount API => API::PREFIX`) to its literal value. */
-  readonly constant?: (name: string) => RubyNode | undefined;
-  /** Read only this engine's `routes.draw` blocks, inside this scope (where it is mounted). */
-  readonly engine?: { readonly name: string; readonly scope: RouteScope };
-  /** Engines read where they are mounted: their own draw blocks are skipped here. */
-  readonly mountedEngines?: ReadonlySet<string>;
-  /** The file, already parsed. */
-  readonly parsed?: ParsedRuby;
-}
-
-/** Blocks that change nothing about the path or the controller of what they contain. */
-const PASS_THROUGH: ReadonlySet<string> = new Set(['defaults', 'devise_scope', 'as', 'format']);
-
-/** Devise blocks whose routes match only for a signed-in (or signed-out) user, else fall through. */
-const REQUEST_GATES: ReadonlySet<string> = new Set(['constraints', 'authenticated', 'unauthenticated']);
-
-/** Macros that register routes this reader cannot see. */
-const OPAQUE_MACROS: Readonly<Record<string, string>> = Object.freeze({
-  devise_for: 'rails-devise-routes-not-extracted',
-  use_doorkeeper: 'rails-route-macro-not-extracted',
-  use_doorkeeper_openid_connect: 'rails-route-macro-not-extracted',
-  mount_devise_token_auth_for: 'rails-route-macro-not-extracted',
-  'ActiveAdmin.routes': 'rails-route-macro-not-extracted',
-  health_check_routes: 'rails-route-macro-not-extracted',
-  mount_graphql_devise_for: 'rails-route-macro-not-extracted',
-  mount_opener: 'rails-route-macro-not-extracted',
-  passwordless_for: 'rails-route-macro-not-extracted',
-});
-
-/** Calls that declare nothing and need no gap. */
-const INERT: ReadonlySet<string> = new Set([
-  'require',
-  'require_relative',
-  'require_dependency',
-  'default_url_options',
-  'direct',
-  'resolve',
-  'puts',
-  'warn',
-  'extend',
-  'include',
-  'raise',
-  'private',
-  'freeze',
-]);
-
-const LOOP_METHODS: ReadonlySet<string> = new Set([
-  'each',
-  'each_with_index',
-  'each_with_object',
-  'each_pair',
-  'each_key',
-  'each_value',
-  'map',
-  'flat_map',
-  'times',
-  'each_slice',
-]);
-
-/** State of one Mapper: Rails keeps concerns and methods defined in a draw block per block. */
-interface MapperState {
-  readonly concerns: Map<string, { readonly body: readonly RubyNode[]; readonly file: string } | 'opaque'>;
-  readonly defs: Map<string, { readonly empty: boolean; readonly line: number; readonly file: string }>;
-  readonly drawing: Set<string>;
-}
-
-interface Frame {
-  readonly file: string;
-  readonly env: ReadonlyMap<string, RubyNode>;
-  readonly mapper: MapperState;
-}
-
 export function evaluateRailsRoutes(file: string, contents: string, options: RailsRouteOptions): RailsRouteEvaluation {
   const parsed = options.parsed ?? parseRubySync(file, contents);
   return new RouteInterpreter(options).readFile(parsed);
 }
 
-/** The owner of a `routes.draw` / `append` / `prepend` call: `Rails.application`, `Chat::Engine`. */
-export function drawOwner(call: RubyCall): string | undefined {
-  if (call.block === undefined || !['draw', 'append', 'prepend'].includes(call.name)) return undefined;
-  const receiver = dottedName(call.receiver);
-  if (receiver === undefined || !(receiver === 'routes' || receiver.endsWith('.routes'))) return undefined;
-  return receiver === 'routes' ? '' : receiver.slice(0, -'.routes'.length);
-}
-
-export function isApplicationOwner(owner: string): boolean {
-  return owner === 'Rails.application' || owner === 'Application' || /::Application$/.test(owner) || owner === '';
-}
-
-class RouteInterpreter {
-  private readonly routes: RailsRoute[] = [];
-  private readonly gaps: Gap[] = [];
-
-  constructor(private readonly options: RailsRouteOptions) {}
-
+class RouteInterpreter extends RouteEmitter {
   readFile(parsed: ParsedRuby): RailsRouteEvaluation {
     if (parsed.syntaxError !== undefined) this.gaps.push(parsed.syntaxError);
     visitRuby(parsed.statements, (node) => {
@@ -176,8 +69,14 @@ class RouteInterpreter {
   }
 
   private readDraw(owner: string, call: RubyCall, file: string): void {
-    const block = call.block as RubyBlock;
-    const frame: Frame = { file, env: new Map(), mapper: { concerns: new Map(), defs: new Map(), drawing: new Set([file]) } };
+    const block = this.drawBlock(call, file, []);
+    if (block === undefined) return;
+    const frame: Frame = {
+      file: block.file,
+      env: new Map(),
+      mapper: { concerns: new Map(), defs: new Map(), drawing: new Set([file]) },
+      nesting: block.nesting,
+    };
     const engine = this.options.engine;
     if (engine !== undefined) {
       if (owner === engine.name) this.run(block.body, engine.scope, frame);
@@ -198,16 +97,30 @@ class RouteInterpreter {
     this.run(block.body, { ...ROOT_SCOPE, resolved: false }, frame);
   }
 
-  private gap(kind: string, message: string, file: string, line: number): void {
-    this.gaps.push({ extractor: 'endpoints', kind, message, source: { file, line } });
-  }
-
-  private values(frame: Frame): ValueScope {
-    return { env: frame.env, ...(this.options.constant === undefined ? {} : { constant: this.options.constant }) };
-  }
-
-  private str(node: RubyNode | undefined, frame: Frame): string | undefined {
-    return stringValue(node, this.values(frame));
+  /**
+   * The routes block of a draw call: its own block, or a `proc` / lambda passed
+   * as `&CONSTANT`, read where the constant is declared. Undefined (with a gap)
+   * when the passed value cannot be followed.
+   */
+  private drawBlock(
+    call: RubyCall,
+    file: string,
+    nesting: readonly string[],
+  ): { readonly body: readonly RubyNode[]; readonly file: string; readonly nesting: readonly string[] } | undefined {
+    if (call.block !== undefined) return { body: call.block.body, file, nesting };
+    const name = constantText(call.blockArgument);
+    const found = name === undefined ? undefined : this.options.routeBlock?.(name, nesting);
+    const body = found === undefined ? undefined : procBody(found.value);
+    if (found === undefined || body === undefined) {
+      this.gap(
+        'rails-routes-block-not-followed',
+        `\`${call.text.slice(0, 80)}\` passes its routes as a value that is not a proc this reader can find, so they are not documented.`,
+        file,
+        call.line,
+      );
+      return undefined;
+    }
+    return { body, file: found.file, nesting: found.nesting };
   }
 
   private run(statements: readonly RubyNode[], scope: RouteScope, frame: Frame): void {
@@ -324,6 +237,14 @@ class RouteInterpreter {
         return this.block(call, scope, frame);
       case 'with_options':
         return this.withOptions(call, scope, frame);
+      case 'instance_exec':
+      case 'instance_eval': {
+        // `instance_exec(&ARTICLES)`: a routes proc run in place.
+        if (call.args.length > 0) break;
+        const block = this.drawBlock(call, frame.file, frame.nesting);
+        if (block !== undefined) this.run(block.body, scope, { ...frame, file: block.file, nesting: block.nesting });
+        return;
+      }
       case 'shallow':
         return this.block(call, { ...scope, shallow: true }, frame);
       case 'concern':
@@ -381,8 +302,10 @@ class RouteInterpreter {
   private receiverCall(call: RubyCall, scope: RouteScope, frame: Frame): void {
     const owner = drawOwner(call);
     if (owner !== undefined) {
-      if (isApplicationOwner(owner) || this.options.engine?.name === owner) this.run((call.block as RubyBlock).body, scope, frame);
-      else this.readDraw(owner, call, frame.file);
+      if (isApplicationOwner(owner) || this.options.engine?.name === owner) {
+        const block = this.drawBlock(call, frame.file, frame.nesting);
+        if (block !== undefined) this.run(block.body, scope, { ...frame, file: block.file, nesting: block.nesting });
+      } else this.readDraw(owner, call, frame.file);
       return;
     }
     if (LOOP_METHODS.has(call.name) && call.block !== undefined) {
@@ -421,7 +344,12 @@ class RouteInterpreter {
     scope: RouteScope,
     frame: Frame,
   ): void {
-    const values = method === 'each' || method === 'each_pair' ? iterationValues(iterable, this.values(frame)) : undefined;
+    const values =
+      method === 'each' || method === 'each_pair'
+        ? iterationValues(iterable, this.values(frame))
+        : method === 'each_with_index' && params.length === 2 && params.every((param) => typeof param === 'string')
+          ? withIndex(iterationValues(iterable, this.values(frame)), line)
+          : undefined;
     const bindable = params.length > 0 && params.every((param) => typeof param !== 'string' || !param.startsWith('?'));
     if (values === undefined || !bindable) {
       this.gap(
@@ -509,10 +437,12 @@ class RouteInterpreter {
   private scope(call: RubyCall, scope: RouteScope, frame: Frame): void {
     const positional = call.args.length > 0 ? call.args.map((arg) => this.str(arg, frame)) : undefined;
     const pathOption = option(call, 'path');
-    const segment = positional !== undefined ? (positional.includes(undefined) ? undefined : positional.join('/')) : pathOption === undefined ? '' : this.str(pathOption, frame);
+    // `scope path: nil` adds no segment (Discourse uses it to scope constraints alone).
+    const noPath = pathOption === undefined || (pathOption.kind === 'lit' && pathOption.type === 'nil');
+    const segment = positional !== undefined ? (positional.includes(undefined) ? undefined : positional.join('/')) : noPath ? '' : this.str(pathOption, frame);
     if (segment === undefined) return this.unresolvedScope(call, scope, frame);
     const nested = scope.level === 'nested';
-    const hasPath = positional !== undefined || pathOption !== undefined;
+    const hasPath = positional !== undefined || !noPath;
     const inner: RouteScope = {
       ...scope,
       path: mergePath(scope.path, segment),
@@ -715,221 +645,10 @@ class RouteInterpreter {
   }
 
   /** A verb a method in the routes file redefines: empty means no route, anything else is not followed. */
-  private verbAvailable(verb: string, frame: Frame, line: number): boolean {
-    const defined = frame.mapper.defs.get(verb);
-    if (defined === undefined) return true;
-    if (!defined.empty) {
-      this.gap(
-        'rails-routes-helper-method-not-followed',
-        `\`${verb}\` is redefined in the routes file (${defined.file}:${defined.line}), so the routes declared through it are not documented.`,
-        frame.file,
-        line,
-      );
-    }
-    return false;
-  }
-
-  private root(call: RubyCall, scope: RouteScope, frame: Frame): void {
-    const target = option(call, 'to') ?? call.args[0];
-    const parsed = parseTarget(this.str(target, frame));
-    const base = scope.resource !== undefined && (scope.level === 'resources' || scope.level === 'resource')
-      ? mergePath(scope.path, scope.resource.path)
-      : scope.path;
-    const controllerOption = this.str(option(call, 'controller'), frame);
-    const controller = parsed?.controller ?? controllerOption ?? scope.controller;
-    const action = parsed?.action ?? this.str(option(call, 'action'), frame) ?? scope.action;
-    if (!this.verbAvailable('get', frame, call.line)) return;
-    this.emit(
-      scope,
-      frame.file,
-      call.line,
-      'GET',
-      mergePath(base, ''),
-      controller === undefined ? undefined : qualifyController(scope, controller),
-      action,
-    );
-  }
-
-  private match(call: RubyCall, scope: RouteScope, frame: Frame, verb?: HttpMethod): void {
-    let methods: readonly HttpMethod[];
-    if (verb === undefined) {
-      const via = option(call, 'via');
-      const listed = via === undefined ? undefined : listValue(via, this.values(frame));
-      if (listed === undefined) {
-        this.gap(
-          'rails-match-without-via',
-          '`match` is declared without a literal `via:` list, so the HTTP methods it accepts are not known and it is not documented.',
-          frame.file,
-          call.line,
-        );
-        return;
-      }
-      methods = listed.includes('all')
-        ? ['ALL']
-        : listed.map((name) => VERBS[name]).filter((method): method is HttpMethod => method !== undefined);
-    } else {
-      if (!this.verbAvailable(call.name, frame, call.line)) return;
-      methods = [verb];
-    }
-
-    // `get 'path' => 'controller#action'`: a pair whose key is not a symbol names the path.
-    const declared: { readonly path: RubyNode; readonly target?: RubyNode }[] = [];
-    for (const pair of call.pairs) if (pair.symbolKey === undefined) declared.push({ path: pair.key, target: pair.value });
-    for (const positional of call.args) declared.push({ path: positional });
-    if (call.splat && declared.length === 0) {
-      this.gap('rails-route-path-unresolved', `The arguments of \`${call.text.slice(0, 60)}\` are computed at runtime, so the route is not documented.`, frame.file, call.line);
-      return;
-    }
-
-    for (const item of declared) this.declare(call, item.path, item.target, methods, scope, frame);
-  }
-
-  private declare(
-    call: RubyCall,
-    pathNode: RubyNode,
-    targetNode: RubyNode | undefined,
-    methods: readonly HttpMethod[],
-    scope: RouteScope,
-    frame: Frame,
-  ): void {
-    const resolved = resolveNode(pathNode, this.values(frame));
-    const isSymbol = resolved?.kind === 'sym';
-    const literal = this.str(pathNode, frame);
-    if (literal === undefined) {
-      this.gap(
-        'rails-route-path-unresolved',
-        `The path of \`${call.name} ${describe(pathNode).slice(0, 60)}\` is computed at runtime, so the route is not documented.`,
-        frame.file,
-        call.line,
-      );
-      return;
-    }
-    // A rocket target: `'x#y'` is a target, a bare string a controller, a symbol an action.
-    const target = targetNode === undefined ? undefined : resolveNode(targetNode, this.values(frame));
-    const targetText = this.str(target, frame);
-    const toNode = option(call, 'to') ?? (target?.kind === 'str' && targetText?.includes('#') === true ? target : undefined);
-    const rocketController = target?.kind === 'str' && targetText !== undefined && !targetText.includes('#') ? targetText : undefined;
-    const rocketAction = target?.kind === 'sym' ? target.value : undefined;
-
-    const onOption = this.str(option(call, 'on'), frame);
-    const at = this.placement(scope, onOption);
-    const explicitPath = isSymbol ? this.str(option(call, 'path'), frame) : literal.replace(/\(\.:format\)$/, '');
-    const routePath = pathForAction(at, isSymbol ? literal : undefined, explicitPath);
-
-    const actionOption = this.str(option(call, 'action'), frame) ?? rocketAction ?? at.action;
-    const defaultAction = actionOption ?? actionFromPath(literal);
-    let to = this.str(toNode, frame);
-    if (to === undefined && toNode === undefined && actionOption === undefined && !isSymbol) to = shorthandTarget(literal);
-    const parsed = parseTarget(to);
-    const controllerOption = this.str(option(call, 'controller'), frame) ?? rocketController;
-    const controller = parsed?.controller ?? controllerOption ?? at.controller;
-    const action = parsed?.action ?? (toNode === undefined ? defaultAction : undefined);
-
-    for (const method of methods) {
-      this.emit(at, frame.file, call.line, method, routePath, controller === undefined ? undefined : qualifyController(at, controller), action);
-    }
-  }
-
-  /** `decomposed_match`: `on:` picks a resource scope; directly inside a resource, routes nest. */
-  private placement(scope: RouteScope, on: string | undefined): RouteScope {
-    const resource = scope.resource;
-    if (resource === undefined) return scope;
-    if (on === 'member') return memberScopeOf(scope, resource);
-    if (on === 'collection') return collectionScope(scope, resource);
-    if (on === 'new') return newScope(scope, resource);
-    if (scope.level === 'resources') return nestedScopeOf(scope, resource);
-    if (scope.level === 'resource') return memberScopeOf(scope, resource);
-    return scope;
-  }
-
-  private mount(call: RubyCall, scope: RouteScope, frame: Frame): void {
-    // `mount App => '/path'` or `mount App, at: '/path'`.
-    const rocket = call.pairs.find((pair) => pair.symbolKey === undefined);
-    const appNode = rocket?.key ?? call.args[0];
-    const pathNode = rocket?.value ?? option(call, 'at');
-    const app = constantText(appNode) ?? (appNode === undefined ? undefined : describe(appNode));
-    const path = this.str(pathNode, frame);
-    if (app === undefined || path === undefined) {
-      this.gap(
-        'rails-mounted-engine-not-extracted',
-        `\`${call.text.slice(0, 80)}\` mounts an application at a path that is not a literal, so neither the mount point nor the routes behind it are documented.`,
-        frame.file,
-        call.line,
-      );
-      return;
-    }
-    const via = option(call, 'via');
-    const listed = via === undefined ? ['all'] : listValue(via, this.values(frame)) ?? ['all'];
-    const methods: HttpMethod[] = listed.includes('all') ? ['ALL'] : listed.map((name) => VERBS[name]).filter((m): m is HttpMethod => m !== undefined);
-    const at = this.placement(scope, undefined);
-    for (const method of methods) {
-      this.routes.push({
-        method,
-        path: mergePath(at.path, path),
-        file: frame.file,
-        line: call.line,
-        resolved: at.resolved,
-        routeGuards: at.guards,
-        ...(at.constrained ? { constrained: true } : {}),
-        mount: app,
-      });
-    }
-  }
-
-  private emit(
-    scope: RouteScope,
-    file: string,
-    line: number,
-    method: HttpMethod,
-    routePath: string,
-    controller: string | undefined,
-    action: string | undefined,
-  ): void {
-    this.routes.push({
-      method,
-      path: routePath.replace(/\(\.:format\)$/, '') || '/',
-      ...(controller === undefined ? {} : { controller }),
-      ...(action === undefined ? {} : { action }),
-      file,
-      line,
-      resolved: scope.resolved,
-      routeGuards: scope.guards,
-      ...(scope.constrained ? { constrained: true } : {}),
-    });
-  }
 }
 
 /** A scope that is no longer directly inside a resource block. */
 function plain(scope: RouteScope): RouteScope {
   const { resource: _resource, level: _level, actionOptions: _actions, ...rest } = scope;
   return rest;
-}
-
-function describe(node: RubyNode): string {
-  switch (node.kind) {
-    case 'sym':
-      return `:${node.value}`;
-    case 'str':
-      return `'${node.value}'`;
-    case 'dstr':
-    case 'call':
-    case 'other':
-    case 'branch':
-    case 'for':
-      return node.text;
-    case 'const':
-    case 'ident':
-      return node.name;
-    case 'lit':
-      return node.text;
-    default:
-      return node.kind;
-  }
-}
-
-function opaqueMessage(name: string, code: string): string {
-  if (name === 'devise_for') {
-    return `\`${code.slice(0, 80)}\` makes Devise generate sign-in, registration and password routes at runtime; they are not documented.`;
-  }
-  return `\`${code.slice(0, 80)}\` is a gem macro that registers routes at runtime; they are not documented.`;
 }
