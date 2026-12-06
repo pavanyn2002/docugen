@@ -45,6 +45,8 @@ jobs:
           test "$RELEASE_TAG" = "v$PACKAGE_VERSION"
 
       - run: npm ci
+      - name: Verify vendored grammars against their pinned hashes
+        run: npm run grammars:check --workspace @pavanyn/docugen
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -61,31 +63,26 @@ jobs:
           path: artifacts/*.cdx.json
           if-no-files-found: error
 
-      # A brand-new npm package has no settings page on which to configure a
-      # trusted publisher. Allow one owner-created granular token to bootstrap
-      # the package, then remove NPM_TOKEN after configuring this workflow as
-      # the package's trusted publisher. Both paths produce provenance.
-      - name: Detect initial-publication token
-        id: npm-bootstrap
-        shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "$NODE_AUTH_TOKEN" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Publish package with initial-publication token
-        if: steps.npm-bootstrap.outputs.enabled == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --workspace @pavanyn/docugen --access public --provenance
-
+      # Trusted publishing: npm exchanges this job's GitHub OIDC token (id-token:
+      # write above) for a short-lived publish credential. No long-lived npm
+      # token exists anywhere, and npm attaches provenance automatically. The
+      # package's trusted publisher on npmjs.com must name this repository,
+      # this workflow file (release.yml) and the `npm` environment.
       - name: Publish package with trusted publishing
-        if: steps.npm-bootstrap.outputs.enabled != 'true'
         run: npm publish --workspace @pavanyn/docugen --access public --provenance
+
+      # The release notes are this version's CHANGELOG section only, from its
+      # `## <version>` heading to the next `## ` heading. A missing section fails
+      # the release rather than publishing notes for the wrong version.
+      - name: Extract this version's release notes
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v version="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "## " version " ") == 1 || $0 == "## " version) { found = 1 } }
+            found { print }
+          ' CHANGELOG.md > artifacts/release-notes.md
+          test -s artifacts/release-notes.md
 
       - name: Create GitHub release and attach SBOM
         env:
@@ -94,5 +91,5 @@ jobs:
           gh release create "${{ github.ref_name }}"
           artifacts/docgen-${{ github.ref_name }}.cdx.json
           --title "Docugen ${{ github.ref_name }}"
-          --notes-file CHANGELOG.md
+          --notes-file artifacts/release-notes.md
           --verify-tag

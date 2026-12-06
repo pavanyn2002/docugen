@@ -46,6 +46,8 @@ jobs:
           cache: npm
 
       - run: npm ci
+      - name: Verify vendored grammars against their pinned hashes
+        run: npm run grammars:check --workspace @pavanyn/docugen
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -82,6 +84,20 @@ jobs:
           grep -q 'docgen extract' <<<"$OUT"
           OUT=$(npx docgen bootstrap --cwd "$GITHUB_WORKSPACE" --dry-run 2>&1)
           grep -q 'docgen bootstrap' <<<"$OUT"
+          # The WebAssembly grammars must ship in the tarball and load from an
+          # installed copy: a Spring controller is read from its syntax tree.
+          mkdir -p "$RUNNER_TEMP/jvm-app/src/main/java/demo"
+          printf '%s\n' 'package demo;' '@RestController' '@RequestMapping("/api")' \
+            'class Hello { @GetMapping("/hello") String hello() { return "hi"; } }' \
+            > "$RUNNER_TEMP/jvm-app/src/main/java/demo/Hello.java"
+          printf '%s\n' '<project><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>' \
+            > "$RUNNER_TEMP/jvm-app/pom.xml"
+          npx docgen extract --cwd "$RUNNER_TEMP/jvm-app" --dry-run --json > "$RUNNER_TEMP/jvm.json"
+          node -e '
+            const run = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const endpoints = run.extractors.endpoints;
+            if (endpoints.entryCount !== 1) { console.error(JSON.stringify(endpoints, null, 2)); process.exit(1); }
+          ' "$RUNNER_TEMP/jvm.json"
 
   node-20-runtime:
     name: Packed runtime / Node 20.11
