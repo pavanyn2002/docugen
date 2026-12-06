@@ -240,6 +240,19 @@ export const jsonBody = { type: 'object', required: ['title'], properties: { tit
     expect((await read('Listy')).entry.requestShape).toEqual({ name: 'Listy', kind: 'trpc-input' });
   });
 
+  it('reads the schema inside z.preprocess, and marks .or(), .and() and unknown constructors incomplete', async () => {
+    const files = { 'src/s.ts': `import { z } from 'zod';
+export const Pre = z.object({ logo: z.preprocess((v) => v, z.string().nullable().optional()), count: z.preprocess(Number, z.number()) });
+export const Either = z.object({ id: z.string().or(z.number()) });
+export const Custom = z.object({ blob: z.custom<Blob>() });
+` };
+    const pre = (await resolve(files, 'src/s.ts', { name: 'Pre', kind: 'zod' })).entry.requestShape;
+    expect(pre).toMatchObject({ fieldsComplete: true });
+    expect(brief(pre)).toEqual(['logo:string? null', 'count:number']);
+    expect((await resolve(files, 'src/s.ts', { name: 'Either', kind: 'zod' })).entry.requestShape).toMatchObject({ fieldsComplete: false, fields: [{ name: 'id' }] });
+    expect((await resolve(files, 'src/s.ts', { name: 'Custom', kind: 'zod' })).entry.requestShape).toMatchObject({ fieldsComplete: false, fields: [{ name: 'blob' }] });
+  });
+
   it('reads nestjs-zod createZodDto classes, .extend(Other.shape) and zod 4 namespaces such as z.iso', async () => {
     const { entry: result, shapes } = await resolve({
       'src/dto.ts': `import { createZodDto } from 'nestjs-zod';

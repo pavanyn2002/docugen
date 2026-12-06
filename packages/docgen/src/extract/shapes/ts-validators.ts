@@ -209,6 +209,8 @@ async function zodField(context: ShapeContext, module: TsModule, expression: ts.
     else if (step.name === 'nullable') nullable = true;
     else if (step.name === 'nullish') { optional = true; nullable = true; }
     else if (step.name === 'array') { list = true; type = `${type}[]`; }
+    // `.or(z.null())` and the like widen the type in ways the modifiers above do not show.
+    else if (step.name === 'or' || step.name === 'and') known = false;
   }
   return {
     field: {
@@ -256,11 +258,27 @@ async function zodBaseType(
         nullable: constructor.name !== 'optional' || inner.field.nullable === true,
         ...(inner.field.shape === undefined ? {} : { shape: inner.field.shape }) };
     }
-    case 'lazy': return { ...plain, type: 'lazy', known: false };
+    case 'preprocess': {
+      // `z.preprocess(fn, schema)`: the schema decides type, absence and null.
+      const inner = constructor.args[1];
+      if (inner === undefined) return { ...plain, type: 'preprocess', known: false };
+      const read = await zodField(context, module, inner, depth);
+      return { type: read.field.type, known: read.known, list: read.field.list === true, optional: read.field.optional === true,
+        nullable: read.field.nullable === true, ...(read.field.shape === undefined ? {} : { shape: read.field.shape }) };
+    }
     default:
-      return { ...plain, type: constructor.name };
+      // A scalar zod knows; anything else (lazy, custom, a wrapper of another schema) may hide absence or null.
+      return { ...plain, type: constructor.name, known: ZOD_SCALARS.has(constructor.name) };
   }
 }
+
+/** Zod constructors of a plain value: their flags are exactly the modifiers around them. */
+const ZOD_SCALARS = new Set([
+  'string', 'number', 'boolean', 'date', 'bigint', 'any', 'unknown', 'null', 'undefined', 'void', 'never', 'nan', 'symbol',
+  'int', 'int32', 'int64', 'uint32', 'uint64', 'float32', 'float64', 'email', 'uuid', 'uuidv4', 'uuidv6', 'uuidv7', 'guid',
+  'url', 'httpUrl', 'file', 'datetime', 'time', 'duration', 'cuid', 'cuid2', 'ulid', 'nanoid', 'ipv4', 'ipv6', 'cidrv4',
+  'cidrv6', 'base64', 'base64url', 'jwt', 'emoji', 'e164', 'hex', 'hostname', 'stringbool', 'json', 'instanceof',
+]);
 
 /** `.extend({...})`, `.merge(B)`, `.pick({a: true})`, `.omit(...)`, `.partial()`, `.required()`, or a neutral method. */
 async function applyStep(context: ShapeContext, module: TsModule, read: Read, step: Step, depth: number): Promise<Read | undefined> {
