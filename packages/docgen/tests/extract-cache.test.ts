@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import fastGlob from 'fast-glob';
 import { ExtractCache, EXTRACT_CACHE_DIR, buildFingerprint } from '../src/extract/cache/index.js';
 import { decodeFaithfully, encodeFaithfully } from '../src/extract/cache/encode.js';
 import { RepoFiles, readRepoText, withRepoFiles } from '../src/util/repo-files.js';
@@ -231,6 +232,23 @@ describe('fs tracing', () => {
     expect(trace.accesses.get(path.join(root, 'dir', 'b.txt'))).toBe('stat');
     expect(trace.untraceable).toEqual([]);
     expect((await import('node:fs')).readFileSync).toBe(original);
+  });
+
+  it('marks a fast-glob walk outside the shared facade as untraceable, and the facade walk as traced', async () => {
+    const root = await makeRepo({ 'src/a.ts': '', 'src/b.ts': '' });
+    const direct = await traceFs(() => fastGlob('**/*.ts', { cwd: path.join(root, 'src') }));
+    expect([...direct.value].sort()).toEqual(['a.ts', 'b.ts']);
+    expect(direct.trace.untraceable).toEqual(['a fast-glob walk outside util/glob.js']);
+
+    const files = new RepoFiles({ root, exclude: EXCLUDE });
+    await files.prepare();
+    const viaFacade = await withRepoFiles(files, () =>
+      // A cwd below the root does not qualify for the shared walk, so this runs fast-glob itself.
+      traceFs(() => fg('**/*.ts', { cwd: path.join(root, 'src'), ignore: EXCLUDE })),
+    );
+    expect([...viaFacade.value].sort()).toEqual(['a.ts', 'b.ts']);
+    expect(viaFacade.trace.untraceable).toEqual([]);
+    expect(files.stats().emulatedGlobs).toBe(0);
   });
 });
 

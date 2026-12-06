@@ -2,9 +2,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import v8 from 'node:v8';
 import fastGlob from 'fast-glob';
 import { compareStrings } from './sort.js';
-import { recordAccess } from './fs-trace.js';
+import { recordAccess, untracedGlobFs } from './fs-trace.js';
 import { createGlobEmulator, type GlobEmulator, type GlobOptions, type GlobSource } from './glob-emulator.js';
 
 /**
@@ -26,8 +27,19 @@ import { createGlobEmulator, type GlobEmulator, type GlobOptions, type GlobSourc
  * lived process (the MCP server, tests) never serves a previous run's files.
  */
 
-/** Chars of file text kept per run. Text past the budget is read again on demand. */
+/** Most chars of file text kept per run. Text past the budget is read again on demand. */
 export const DEFAULT_TEXT_BUDGET = 192 * 1024 * 1024;
+/**
+ * The budget never exceeds this share of the heap limit (counting two bytes a
+ * char, the worst case), so a run under a small `--max-old-space-size` keeps
+ * less text instead of needing more heap than the uncached reader did.
+ */
+const HEAP_SHARE_DIVISOR = 16;
+
+/** The default text budget for this process: {@link DEFAULT_TEXT_BUDGET}, scaled down for a small heap. */
+export function defaultTextBudget(heapLimit: number = v8.getHeapStatistics().heap_size_limit): number {
+  return Math.min(DEFAULT_TEXT_BUDGET, Math.floor(heapLimit / HEAP_SHARE_DIVISOR));
+}
 /** Files longer than this are never kept: they are rare and usually generated. */
 export const MAX_CACHED_TEXT = 4 * 1024 * 1024;
 
@@ -76,7 +88,7 @@ export class RepoFiles {
   constructor(options: RepoFilesOptions) {
     this.root = path.resolve(options.root);
     this.exclude = options.exclude;
-    this.textBudget = options.textBudget ?? DEFAULT_TEXT_BUDGET;
+    this.textBudget = options.textBudget ?? defaultTextBudget();
   }
 
   /**
@@ -175,10 +187,10 @@ export class RepoFiles {
     if (memo !== undefined) return memo;
     const plan = this.emulator?.plan(source, options);
     if (plan !== undefined) {
-      const staticFiles = plan.staticPatterns.length === 0 ? [] : await fastGlob([...plan.staticPatterns], options);
+      const staticFiles = plan.staticPatterns.length === 0 ? [] : await fastGlob([...plan.staticPatterns], ownWalk(options));
       return this.remember(source, options, true, plan.run(staticFiles));
     }
-    return this.remember(source, options, false, await fastGlob(mutable(source), options));
+    return this.remember(source, options, false, await fastGlob(mutable(source), ownWalk(options)));
   }
 
   globSync(source: GlobSource, options: GlobOptions | undefined): string[] {
@@ -186,10 +198,10 @@ export class RepoFiles {
     if (memo !== undefined) return memo;
     const plan = this.emulator?.plan(source, options);
     if (plan !== undefined) {
-      const staticFiles = plan.staticPatterns.length === 0 ? [] : fastGlob.sync([...plan.staticPatterns], options);
+      const staticFiles = plan.staticPatterns.length === 0 ? [] : fastGlob.sync([...plan.staticPatterns], ownWalk(options));
       return this.remember(source, options, true, plan.run(staticFiles));
     }
-    return this.remember(source, options, false, fastGlob.sync(mutable(source), options));
+    return this.remember(source, options, false, fastGlob.sync(mutable(source), ownWalk(options)));
   }
 
   private recall(source: GlobSource, options: GlobOptions | undefined): string[] | undefined {
@@ -220,6 +232,17 @@ export class RepoFiles {
 function memoKey(source: GlobSource, options: GlobOptions | undefined): string | undefined {
   if (options?.fs !== undefined) return undefined;
   return JSON.stringify([source, options ?? {}]);
+}
+
+/**
+ * The same call with fast-glob's own fs functions passed explicitly. The
+ * result is identical (they are the functions fast-glob uses by default); it
+ * tells an active fs trace that this walk is recorded as a glob call, so it is
+ * not an untraceable one (see fs-trace.ts).
+ */
+function ownWalk(options: GlobOptions | undefined): GlobOptions | undefined {
+  if (untracedGlobFs === undefined || options?.fs !== undefined) return options;
+  return { ...options, fs: untracedGlobFs as NonNullable<GlobOptions['fs']> };
 }
 
 function mutable(source: GlobSource): string | string[] {

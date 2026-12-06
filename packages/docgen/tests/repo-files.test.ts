@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import fastGlob from 'fast-glob';
-import { RepoFiles, activeRepoFiles, readRepoText, withRepoFiles } from '../src/util/repo-files.js';
+import { DEFAULT_TEXT_BUDGET, RepoFiles, activeRepoFiles, defaultTextBudget, readRepoText, withRepoFiles } from '../src/util/repo-files.js';
 import { createGlobEmulator } from '../src/util/glob-emulator.js';
 import fg from '../src/util/glob.js';
 import { ALWAYS_EXCLUDE } from '../src/config/schema.js';
@@ -167,6 +167,13 @@ describe('RepoFiles', () => {
     });
     expect(files.stats().keptChars).toBe(4);
     expect(files.stats().textHits).toBe(0);
+  });
+
+  it('scales the default text budget down for a small heap', () => {
+    const mb = 1024 * 1024;
+    expect(defaultTextBudget(4096 * mb)).toBe(DEFAULT_TEXT_BUDGET);
+    expect(defaultTextBudget(384 * mb)).toBe(24 * mb);
+    expect(defaultTextBudget()).toBeLessThanOrEqual(DEFAULT_TEXT_BUDGET);
   });
 
   it('decodes text exactly as fs.readFile with utf8 does, byte order mark included', async () => {

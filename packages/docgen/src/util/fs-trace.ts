@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,9 +22,13 @@ import { fileURLToPath } from 'node:url';
  *
  * What cannot be traced is reported, never ignored: `fs.glob` and watchers
  * mark the trace incomplete and the cache then does not store the result.
- * (fast-glob reads directories through function references it captured when
- * it loaded, so its walks are invisible here; the cache covers those with
- * the run's file-list fingerprint and its own glob records instead.)
+ * fast-glob reads directories through function references it captured when
+ * it loaded (its default fs adapter), so a walk is not seen by the `fs`
+ * wrappers. The run's file view (util/repo-files.ts) records its own globs for
+ * the cache and passes {@link untracedGlobFs} to fast-glob; any other
+ * fast-glob walk during a trace, such as a reader importing `fast-glob`
+ * directly instead of util/glob.js, reaches the adapter and marks the trace
+ * incomplete.
  */
 
 /** How a recorded path must be re-checked. */
@@ -45,6 +49,29 @@ interface Recorder {
 const RANK: Readonly<Record<AccessKind, number>> = { exists: 0, stat: 1, dir: 2, content: 3 };
 
 const recorders = new Set<Recorder>();
+
+/** fast-glob's default fs adapter, which it copies into the settings of every call made without an `fs` option. */
+function loadFastGlobAdapter(): Record<string, unknown> | undefined {
+  try {
+    const settings = createRequire(import.meta.url)('fast-glob/out/settings.js') as { DEFAULT_FILE_SYSTEM_ADAPTER?: unknown };
+    const adapter = settings.DEFAULT_FILE_SYSTEM_ADAPTER;
+    return typeof adapter === 'object' && adapter !== null ? (adapter as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const fastGlobAdapter = loadFastGlobAdapter();
+const FAST_GLOB_FS_CALLS: readonly string[] = ['lstat', 'lstatSync', 'stat', 'statSync', 'readdir', 'readdirSync'];
+
+/**
+ * fast-glob's own fs functions, captured before any trace. Passed as the `fs`
+ * option by the run's file view, whose walks are recorded by the cache as glob
+ * calls, so they do not count as untraceable. Undefined when fast-glob's
+ * adapter cannot be found; then no walk is reported either way, as before.
+ */
+export const untracedGlobFs: Readonly<Record<string, unknown>> | undefined =
+  fastGlobAdapter === undefined ? undefined : Object.freeze({ ...fastGlobAdapter });
 let restore: (() => void) | undefined;
 
 function toAbsolute(target: unknown): string | undefined {
@@ -66,7 +93,9 @@ export function recordAccess(target: string, kind: AccessKind): void {
 }
 
 function recordUntraceable(name: string): void {
-  for (const recorder of recorders) recorder.untraceable.push(name);
+  for (const recorder of recorders) {
+    if (!recorder.untraceable.includes(name)) recorder.untraceable.push(name);
+  }
 }
 
 type AnyFunction = (this: unknown, ...args: unknown[]) => unknown;
@@ -124,6 +153,11 @@ function install(): () => void {
   for (const name of UNTRACEABLE_CALLS) add(wrap(fs, name, () => recordUntraceable(`fs.${name}`)));
   add(wrap(fs.promises, 'glob', () => recordUntraceable('fs.promises.glob')));
   add(wrap(fs.promises, 'watch', () => recordUntraceable('fs.promises.watch')));
+  if (fastGlobAdapter !== undefined) {
+    for (const name of FAST_GLOB_FS_CALLS) {
+      add(wrap(fastGlobAdapter, name, () => recordUntraceable('a fast-glob walk outside util/glob.js')));
+    }
+  }
   syncBuiltinESMExports();
   return () => {
     for (const step of undo.reverse()) step();
