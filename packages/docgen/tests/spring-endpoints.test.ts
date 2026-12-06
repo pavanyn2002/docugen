@@ -185,7 +185,7 @@ describe('analyseSpringFile', () => {
   });
 });
 
-describe('stripJavaComments', async () => {
+describe('stripJavaComments', () => {
   it('keeps line numbers and leaves comment markers inside strings alone', () => {
     const source = 'String a = "http://x"; // gone\n/* a\n b */ int c;';
 
