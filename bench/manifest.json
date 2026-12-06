@@ -101,6 +101,22 @@
           "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
         }
       ]
+    },
+    {
+      "name": "klaw",
+      "url": "https://github.com/Aiven-Open/klaw.git",
+      "commit": "dd6f67acc1b877e29bf7fb6ae78c3bdc25299566",
+      "stack": "Spring Boot (Spring MVC, Spring Security)",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_operations.py", "openapi.yaml"],
+          "measure": ["endpoints"],
+          "endpointFiles": "core/",
+          "$comment": "openapi.yaml (JSON despite the name) is written by springdoc-openapi-maven-plugin from the running server (core/pom.xml) and kept in sync by CI. springdoc documents @RestController and @ResponseBody handlers only; the 75 routes it leaves out are real page routes of plain @Controller classes (TemplateMapController 72, ResourceClientController 2, CoralController 1), so precision is below 1 by design and pinned at the measured 167/242.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.69 }
+        }
+      ]
     }
   ]
 }
