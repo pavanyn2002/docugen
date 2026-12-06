@@ -1,323 +1,312 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry } from '../../types/entries.js';
-import { toPosix } from '../../util/paths.js';
-import { compareStrings } from '../../util/sort.js';
 import { underscore } from '../inflect.js';
-import {
-  RUBY_IGNORE_GLOBS,
-  parseRubyArgs,
-  readRubySource,
-  rubyLiteral,
-  rubyLiteralList,
-  rubyStatements,
-} from '../ruby-source.js';
-import { evaluateRailsRoutes } from './rails-routes.js';
-import type { RailsRoute } from './rails-routes.js';
+import { visitRuby } from '../ruby-ast.js';
+import type { RubyRepo } from '../ruby-repo.js';
+import { constantText, isTrue } from '../ruby-values.js';
+import { ControllerIndex } from './rails-controllers.js';
+import { ROOT_SCOPE, drawOwner, evaluateRailsRoutes, isApplicationOwner } from './rails-routes.js';
+import type { RailsRoute, RailsRouteEvaluation, RailsRouteOptions, RouteScope } from './rails-routes.js';
+import { splitModule } from './rails-route-scope.js';
+import { rubyRouteParams } from './ruby-routes.js';
+import type { RubyRoute } from './ruby-routes.js';
 
 export { evaluateRailsRoutes } from './rails-routes.js';
+export { extractRailsEndpoints } from './ruby.js';
 
 /**
- * Ruby on Rails endpoints.
+ * Ruby on Rails applications.
  *
- * Routes come from `config/routes.rb` (see rails-routes.ts). Each route is then
- * tied to its controller action, and the `before_action` chain that applies to
- * that action — inherited filters included — is listed as middleware, because
+ * Routes come from every `routes.draw` / `append` / `prepend` block in the
+ * repository (config/routes.rb, files it draws, and plugin files that append
+ * to the application's routes); see rails-routes.ts. Engines mounted with
+ * `mount Engine => '/x'` whose routes are in the repository are read at their
+ * mount point. Each route is then tied to its controller action, whose
+ * callback chain (inherited filters included) is listed as middleware, because
  * that chain is where a Rails application declares authentication.
  */
 
-export interface RailsResult {
-  readonly found: boolean;
-  readonly entries: readonly EndpointEntry[];
-  readonly gaps: readonly Gap[];
+export interface RailsMount {
+  readonly route: RailsRoute;
 }
 
-const EMPTY: RailsResult = { found: false, entries: [], gaps: [] };
+export interface RailsAppsResult {
+  readonly found: boolean;
+  readonly routes: readonly RubyRoute[];
+  readonly gaps: readonly Gap[];
+  /** Mounts of something other than an engine in the repository: Grape, Sinatra, ActionCable, gems. */
+  readonly mounts: readonly RailsMount[];
+}
 
-export async function extractRailsEndpoints(args: {
-  root: string;
-  exclude: readonly string[];
-}): Promise<RailsResult> {
-  const routeFiles = (
-    await fg(['config/routes.rb', '**/config/routes.rb'], {
-      cwd: args.root,
-      ignore: [...args.exclude, ...RUBY_IGNORE_GLOBS],
-      onlyFiles: true,
-    })
-  )
-    .map(toPosix)
-    .sort(compareStrings);
+interface DrawSite {
+  readonly file: string;
+  readonly owner: string;
+}
 
-  const entries: EndpointEntry[] = [];
-  const gaps: Gap[] = [];
-  let found = false;
+interface RailsApp {
+  readonly dir: string;
+  readonly files: string[];
+}
 
-  for (const routeFile of [...new Set(routeFiles)]) {
-    const appDir = path.posix.dirname(path.posix.dirname(routeFile));
-    const inApp = (relative: string): string => (appDir === '.' ? relative : `${appDir}/${relative}`);
-    const read = (relative: string): Promise<string | undefined> =>
-      fs.readFile(path.join(args.root, relative), 'utf8').then(
-        (contents) => contents,
-        () => undefined,
-      );
+const DRAWN_DIR = /(?:^|\/)config\/routes\//;
 
-    const contents = await read(routeFile);
-    if (contents === undefined || !/\.routes\.draw\b/.test(contents)) continue;
-    found = true;
+/** `/x/config/routes.rb` → `x`; `plugins/chat/plugin.rb` → `plugins/chat`. */
+function ownerDir(file: string): string {
+  if (/(?:^|\/)config\/routes\.rb$/.test(file)) {
+    const dir = path.posix.dirname(path.posix.dirname(file));
+    return dir;
+  }
+  return path.posix.dirname(file);
+}
 
-    // `draw :admin` reads config/routes/admin.rb. Loaded up front so the
-    // evaluator itself stays synchronous and free of file access.
-    const drawn = new Map<string, { file: string; contents: string }>();
-    const drawnFiles = (
-      await fg([inApp('config/routes/**/*.rb')], { cwd: args.root, ignore: [...args.exclude], onlyFiles: true })
-    )
-      .map(toPosix)
-      .sort(compareStrings);
-    for (const file of drawnFiles) {
-      const text = await read(file);
-      if (text === undefined) continue;
-      const name = file.slice(inApp('config/routes/').length).replace(/\.rb$/, '');
-      drawn.set(name, { file, contents: text });
-    }
+function within(file: string, dir: string): boolean {
+  return dir === '.' || file.startsWith(`${dir}/`);
+}
 
-    const application = (await read(inApp('config/application.rb'))) ?? '';
-    const evaluation = evaluateRailsRoutes(routeFile, contents, {
-      apiOnly: /^\s*config\.api_only\s*=\s*true\b/m.test(readRubySource(application).code),
-      readDrawn: (name) => drawn.get(name),
+export function readRailsApps(repo: RubyRepo): RailsAppsResult {
+  const sites: DrawSite[] = [];
+  for (const file of repo.filesWith('routes')) {
+    if (DRAWN_DIR.test(file) || file.endsWith('config.ru')) continue;
+    visitRuby(repo.parse(file)?.statements ?? [], (node) => {
+      if (node.kind !== 'call') return true;
+      const owner = drawOwner(node);
+      if (owner === undefined) return true;
+      sites.push({ file, owner });
+      return false;
     });
-    gaps.push(...evaluation.gaps);
+  }
+  const routeFiles = sites.filter((site) => /(?:^|\/)config\/routes\.rb$/.test(site.file));
+  if (routeFiles.length === 0) return { found: false, routes: [], gaps: [], mounts: [] };
 
-    const controllers = new ControllerIndex(read, inApp);
-    for (const route of evaluation.routes) {
-      entries.push(await toEntry(route, controllers));
+  // Applications: config/routes.rb files with an application draw block; other files that
+  // append to an application's routes belong to the innermost application around them.
+  const apps = new Map<string, RailsApp>();
+  for (const site of routeFiles) {
+    if (!isApplicationOwner(site.owner)) continue;
+    const dir = ownerDir(site.file);
+    if (!apps.has(dir)) apps.set(dir, { dir, files: [site.file] });
+  }
+  const sortedDirs = (): string[] => [...apps.keys()].sort((a, b) => b.length - a.length);
+  for (const site of sites) {
+    if (!isApplicationOwner(site.owner) || [...apps.values()].some((app) => app.files.includes(site.file))) continue;
+    const dir = sortedDirs().find((candidate) => within(site.file, candidate)) ?? (apps.size === 1 ? [...apps.keys()][0] : undefined);
+    if (dir === undefined) apps.set(ownerDir(site.file), { dir: ownerDir(site.file), files: [site.file] });
+    else apps.get(dir)?.files.push(site.file);
+  }
+
+  const engines = new Map<string, string[]>();
+  for (const site of sites) {
+    if (isApplicationOwner(site.owner)) continue;
+    const files = engines.get(site.owner) ?? [];
+    if (!files.includes(site.file)) files.push(site.file);
+    engines.set(site.owner, files);
+  }
+
+  const reader = new RailsReader(repo, engines);
+  for (const app of [...apps.values()].sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))) reader.readApp(app);
+  reader.readUnmountedEngines();
+  return { found: true, routes: reader.routes, gaps: reader.gaps, mounts: reader.mounts };
+}
+
+class RailsReader {
+  readonly routes: RubyRoute[] = [];
+  readonly gaps: Gap[] = [];
+  readonly mounts: RailsMount[] = [];
+  private readonly mountedEngines = new Set<string>();
+  private readonly controllerIndexes = new Map<string, ControllerIndex>();
+
+  constructor(
+    private readonly repo: RubyRepo,
+    private readonly engines: ReadonlyMap<string, readonly string[]>,
+  ) {}
+
+  readApp(app: RailsApp): void {
+    const apiOnly = this.apiOnly(app.dir);
+    const controllers = this.controllers([app.dir]);
+    for (const file of app.files) {
+      const evaluation = this.evaluate(file, {
+        apiOnly,
+        readDrawn: this.drawnReader(app.dir),
+        constant: (name) => this.repo.constant(name),
+        mountedEngines: new Set(this.engines.keys()),
+      });
+      if (evaluation === undefined) continue;
+      this.take(evaluation.routes, evaluation.gaps, controllers, apiOnly, [app.dir], new Set());
     }
   }
 
-  if (!found) return EMPTY;
+  /** Engines whose routes are in the repository but that nothing mounts: listed without a prefix. */
+  readUnmountedEngines(): void {
+    for (const [engine, files] of [...this.engines].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      if (this.mountedEngines.has(engine)) continue;
+      for (const file of files) {
+        const root = ownerDir(file);
+        // Where the engine is mounted is not known here, so its routes lack that prefix.
+        this.gaps.push({
+          extractor: 'endpoints',
+          kind: 'rails-engine-routes-mount-unknown',
+          message: `${engine}.routes declares an engine's routes; no \`mount ${engine}\` was found, so they are listed without the prefix of their mount point.`,
+          source: { file, line: this.drawLine(file, engine) },
+        });
+        const evaluation = this.evaluate(file, {
+          apiOnly: false,
+          readDrawn: this.drawnReader(root),
+          constant: (name) => this.repo.constant(name),
+          engine: { name: engine, scope: { ...ROOT_SCOPE, resolved: false } },
+        });
+        if (evaluation === undefined) continue;
+        this.take(evaluation.routes, evaluation.gaps, this.controllers([root]), false, [root], new Set([engine]));
+      }
+    }
+  }
 
-  return {
-    found: true,
-    entries: entries.sort(
-      (a, b) =>
-        compareStrings(a.path, b.path) ||
-        compareStrings(a.method, b.method) ||
-        compareStrings(a.source.file, b.source.file) ||
-        (a.source.line ?? 0) - (b.source.line ?? 0),
-    ),
-    gaps: gaps.sort(
-      (a, b) =>
-        compareStrings(a.kind, b.kind) ||
-        compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
-        (a.source?.line ?? 0) - (b.source?.line ?? 0) ||
-        compareStrings(a.message, b.message),
-    ),
-  };
-}
+  private drawLine(file: string, engine: string): number {
+    let line = 1;
+    visitRuby(this.repo.parse(file)?.statements ?? [], (node) => {
+      if (node.kind === 'call' && drawOwner(node) === engine) {
+        line = node.line;
+        return false;
+      }
+      return line === 1;
+    });
+    return line;
+  }
 
-async function toEntry(route: RailsRoute, controllers: ControllerIndex): Promise<EndpointEntry> {
-  const controller = route.controller === undefined ? undefined : await controllers.load(route.controller);
-  const actionLine = route.action === undefined ? undefined : controller?.actions.get(route.action);
-  const filters =
-    controller === undefined || route.action === undefined ? [] : filtersFor(controller.filters, route.action);
+  /** Evaluate one file's draw blocks; its syntax error is reported once. */
+  private evaluate(file: string, options: RailsRouteOptions): RailsRouteEvaluation | undefined {
+    const parsed = this.repo.parse(file);
+    if (parsed === undefined) return undefined;
+    const syntax = this.repo.takeSyntaxGap(file);
+    if (syntax !== undefined) this.gaps.push(syntax);
+    const { syntaxError: _reported, ...clean } = parsed;
+    return evaluateRailsRoutes(file, '', { ...options, parsed: clean });
+  }
 
-  return {
-    id: `endpoint:${route.method}:${route.path}`,
-    source: { file: route.file, line: route.line },
-    extractionMethod: 'regex',
-    certainty: 'low',
-    method: route.method,
-    path: route.path,
-    params: railsParams(route.path),
-    ...(controller === undefined || actionLine === undefined
-      ? {}
-      : { handler: { file: controller.file, line: actionLine } }),
-    middleware: [...new Set([...route.routeGuards, ...filters])],
-    ...(route.resolved ? {} : { finalPathResolved: false }),
-    ...(route.constrained === true ? { requestConstrained: true } : {}),
-  };
+  private take(
+    routes: readonly RailsRoute[],
+    gaps: readonly Gap[],
+    controllers: ControllerIndex,
+    apiOnly: boolean,
+    roots: readonly string[],
+    visiting: ReadonlySet<string>,
+  ): void {
+    this.gaps.push(...gaps);
+    for (const route of routes) {
+      if (route.mount === undefined) {
+        this.routes.push(this.toRoute(route, controllers));
+        continue;
+      }
+      const engine = this.engineFor(route.mount);
+      if (engine === undefined || visiting.has(engine)) {
+        this.mounts.push({ route });
+        continue;
+      }
+      this.readEngine(engine, route, apiOnly, roots, new Set([...visiting, engine]));
+    }
+  }
+
+  /** The engine a mount names, when its routes are drawn in the repository. */
+  private engineFor(target: string): string | undefined {
+    const name = target.replace(/^::/, '');
+    return this.engines.has(name) ? name : undefined;
+  }
+
+  private readEngine(engine: string, mount: RailsRoute, apiOnly: boolean, roots: readonly string[], visiting: ReadonlySet<string>): void {
+    this.mountedEngines.add(engine);
+    const module = this.isolatedNamespace(engine);
+    const scope: RouteScope = {
+      ...ROOT_SCOPE,
+      path: mount.path,
+      modules: module === undefined ? [] : splitModule(module),
+      resolved: mount.resolved,
+      guards: mount.routeGuards,
+      constrained: mount.constrained === true,
+    };
+    for (const file of this.engines.get(engine) ?? []) {
+      const root = ownerDir(file);
+      const engineRoots = [root, ...roots];
+      const evaluation = this.evaluate(file, {
+        apiOnly,
+        readDrawn: this.drawnReader(root),
+        constant: (name) => this.repo.constant(name),
+        engine: { name: engine, scope },
+      });
+      if (evaluation === undefined) continue;
+      this.take(evaluation.routes, evaluation.gaps, this.controllers(engineRoots), apiOnly, engineRoots, visiting);
+    }
+  }
+
+  /** `isolate_namespace Chat` in the engine class: its routes' controllers live under `chat/`. */
+  private isolatedNamespace(engine: string): string | undefined {
+    for (const declaration of this.repo.find(engine)) {
+      for (const statement of declaration.body) {
+        if (statement.kind !== 'call' || statement.name !== 'isolate_namespace') continue;
+        const name = constantText(statement.args[0]);
+        if (name !== undefined) return name.split('::').map((part) => underscore(part)).join('/');
+      }
+    }
+    return undefined;
+  }
+
+  private controllers(roots: readonly string[]): ControllerIndex {
+    const key = roots.join('\u0000');
+    let index = this.controllerIndexes.get(key);
+    if (index === undefined) {
+      index = new ControllerIndex(this.repo, roots);
+      this.controllerIndexes.set(key, index);
+    }
+    return index;
+  }
+
+  private drawnReader(dir: string): (name: string) => { file: string; contents: string } | undefined {
+    const base = dir === '.' ? 'config/routes/' : `${dir}/config/routes/`;
+    return (name) => {
+      const file = `${base}${name}.rb`;
+      const contents = this.repo.text(file);
+      return contents === undefined ? undefined : { file, contents };
+    };
+  }
+
+  /** `config.api_only = true` in config/application.rb. */
+  private apiOnly(dir: string): boolean {
+    const file = dir === '.' ? 'config/application.rb' : `${dir}/config/application.rb`;
+    let apiOnly = false;
+    visitRuby(this.repo.parse(file)?.statements ?? [], (node) => {
+      if (node.kind === 'assign' && /(?:^|\.)config\.api_only$/.test(node.target) && isTrue(node.value)) apiOnly = true;
+      return !apiOnly;
+    });
+    return apiOnly;
+  }
+
+  private toRoute(route: RailsRoute, controllers: ControllerIndex): RubyRoute {
+    const facts = route.controller === undefined || route.action === undefined ? undefined : controllers.action(route.controller, route.action);
+    return {
+      method: route.method,
+      path: route.path,
+      file: route.file,
+      line: route.line,
+      ...(facts?.handler === undefined ? {} : { handler: facts.handler }),
+      guards: [...route.routeGuards, ...(facts?.middleware ?? [])],
+      resolved: route.resolved,
+      ...(route.constrained === true ? { constrained: true } : {}),
+      ...(facts?.requestShape === undefined
+        ? {}
+        : { requestShape: { name: facts.requestShape.name, kind: 'strong-params', source: facts.requestShape.source } }),
+    };
+  }
 }
 
 /** `:id`, `*path`, and the optional `(/:locale)` form. */
 export function railsParams(routePath: string): readonly string[] {
-  return [...routePath.matchAll(/[:*]([A-Za-z_]\w*)/g)].map((match) => match[1] as string);
+  return rubyRouteParams(routePath);
 }
 
-interface Filter {
-  readonly kind: 'add' | 'skip';
-  readonly name: string;
-  readonly only?: readonly string[];
-  readonly except?: readonly string[];
-  /** `if:` / `unless:`, or an `only:` that is not a literal list. */
-  readonly conditional: boolean;
-}
-
-interface Controller {
-  readonly file: string;
-  readonly actions: ReadonlyMap<string, number>;
-  /** Filters in the order Rails runs them: superclass first, then this class. */
-  readonly filters: readonly Filter[];
-}
-
-function filtersFor(filters: readonly Filter[], action: string): readonly string[] {
-  const active: string[] = [];
-  const remove = (name: string): void => {
-    for (let index = active.length - 1; index >= 0; index -= 1) {
-      if (active[index] === name || active[index] === `${name} (conditional)`) active.splice(index, 1);
-    }
+/** Message for a mount whose application is not read. */
+export function mountedEngineGap(route: RailsRoute): Gap {
+  return {
+    extractor: 'endpoints',
+    kind: 'rails-mounted-engine-not-extracted',
+    message: `\`mount ${route.mount ?? ''}\` at ${route.path} mounts an engine or Rack application whose routes are defined outside this repository (or are not readable), so only the mount point is documented.`,
+    source: { file: route.file, line: route.line },
   };
-
-  for (const filter of filters) {
-    const applies =
-      (filter.only === undefined || filter.only.includes(action)) &&
-      (filter.except === undefined || !filter.except.includes(action));
-
-    if (filter.kind === 'skip') {
-      // A conditional skip may or may not remove the filter; it is left in place.
-      if (applies && !filter.conditional) remove(filter.name);
-      continue;
-    }
-
-    // Declaring a callback again under the same name replaces the earlier
-    // declaration, options included. So a subclass that writes
-    // `before_action :authenticate_user!, except: [:index]` un-guards `index`
-    // even though its superclass guards every action.
-    remove(filter.name);
-    if (applies) active.push(filter.conditional ? `${filter.name} (conditional)` : filter.name);
-  }
-  return [...new Set(active)];
-}
-
-const FILTER_CALL =
-  /^(before_action|prepend_before_action|append_before_action|before_filter|skip_before_action|skip_before_filter)\b([\s\S]*)$/;
-
-class ControllerIndex {
-  private readonly cache = new Map<string, Promise<Controller | undefined>>();
-
-  constructor(
-    private readonly read: (relative: string) => Promise<string | undefined>,
-    private readonly inApp: (relative: string) => string,
-  ) {}
-
-  /** Load `admin/reports` from app/controllers/admin/reports_controller.rb. */
-  load(controllerPath: string): Promise<Controller | undefined> {
-    return this.loadFile(this.inApp(`app/controllers/${controllerPath}_controller.rb`), new Set());
-  }
-
-  private loadFile(file: string, visiting: ReadonlySet<string>): Promise<Controller | undefined> {
-    const cached = this.cache.get(file);
-    if (cached !== undefined) return cached;
-    const loading = this.parse(file, visiting);
-    this.cache.set(file, loading);
-    return loading;
-  }
-
-  private async parse(file: string, visiting: ReadonlySet<string>): Promise<Controller | undefined> {
-    if (visiting.has(file)) return undefined;
-    const contents = await this.read(file);
-    if (contents === undefined) return undefined;
-    const next = new Set([...visiting, file]);
-
-    const source = readRubySource(contents);
-    const actions = new Map<string, number>();
-    const own: Filter[] = [];
-    const inherited: Filter[] = [];
-
-    for (const statement of rubyStatements(source)) {
-      const def = /^def\s+([a-z_]\w*[?!]?)/.exec(statement.masked);
-      if (def?.[1] !== undefined && !actions.has(def[1])) {
-        actions.set(def[1], statement.line);
-        continue;
-      }
-
-      const superclass = /^class\s+[\w:]+\s*<\s*([\w:]+)/.exec(statement.masked)?.[1];
-      if (superclass !== undefined) {
-        const parent = await this.resolveClass(superclass, file, next);
-        if (parent !== undefined) inherited.push(...parent.filters);
-        continue;
-      }
-
-      // A concern's `included do before_action ... end` runs in the including class.
-      const included = /^include\s+([\w:]+)\s*$/.exec(statement.masked)?.[1];
-      if (included !== undefined) {
-        const concern = await this.loadFile(
-          this.inApp(`app/controllers/concerns/${modulePath(included)}.rb`),
-          next,
-        );
-        if (concern !== undefined) own.push(...concern.filters);
-        continue;
-      }
-
-      const filter = FILTER_CALL.exec(statement.code);
-      if (filter !== null) own.push(...readFilters(filter[1] as string, filter[2] as string));
-    }
-
-    return { file, actions, filters: [...inherited, ...own] };
-  }
-
-  /** `Api::BaseController` -> app/controllers/api/base_controller.rb, tried in the current namespace first. */
-  private async resolveClass(
-    className: string,
-    fromFile: string,
-    visiting: ReadonlySet<string>,
-  ): Promise<Controller | undefined> {
-    const root = this.inApp('app/controllers/');
-    const relative = modulePath(className);
-    const candidates: string[] = [];
-    if (!className.includes('::') && fromFile.startsWith(root)) {
-      let dir = path.posix.dirname(fromFile.slice(root.length));
-      while (dir !== '.' && dir !== '') {
-        candidates.push(`${root}${dir}/${relative}.rb`);
-        dir = path.posix.dirname(dir);
-      }
-    }
-    candidates.push(`${root}${relative}.rb`);
-
-    for (const candidate of candidates) {
-      if (candidate === fromFile) continue;
-      const loaded = await this.loadFile(candidate, visiting);
-      if (loaded !== undefined) return loaded;
-    }
-    return undefined;
-  }
-}
-
-function modulePath(className: string): string {
-  return className
-    .replace(/^::/, '')
-    .split('::')
-    .map((part) => underscore(part))
-    .join('/');
-}
-
-function readFilters(call: string, argumentCode: string): readonly Filter[] {
-  const args = parseRubyArgs(argumentCode.trim().replace(/^\(([\s\S]*)\)$/, '$1'));
-  const kind: Filter['kind'] = call.startsWith('skip_') ? 'skip' : 'add';
-
-  const list = (key: string): { values?: readonly string[]; computed: boolean } => {
-    const written = args.options.get(key);
-    if (written === undefined) return { computed: false };
-    const values = rubyLiteralList(written);
-    return values === undefined ? { computed: true } : { values, computed: false };
-  };
-  const only = list('only');
-  const except = list('except');
-  const conditional =
-    only.computed || except.computed || args.options.has('if') || args.options.has('unless');
-
-  const filters: Filter[] = [];
-  for (const positional of args.positional) {
-    const name = rubyLiteral(positional);
-    // A block or lambda filter has no name to report.
-    if (name === undefined) continue;
-    filters.push({
-      kind,
-      name,
-      ...(only.values === undefined ? {} : { only: only.values }),
-      ...(except.values === undefined ? {} : { except: except.values }),
-      conditional,
-    });
-  }
-  return filters;
 }

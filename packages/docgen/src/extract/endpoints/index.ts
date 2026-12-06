@@ -16,7 +16,7 @@ import { extractGoEndpoints } from './go-http.js';
 import { extractFastifyEndpoints } from './fastify.js';
 import { extractKoaEndpoints } from './koa.js';
 import { extractHonoEndpoints } from './hono.js';
-import { extractRailsEndpoints } from './rails.js';
+import { extractRubyEndpoints } from './ruby.js';
 import { extractLaravelEndpoints } from './laravel.js';
 import { extractAspNetEndpoints } from './aspnet.js';
 import { extractTrpcEndpoints } from './trpc.js';
@@ -103,8 +103,15 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...result.gaps);
     }
 
+    // Rails, Grape, Sinatra and ActionCable are read together: they mount one another.
+    const ruby = await extractRubyEndpoints({ root: context.root, exclude });
+    if (ruby.found) {
+      detected.push(...ruby.frameworks);
+      entries.push(...withOwnership(ruby.entries, 'rails', workspaces));
+      gaps.push(...ruby.gaps);
+    }
+
     for (const [kind, extractOther] of [
-      ['rails', extractRailsEndpoints],
       ['laravel', extractLaravelEndpoints],
       ['aspnet', extractAspNetEndpoints],
     ] as const) {
@@ -175,7 +182,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'endpoints',
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
-              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
+              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails, Grape, Sinatra or Laravel ' +
               'route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
           ),
         ],
