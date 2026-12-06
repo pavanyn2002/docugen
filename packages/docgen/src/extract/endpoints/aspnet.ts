@@ -16,6 +16,8 @@ import { isHub } from './aspnet-signalr.js';
 import { readCsFile } from './aspnet-syntax.js';
 import type { CsExpr, CsFile, CsFunction, CsType } from './aspnet-syntax.js';
 import { visitExpressions, visitStatementExpressions } from './aspnet-values.js';
+import { PROJECT_FILE_GLOBS } from '../schema/efcore-projects.js';
+import { fillCSharpShapes } from '../shapes/csharp.js';
 
 /**
  * ASP.NET Core endpoints: controllers, minimal APIs, SignalR hubs and gRPC
@@ -204,5 +206,24 @@ export async function extractAspNetEndpoints(args: { root: string; exclude: read
     }
   }
   await loadAspNetGrammar();
-  return analyseAspNetSources(contents);
+  const result = analyseAspNetSources(contents);
+  if (!result.found) return result;
+  // Request / response shapes get their fields from the types they name (shapes/csharp.ts).
+  return { ...result, entries: fillCSharpShapes(result.entries, { sources: contents, projectFiles: await readProjectFiles(args) }) };
+}
+
+/** `.csproj` and `Directory.Build.props` contents: they set the nullable context shapes are read in. */
+async function readProjectFiles(args: { root: string; exclude: readonly string[] }): Promise<Map<string, string>> {
+  const files = (await fg([...PROJECT_FILE_GLOBS], { cwd: args.root, ignore: [...args.exclude, ...CSHARP_IGNORE_GLOBS], onlyFiles: true }))
+    .map(toPosix)
+    .sort(compareStrings);
+  const out = new Map<string, string>();
+  for (const relative of files) {
+    try {
+      out.set(relative, await fs.readFile(path.join(args.root, relative), 'utf8'));
+    } catch {
+      continue;
+    }
+  }
+  return out;
 }
