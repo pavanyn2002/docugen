@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyseSpringFile, extractSpringEndpoints } from '../src/extract/endpoints/spring.js';
 import type { SpringResult } from '../src/extract/endpoints/spring.js';
-import { stripJavaComments } from '../src/extract/java-source.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(TEST_DIR, 'fixtures', 'spring-app');
@@ -182,19 +181,6 @@ describe('analyseSpringFile', () => {
     expect(functional.gaps).toEqual([]);
     expect(routes(jaxrs)).toEqual(['GET /things']);
     expect(jaxrs.gaps).toEqual([]);
-  });
-});
-
-describe('stripJavaComments', () => {
-  it('keeps line numbers and leaves comment markers inside strings alone', () => {
-    const source = 'String a = "http://x"; // gone\n/* a\n b */ int c;';
-
-    const stripped = stripJavaComments(source);
-
-    expect(stripped.split('\n')).toHaveLength(3);
-    expect(stripped).toContain('"http://x"');
-    expect(stripped).not.toContain('gone');
-    expect(stripped).toContain('int c;');
   });
 });
 

@@ -3,7 +3,6 @@ import { loadGrammar } from '../src/parse/tree-sitter.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyseGoFile, extractGoEndpoints } from '../src/extract/endpoints/go-http.js';
-import { maskGoStrings, stripGoComments } from '../src/extract/go-source.js';
 import type { EndpointEntry } from '../src/types/entries.js';
 
 // The Go reader parses with tree-sitter; the grammar loads once, asynchronously.
@@ -15,30 +14,6 @@ const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixture
 
 const find = (entries: readonly EndpointEntry[], method: string, routePath: string): EndpointEntry | undefined =>
   entries.find((entry) => entry.method === method && entry.path === routePath);
-
-describe('Go source helpers', () => {
-  it('strips comments but keeps strings and line numbers intact', () => {
-    // Arrange
-    const source = 'a := "http://x" // gone\n/* b\n c */ d := `raw // kept`\n';
-
-    // Act
-    const stripped = stripGoComments(source);
-
-    // Assert
-    expect(stripped.split('\n')).toHaveLength(source.split('\n').length);
-    expect(stripped).toContain('"http://x"');
-    expect(stripped).toContain('`raw // kept`');
-    expect(stripped).not.toContain('gone');
-    expect(stripped).not.toContain(' b');
-  });
-
-  it('masks string contents without moving any offset', () => {
-    const source = 'x.GET("/a(b", h)';
-    const masked = maskGoStrings(source);
-    expect(masked).toHaveLength(source.length);
-    expect(masked).not.toContain('(b');
-  });
-});
 
 describe('Gin endpoint extraction', () => {
   it('reports gin as the framework and finds routes', async () => {

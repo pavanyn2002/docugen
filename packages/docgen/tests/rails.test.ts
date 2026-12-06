@@ -6,7 +6,6 @@ import { evaluateRailsRoutes, extractRailsEndpoints } from '../src/extract/endpo
 import { resolveDuplicates } from '../src/extract/endpoints/index.js';
 import { parseRailsSchema, railsSchemaProvider } from '../src/extract/schema/rails-schema.js';
 import { extractRailsJobs } from '../src/extract/jobs/rails-jobs.js';
-import { readRubySource, rubyLiteral, rubyLiteralList } from '../src/extract/ruby-source.js';
 import { pluralize, singularize } from '../src/extract/inflect.js';
 import { loadRubyGrammar } from '../src/extract/ruby-ast.js';
 
@@ -21,26 +20,7 @@ const routesOf = (body: string, apiOnly = false): readonly string[] =>
     .routes.map((route) => `${route.method} ${route.path}`)
     .sort();
 
-describe('Ruby source helpers', () => {
-  it('blanks comments and heredoc bodies but keeps line count', () => {
-    const source = readRubySource("get 'a' # get 'b'\nx = <<~TEXT\n  get 'c'\nTEXT\nget 'd'\n");
-    expect(source.code.split('\n')).toHaveLength(6);
-    expect(source.code).not.toContain("'b'");
-    expect(source.code).not.toContain("'c'");
-    expect(source.code).toContain("'d'");
-  });
-
-  it('does not treat a hash inside a string as a comment', () => {
-    expect(readRubySource("get 'a#b', to: 'c#d'").code).toContain("'c#d'");
-  });
-
-  it('refuses to read an interpolated string as a literal', () => {
-    expect(rubyLiteral('"webhooks/#{env}"')).toBeUndefined();
-    expect(rubyLiteral(':feed')).toBe('feed');
-    expect(rubyLiteralList('%i[index show]')).toEqual(['index', 'show']);
-    expect(rubyLiteralList('[:a, compute]')).toBeUndefined();
-  });
-
+describe('Rails inflection', () => {
   it('inflects the way Rails does for ordinary nouns', () => {
     expect(['articles', 'categories', 'addresses', 'statuses', 'people', 'news'].map(singularize)).toEqual([
       'article',
@@ -401,12 +381,6 @@ describe('Ruby regex literals', () => {
     ]);
   });
 
-  it('does not read a division as a regex', () => {
-    const source = readRubySource("x = total / 2 # half\ny = a/b\nget '/z', to: 'a#b'\n");
-    expect(source.code).not.toContain('half');
-    expect(source.masked).toContain('total / 2');
-    expect(source.code).toContain("'/z'");
-  });
 });
 
 describe('Rails routes declared in loops and with_options', () => {

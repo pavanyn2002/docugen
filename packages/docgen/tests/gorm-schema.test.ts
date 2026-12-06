@@ -2,8 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { loadGrammar } from '../src/parse/tree-sitter.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGormSchema, gormProvider, gormTableName, parseGormStructs } from '../src/extract/schema/gorm.js';
-import { goSnakeCase } from '../src/extract/go-source.js';
+import { buildGormSchema, goSnakeCase, gormProvider, gormTableName, parseGormStructs } from '../src/extract/schema/gorm.js';
 import type { SchemaEntry } from '../src/types/entries.js';
 
 // parseGormStructs reads the Go syntax tree synchronously.
