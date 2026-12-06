@@ -11,6 +11,7 @@ import type { JvmFile } from './jvm/model.js';
 import { buildModuleScope, SINGLE_MODULE } from './jvm/modules.js';
 import type { BuildFile } from './jvm/modules.js';
 import { loadJvmGrammars, parseJvmFile } from './jvm/parse.js';
+import { fillJvmShapes } from '../shapes/jvm.js';
 
 export { springParams } from './jvm/common.js';
 
@@ -136,9 +137,11 @@ export async function extractSpringEndpoints(args: { root: string; exclude: read
   const analysis = analyseJvm([...parsed.values()], modules);
   if (analysis.entries.length === 0 && analysis.gaps.length === 0 && gaps.length === 0) return EMPTY;
   const extra = analysis.entries.length > 0 ? await contextPathGaps(args) : [];
+  // Request / response shapes get their fields from the declarations they name (shapes/jvm.ts).
+  const entries = fillJvmShapes(analysis.entries, { contents, declaredIn, scopeOf: (file) => parsed.get(file) });
   return {
     found: true,
-    entries: analysis.entries,
+    entries,
     gaps: [...gaps, ...analysis.gaps, ...extra],
     frameworks: analysis.frameworks,
   };
