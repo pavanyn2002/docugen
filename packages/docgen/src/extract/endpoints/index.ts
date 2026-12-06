@@ -28,6 +28,7 @@ import { extractJsRealtime } from './realtime-js.js';
 import { extractPythonRealtime } from './python-realtime.js';
 import { extractGrpc } from '../proto/index.js';
 import { buildGrpcEndpoints } from '../proto/endpoints.js';
+import { resolveEndpointShapes } from '../shapes/index.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { findWorkspaces } from '../../detect/workspaces.js';
@@ -244,19 +245,21 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       expressOwnership: express.sourceOwnership,
     });
     if (crossCheck.specFound) detected.push('openapi-spec');
+    // Fields of the request and response shapes the readers named (src/extract/shapes).
+    const shaped = await resolveEndpointShapes({ root: context.root, exclude, entries: [...crossCheck.annotated, ...persistent, ...operations] });
 
     return {
       extractor: 'endpoints',
       applicable: true,
       detected: [...detected].sort(),
-      entries: [...crossCheck.annotated, ...persistent, ...operations].sort(
+      entries: [...shaped.entries].sort(
         (a, b) =>
           compareStrings(a.workspace ?? '', b.workspace ?? '') ||
           compareStrings(a.application ?? '', b.application ?? '') ||
           compareStrings(a.path, b.path) || compareStrings(a.method, b.method) ||
           compareStrings(a.id, b.id),
       ),
-      gaps: [...gaps, ...duplicateGaps, ...gateway.gaps, ...crossCheck.gaps].sort(
+      gaps: [...gaps, ...duplicateGaps, ...gateway.gaps, ...crossCheck.gaps, ...shaped.gaps].sort(
         (a, b) =>
           compareStrings(a.kind, b.kind) ||
           compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
@@ -267,6 +270,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       skips,
       ...(crossCheck.summary === undefined ? {} : { openapi: crossCheck.summary }),
       ...(gateway.summary.length === 0 ? {} : { gateways: gateway.summary }),
+      ...(shaped.shapes.length === 0 ? {} : { shapes: shaped.shapes }),
       durationMs: Date.now() - startedAt,
     };
   },
