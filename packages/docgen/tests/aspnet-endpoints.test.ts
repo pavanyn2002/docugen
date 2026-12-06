@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyseAspNetSources, extractAspNetEndpoints, loadAspNetGrammar } from '../src/extract/endpoints/aspnet.js';
 import type { AspNetResult } from '../src/extract/endpoints/aspnet.js';
-import { readCSharpSource } from '../src/extract/csharp-source.js';
 
 const NL = String.fromCharCode(10);
 
@@ -100,35 +99,6 @@ describe('minimal API handler attributes', () => {
     });
     expect(find(result, 'GET', '/reports')?.middleware).toEqual(['Authorize(Policy = "reports")']);
     expect(find(result, 'GET', '/plain')?.middleware).toEqual([]);
-  });
-});
-
-describe('C# source lexing', () => {
-  it('blanks comments and string contents without moving any offset', () => {
-    const text = 'var a = "x // y"; // gone\n/* [HttpGet] */ var b = @"multi\n""line";\nvar c = $"{a}";';
-    const source = readCSharpSource('a.cs', text);
-
-    expect(source.code.length).toBe(text.length);
-    expect(source.masked.length).toBe(text.length);
-    expect(source.code).not.toContain('gone');
-    expect(source.code).not.toContain('HttpGet');
-    expect(source.code).toContain('x // y');
-    expect(source.masked).not.toContain('x // y');
-    expect(source.lineAt(text.indexOf('var c'))).toBe(4);
-  });
-
-  it('reads attribute lists but not indexers or collection expressions', () => {
-    const source = readCSharpSource(
-      'a.cs',
-      'class A {\n  [HttpGet("x"), Authorize]\n  public int M(int[] xs) { var y = xs[0]; int[] z = [1, 2]; return y; }\n}',
-    );
-    expect(source.attributes.map((attribute) => attribute.name)).toEqual(['HttpGet', 'Authorize']);
-    expect(source.attributes[0]?.args).toBe('"x"');
-  });
-
-  it('survives a raw string literal that contains quotes and brackets', () => {
-    const source = readCSharpSource('a.cs', 'var s = """\n  [HttpGet("no")] "quoted"\n  """;\n[Route("yes")] class A {}');
-    expect(source.attributes.map((attribute) => attribute.name)).toEqual(['Route']);
   });
 });
 

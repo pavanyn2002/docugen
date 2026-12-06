@@ -6,7 +6,7 @@ import type { EndpointEntry } from '../../types/entries.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
-import { CSHARP_IGNORE_GLOBS } from '../csharp-source.js';
+import { CSHARP_TREE_IGNORE_GLOBS } from '../csharp-tree.js';
 import { isAuthorizationLabel, readAuthorization } from './aspnet-auth.js';
 import { analyseControllers } from './aspnet-controllers.js';
 import { analyseMinimalApis } from './aspnet-minimal.js';
@@ -183,7 +183,7 @@ export async function extractAspNetEndpoints(args: { root: string; exclude: read
   const files = (
     await fg(['**/*.cs', '**/*.proto', '**/*.csproj'], {
       cwd: args.root,
-      ignore: [...args.exclude, ...CSHARP_IGNORE_GLOBS],
+      ignore: [...args.exclude, ...CSHARP_TREE_IGNORE_GLOBS],
       onlyFiles: true,
     })
   )
