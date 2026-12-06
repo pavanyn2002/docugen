@@ -24,10 +24,12 @@ It needs network access for the first clone of each repository, plus `git` and
 | `fastapi-routes` | `truth/fastapi_routes.py`: walks the app's syntax tree through every `include_router`, evaluating prefixes and carrying `dependencies=` (including guards that router subclasses add in their constructor) | `snapshot.json` endpoints | precision, recall, exact guard sets |
 | `sqlalchemy-columns` | `truth/sqlalchemy_columns.py`: every `__tablename__` class and its `Column`/`mapped_column` attributes, following mixins | `snapshot.json` tables | table recall, column precision and recall |
 | `openapi-operations` | `truth/openapi_operations.py`: the OpenAPI document the project generates from its running server | `snapshot.json` endpoints under `endpointFiles` | precision, recall |
+| `go-swag-routes` | `truth/go_swag_routes.py`: the swag `// @Router /path [method]` comments above Go handlers, read as text; registration happens elsewhere, through the router's own calls | `snapshot.json` endpoints under `endpointFiles` | precision, recall |
 
 **Precision** is the share of extracted items that are in the truth. **Recall**
 is the share of truth items that were extracted. Paths are compared with
-parameter names erased (`/albums/:id` and `/albums/{id}` match).
+parameter names erased (`/albums/:id`, `/albums/{id}` and `/albums/{id:[0-9]+}`
+match, and so do a named catch-all `/files/*path` and `/files/{path}`).
 
 ## Safety
 

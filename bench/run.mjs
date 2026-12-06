@@ -66,7 +66,13 @@ function truth(check, dir) {
   return JSON.parse(run('python3', argv, here));
 }
 
-const normalisePath = (value) => value.replace(/:(\w+)\??/g, '{}').replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '') || '/';
+// `{name:pattern}` first (gorilla/mux, chi, ASP.NET constraints; the pattern may hold `:` and
+// one level of braces), then `:name` and `*name` (a named catch-all) segments, then any remaining `{name}`.
+const normalisePath = (value) => value
+  .replace(/\{\w+:(?:[^{}]|\{[^{}]*\})*\}/g, '{}')
+  .replace(/[:*](\w+)\??/g, '{}')
+  .replace(/\{[^}]+\}/g, '{}')
+  .replace(/\/+$/, '') || '/';
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
 function measureEndpoints(snapshot, expected, check) {
