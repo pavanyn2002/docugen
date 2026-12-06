@@ -7,6 +7,7 @@ import { JS_TEST_SOURCE_GLOBS, JVM_TEST_GLOBS, PYTHON_TEST_GLOBS } from '../test
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import type { GatewayRegistration, GrpcImplementation } from './implementation.js';
+import { declaresGrpc } from './manifests.js';
 import { loadProtoModel } from './model.js';
 import type { ProtoModel } from './model.js';
 import { goModules, scanGoServers } from './servers-go.js';
@@ -30,6 +31,38 @@ export interface GrpcExtraction {
   readonly gaps: readonly Gap[];
 }
 
+/**
+ * A gRPC API configuration file (`type: google.api.Service`) can add HTTP
+ * rules to rpcs from outside the `.proto` (grpc-gateway's
+ * `grpc_api_configuration`, Cloud Endpoints, ESPv2). docgen does not read
+ * it, so a file with `http:` rules is reported instead of silently missing
+ * the routes it adds.
+ */
+async function serviceConfigGaps(root: string, ignore: readonly string[]): Promise<readonly Gap[]> {
+  const files = (await fg(['**/*.yaml', '**/*.yml'], { cwd: root, ignore: [...ignore], onlyFiles: true }))
+    .map(toPosix)
+    .sort(compareStrings);
+  const gaps: Gap[] = [];
+  for (const file of files) {
+    let text: string;
+    try {
+      text = await fs.readFile(path.join(root, file), 'utf8');
+    } catch {
+      continue;
+    }
+    if (!/^type:\s*google\.api\.Service\s*$/m.test(text) || !/^http:\s*$/m.test(text)) continue;
+    gaps.push({
+      extractor: 'endpoints',
+      kind: 'grpc-service-config-not-read',
+      message:
+        `${file} is a gRPC API configuration (google.api.Service) with HTTP rules. docgen reads HTTP bindings only from ` +
+        'google.api.http options in .proto files, so the routes this file adds are not documented.',
+      source: { file, line: (text.slice(0, text.search(/^http:/m)).match(/\n/g)?.length ?? 0) + 1 },
+    });
+  }
+  return gaps;
+}
+
 /** `.proto` files in test directories are fixtures, not the repository's contract. */
 const PROTO_TEST_GLOBS = ['**/test/**', '**/tests/**', '**/testdata/**', '**/__tests__/**', '**/fixtures/**'];
 
@@ -37,6 +70,11 @@ const SOURCE_GLOBS = ['**/*.go', '**/go.mod', '**/*.py', '**/*.java', '**/*.kt',
 
 export async function extractGrpc(args: { root: string; exclude: readonly string[] }): Promise<GrpcExtraction> {
   const model = await loadProtoModel(args.root, [...args.exclude, ...PROTO_TEST_GLOBS]);
+  // With no .proto file and no gRPC library declared there is no server to find,
+  // so the source files are not read at all.
+  if (model.files.length === 0 && !(await declaresGrpc(args.root, args.exclude))) {
+    return { found: false, model, implementations: [], gateways: [], gaps: [] };
+  }
   const gaps: Gap[] = [];
   for (const file of model.files) {
     for (const error of file.errors) {
@@ -50,6 +88,7 @@ export async function extractGrpc(args: { root: string; exclude: readonly string
       });
     }
   }
+  if (model.files.length > 0) gaps.push(...(await serviceConfigGaps(args.root, [...args.exclude, ...PROTO_TEST_GLOBS])));
 
   const files = (await fg(SOURCE_GLOBS, {
     cwd: args.root,
@@ -107,7 +146,7 @@ export async function extractGrpc(args: { root: string; exclude: readonly string
   ];
   const ownServices = model.services.some((service) => !model.foreign.has(service.file));
   return {
-    found: ownServices || implementations.length > 0 || gaps.length > 0,
+    found: ownServices || implementations.length > 0 || gaps.some((gap) => gap.kind !== 'grpc-service-config-not-read'),
     model,
     implementations,
     gateways: goScan.gateways,

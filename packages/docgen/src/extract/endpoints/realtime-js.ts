@@ -6,6 +6,7 @@ import type { EndpointEntry } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
+import { npmDependencies } from '../proto/manifests.js';
 import { readNestGateways } from './nest-gateways.js';
 import type { SourceText } from './nest-gateways.js';
 import { readSocketIo } from './socketio.js';
@@ -27,13 +28,24 @@ export interface RealtimeResult {
   readonly servers: { readonly entries: readonly EndpointEntry[]; readonly gaps: readonly Gap[] };
 }
 
-const MENTIONS = /@WebSocketGateway|useWebSocketAdapter|socket\.io|['"]ws['"]|uWebSockets\.js|express-ws|\bsocket\b/;
+const REALTIME_PACKAGES = [
+  'socket.io', 'ws', 'uWebSockets.js', 'express-ws',
+  '@nestjs/websockets', '@nestjs/platform-ws', '@nestjs/platform-socket.io',
+];
+
+const MENTIONS =/@WebSocketGateway|useWebSocketAdapter|socket\.io|['"]ws['"]|uWebSockets\.js|express-ws|\bsocket\b/;
 
 export async function extractJsRealtime(args: {
   root: string;
   exclude: readonly string[];
   workspaces: readonly string[];
 }): Promise<RealtimeResult> {
+  // A repository whose package.json files declare none of the libraries has no
+  // server of theirs; one without any package.json is scanned anyway.
+  const npm = await npmDependencies(args.root, args.exclude);
+  if (npm.manifests > 0 && !REALTIME_PACKAGES.some((name) => npm.names.has(name))) {
+    return { found: false, nest: { entries: [], gaps: [] }, servers: { entries: [], gaps: [] } };
+  }
   const files = (await fg(['**/*.{ts,tsx,js,mjs,cjs}'], {
     cwd: args.root,
     ignore: [...args.exclude, ...JS_TEST_SOURCE_GLOBS, '**/*.d.ts'],
@@ -51,7 +63,7 @@ export async function extractJsRealtime(args: {
   }
   const scopeOf = (file: string): string =>
     [...args.workspaces].filter((dir) => dir === '' || file.startsWith(`${dir}/`)).sort((a, b) => b.length - a.length)[0] ?? '';
-  const nest = readNestGateways(sources);
+  const nest = readNestGateways(sources, scopeOf);
   const socketIo = readSocketIo(sources, scopeOf);
   const ws = readWsServers(sources);
   const servers = { entries: [...socketIo.entries, ...ws.entries], gaps: [...socketIo.gaps, ...ws.gaps] };

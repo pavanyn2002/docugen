@@ -17,6 +17,7 @@ export interface PythonSource {
   readonly text: string;
 }
 
+const GENERATED = /_pb2(?:_grpc)?\.pyi?$/;
 const REGISTRATION = /(?:\b(\w+)\.)?\badd_(\w+)Servicer_to_server\s*\(/g;
 
 /** Local name → module name of `*_pb2_grpc` imports. */
@@ -84,13 +85,16 @@ export function scanPythonServers(sources: readonly PythonSource[]): readonly Gr
 
   const implementations: GrpcImplementation[] = [];
   for (const file of parsed) {
+    // grpcio-tools output defines `add_XServicer_to_server`; it registers nothing.
+    if (GENERATED.test(file.file)) continue;
     for (const match of file.code.matchAll(REGISTRATION)) {
       const offset = match.index ?? 0;
+      if (/\bdef\s+$/.test(file.code.slice(file.code.lastIndexOf('\n', offset) + 1, offset))) continue;
       const args = splitArguments(bracketed(file.code, offset + match[0].length - 1) ?? '');
       if (args.length < 2) continue;
       const service = match[2] as string;
       const module = match[1] === undefined ? file.modules.get(`add_${service}Servicer_to_server`) : file.modules.get(match[1]);
-      const className = /^(\w+)\s*\(/.exec(args[0] as string)?.[1];
+      const className = servicerClass(file.code, (args[0] as string).trim());
       const candidates = className === undefined ? [] : file.classes.has(className)
         ? [file.classes.get(className) as PythonClass]
         : allClasses.get(className) ?? [];
@@ -106,6 +110,20 @@ export function scanPythonServers(sources: readonly PythonSource[]): readonly Gr
     }
   }
   return implementations;
+}
+
+/**
+ * The class of the servicer argument: `Greeter()` directly, or a variable the
+ * file assigns from one class only (`service = Greeter()`). A variable assigned
+ * from two classes (a dummy mode, say) is left unresolved.
+ */
+function servicerClass(code: string, argument: string): string | undefined {
+  const direct = /^(\w+)\s*\(/.exec(argument)?.[1];
+  if (direct !== undefined || !/^\w+$/.test(argument)) return direct;
+  // Every assignment must be a plain `Class(...)` call of the same class.
+  const assigned = new Set([...code.matchAll(new RegExp(`^[ \\t]*${argument}[ \\t]*=(?!=)[ \\t]*(.*)$`, 'gm'))]
+    .map((match) => /^(\w+)[ \t]*\(/.exec(match[1] as string)?.[1] ?? '\u0000'));
+  return assigned.size === 1 && !assigned.has('\u0000') ? [...assigned][0] : undefined;
 }
 
 /** `server = grpc.server(..., interceptors=[AuthInterceptor(), log])` → `AuthInterceptor()`, `log`. */

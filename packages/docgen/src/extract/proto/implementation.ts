@@ -49,15 +49,6 @@ export interface GatewayRegistration {
   readonly site: SourceRef & { readonly line: number };
 }
 
-/** A registration that names a service no `.proto` in the repository declares. */
-export interface UnmatchedRegistration {
-  readonly language: GrpcLanguage;
-  readonly service: string;
-  readonly site: SourceRef & { readonly line: number };
-  /** Where the generated code comes from, when the code says (a Go import path). */
-  readonly origin?: string;
-}
-
 export interface ScanResult {
   readonly implementations: readonly GrpcImplementation[];
   readonly gateways: readonly GatewayRegistration[];

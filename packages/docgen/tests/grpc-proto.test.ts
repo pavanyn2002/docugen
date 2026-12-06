@@ -75,6 +75,25 @@ describe('proto parser', () => {
     expect(service?.rpcs[3]?.http.map((binding) => `${binding.method} ${binding.path}`)).toEqual(['POST /v1/bidi']);
   });
 
+  it('reads additional_bindings written as a text-format list', () => {
+    const file = parseProto('a.proto', [
+      'syntax = "proto3"; package a;',
+      'service S {',
+      '  rpc Update(R) returns (R) {',
+      '    option (google.api.http) = {',
+      '      put: "/v2/items/{item.id}" body: "item"',
+      '      additional_bindings: [ { patch: "/v2/items/{item.id}" body: "item" }, { patch: "/v2a/items/{item.id}" body: "*" } ]',
+      '    };',
+      '  }',
+      '}',
+      'message R {}',
+    ].join('\n'));
+    expect(file.errors).toEqual([]);
+    const rpc = file.services[0]?.rpcs[0];
+    expect(rpc?.http.map((binding) => `${binding.method} ${binding.path}`)).toEqual(['PUT /v2/items/{item.id}', 'PATCH /v2/items/{item.id}', 'PATCH /v2a/items/{item.id}']);
+    expect(rpc?.httpUnreadable).toBeUndefined();
+  });
+
   it('reads nested messages, enums, oneofs, maps and labels', () => {
     const file = parseProto('a.proto', GREETER);
     expect(file.messages.map((message) => message.fullName)).toEqual([

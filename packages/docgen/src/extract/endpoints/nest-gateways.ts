@@ -3,6 +3,7 @@ import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, EndpointProtocol } from '../../types/entries.js';
 import { getProperty, literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { compareStrings } from '../../util/sort.js';
+import { stripComments } from '../proto/source-text.js';
 
 /**
  * NestJS WebSocket gateways.
@@ -12,7 +13,8 @@ import { compareStrings } from '../../util/sort.js';
  * (`EVENT /chat#sendMessage`). Nest serves gateways through socket.io unless
  * the application installs the ws adapter (`app.useWebSocketAdapter(new
  * WsAdapter(app))`), in which case the gateway's `path` option is the URL and
- * there are no namespaces.
+ * there are no namespaces. The adapter applies to the gateways of its own
+ * workspace only, and a commented-out call installs nothing.
  *
  * Guards: `@UseGuards` / `@UseInterceptors` on the class or method run before
  * each message handler. They do not run when the connection is opened, so the
@@ -28,16 +30,17 @@ export interface SourceText {
 
 interface AdapterUse {
   readonly file: string;
+  readonly scope: string;
   readonly protocol: EndpointProtocol;
 }
 
-export function readNestGateways(sources: readonly SourceText[]): { entries: readonly EndpointEntry[]; gaps: readonly Gap[] } {
+export function readNestGateways(sources: readonly SourceText[], scopeOf: (file: string) => string = () => ''): { entries: readonly EndpointEntry[]; gaps: readonly Gap[] } {
   const adapters: AdapterUse[] = [];
   for (const source of sources) {
     if (!source.text.includes('useWebSocketAdapter')) continue;
-    for (const match of source.text.matchAll(/useWebSocketAdapter\s*\(\s*new\s+(\w+)/g)) {
+    for (const match of stripComments(source.text, 'c').matchAll(/useWebSocketAdapter\s*\(\s*new\s+(\w+)/g)) {
       const adapter = match[1] as string;
-      adapters.push({ file: source.file, protocol: /^Ws/.test(adapter) ? 'websocket' : 'socket.io' });
+      adapters.push({ file: source.file, scope: scopeOf(source.file), protocol: /^Ws/.test(adapter) ? 'websocket' : 'socket.io' });
     }
   }
 
@@ -46,7 +49,8 @@ export function readNestGateways(sources: readonly SourceText[]): { entries: rea
   for (const sourceText of sources) {
     if (!sourceText.text.includes('@WebSocketGateway')) continue;
     const source = parseSourceFile(sourceText.file, sourceText.text);
-    const protocol = adapterFor(adapters, sourceText.file);
+    const scope = scopeOf(sourceText.file);
+    const protocol = adapterFor(adapters.filter((use) => use.scope === scope), sourceText.file);
     walk(source, (node) => {
       if (!ts.isClassDeclaration(node)) return;
       const gateway = decorator(node, 'WebSocketGateway');
@@ -119,7 +123,7 @@ export function readNestGateways(sources: readonly SourceText[]): { entries: rea
   return { entries, gaps };
 }
 
-/** The adapter installed nearest the gateway's file (by shared directory prefix); socket.io by default. */
+/** The adapter installed nearest the gateway's file (by shared directory prefix) in its workspace; socket.io by default. */
 function adapterFor(adapters: readonly AdapterUse[], file: string): EndpointProtocol {
   if (adapters.length === 0) return 'socket.io';
   const from = path.posix.dirname(file).split('/');

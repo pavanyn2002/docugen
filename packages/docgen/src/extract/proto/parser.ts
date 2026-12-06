@@ -540,6 +540,15 @@ function collectRule(fields: readonly ProtoAggregateField[], line: number, out: 
       body = field.value.value;
     } else if (field.name === 'additional_bindings' && field.value.kind === 'aggregate') {
       problem = collectRule(field.value.fields, field.line, additional) ?? problem;
+    } else if (field.name === 'additional_bindings' && field.value.kind === 'list') {
+      // Text-format list form: `additional_bindings: [ { patch: "..." }, { ... } ]`.
+      for (const item of field.value.items) {
+        problem = item.kind === 'aggregate'
+          ? collectRule(item.fields, field.line, additional) ?? problem
+          : 'an additional_bindings entry is not a message';
+      }
+    } else if (field.name === 'additional_bindings') {
+      problem = 'an additional_bindings entry is not a message';
     }
   }
   if (method === undefined || routePath === undefined) {

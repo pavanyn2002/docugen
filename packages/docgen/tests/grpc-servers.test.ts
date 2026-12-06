@@ -114,6 +114,40 @@ describe('gRPC services in Go', () => {
     expect(gapKinds(result).sort()).toEqual(['grpc-registration-unmatched', 'grpc-service-not-implemented']);
     expect(result.gaps.find((gap) => gap.kind === 'grpc-registration-unmatched')?.message).toContain('google.golang.org/grpc/health/grpc_health_v1');
   });
+
+  it('looks for servers without a .proto only when a manifest declares a gRPC library', async () => {
+    const server = 'package main\nimport pb "example.com/x/pb"\nfunc main() { s := grpc.NewServer(); pb.RegisterStoreServer(s, &store{}) }\n';
+    const without = await run({ 'go.mod': 'module example.com/x\n', 'main.go': server });
+    expect(without.gaps.filter((gap) => gap.kind.startsWith('grpc-'))).toEqual([]);
+    expect(without.detected).not.toContain('grpc');
+    const declared = await run({ 'go.mod': 'module example.com/x\n\nrequire google.golang.org/grpc v1.64.0\n', 'main.go': server });
+    expect(gapKinds(declared)).toContain('grpc-registration-unmatched');
+  });
+
+  it('follows a constructor typed as the generated interface to the struct it returns', async () => {
+    const result = await run({
+      'go.mod': 'module example.com/greeter\n',
+      'proto/helloworld.proto': GREETER_PROTO,
+      'server/main.go': [
+        'package main',
+        'import pb "example.com/greeter/pb"',
+        'func main() {',
+        '  s := grpc.NewServer()',
+        '  impl := newGreeter()',
+        '  pb.RegisterGreeterServer(s, impl)',
+        '}',
+      ].join('\n'),
+      'server/greeter.go': [
+        'package main',
+        'type greeter struct{}',
+        'func newGreeter() pb.GreeterServer {',
+        '  return new(greeter)',
+        '}',
+        'func (g *greeter) SayHello(ctx context.Context, in *pb.HelloRequest) (*pb.HelloReply, error) { return nil, nil }',
+      ].join('\n'),
+    });
+    expect(find(result, 'RPC', '/helloworld.Greeter/SayHello')?.handler).toEqual({ file: 'server/greeter.go', line: 6 });
+  });
 });
 
 describe('gRPC services in Python, Java, Kotlin and Node', () => {
@@ -129,15 +163,26 @@ describe('gRPC services in Python, Java, Kotlin and Node', () => {
         '        return None',
         'def serve():',
         '    server = grpc.server(futures.ThreadPoolExecutor(max_workers=10), interceptors=[AuthInterceptor(), audit])',
-        '    helloworld_pb2_grpc.add_GreeterServicer_to_server(Greeter(), server)',
+        '    service = Greeter()',
+        '    helloworld_pb2_grpc.add_GreeterServicer_to_server(service, server)',
       ].join('\n'),
+      // grpcio-tools output: defines the registration function, registers nothing.
+      'server/helloworld_pb2_grpc.py': [
+        'class GreeterServicer(object):',
+        '    def SayHello(self, request, context):',
+        '        raise NotImplementedError()',
+        'def add_GreeterServicer_to_server(servicer, server):',
+        '    rpc_method_handlers = {}',
+      ].join('\n'),
+      'client/tools.py': 'def add_GreeterServicer_to_server(servicer, server):\n    pass\n',
     });
+    expect(result.entries.filter((entry) => entry.path === '/helloworld.Greeter/SayHello')).toHaveLength(1);
     expect(find(result, 'RPC', '/helloworld.Greeter/SayHello')).toMatchObject({
       handler: { file: 'server/greeter_server.py', line: 5 },
       middleware: ['AuthInterceptor()', 'audit'],
       finalPathResolved: true,
     });
-    expect(find(result, 'RPC', '/helloworld.Greeter/Chat')?.handler).toEqual({ file: 'server/greeter_server.py', line: 9 });
+    expect(find(result, 'RPC', '/helloworld.Greeter/Chat')?.handler).toEqual({ file: 'server/greeter_server.py', line: 10 });
     expect(gapKinds(result)).toEqual([]);
   });
 
@@ -221,10 +266,12 @@ describe('gRPC contracts without servers', () => {
       'copy/a.proto': GREETER_PROTO,
       'third_party/google/longrunning/operations.proto': 'syntax = "proto3"; package google.longrunning; service Operations { rpc GetOperation(GetOperationRequest) returns (Operation); }',
       'api/v1/broken.proto': 'syntax = "proto3";\npackage b;\nservice B {\n  rpc X(Y) returns Y;\n}\n',
+      'api/v1/greeter_api.yaml': 'type: google.api.Service\nconfig_version: 3\nname: greeter.example.com\nhttp:\n  rules:\n  - selector: helloworld.Greeter.Chat\n    post: /v1/chat\n',
     });
     expect(rows(result)).toEqual(['RPC /helloworld.Greeter/Chat [bidi]', 'RPC /helloworld.Greeter/SayHello', 'GET /v1/hello/{name}']);
     expect(result.entries.every((entry) => entry.finalPathResolved === false && entry.source.file === 'api/v1/a.proto')).toBe(true);
-    expect(gapKinds(result).sort()).toEqual(['grpc-contract-only', 'proto-syntax-error']);
+    expect(gapKinds(result).sort()).toEqual(['grpc-contract-only', 'grpc-service-config-not-read', 'proto-syntax-error']);
+    expect(result.gaps.find((gap) => gap.kind === 'grpc-service-config-not-read')?.source).toMatchObject({ file: 'api/v1/greeter_api.yaml', line: 4 });
     expect(result.gaps.find((gap) => gap.kind === 'proto-syntax-error')?.source).toMatchObject({ file: 'api/v1/broken.proto', line: 4 });
   });
 });

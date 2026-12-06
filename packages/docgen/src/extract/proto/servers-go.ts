@@ -176,8 +176,18 @@ export function scanGoServers(
       const dir = alias === undefined ? path.posix.dirname(file.file) : dirOf(file.imports.get(alias) ?? '');
       for (const candidate of dir === undefined ? [] : byDir.get(dir) ?? []) {
         const code = load(candidate)?.code ?? '';
-        const declared = new RegExp(`\\bfunc\\s+${constructor[2] as string}\\s*\\([^)]*\\)\\s*\\(?\\s*\\*?\\s*(\\w+)`).exec(code);
-        if (declared !== null) return { ...(alias === undefined ? {} : { alias }), name: declared[1] as string };
+        const declared = new RegExp(`\\bfunc\\s+${constructor[2] as string}\\s*\\([^)]*\\)\\s*\\(?\\s*\\*?\\s*([\\w.]+)`).exec(code);
+        if (declared === null) continue;
+        const returned = declared[1] as string;
+        // A constructor typed as the generated interface (`examples.EchoServiceServer`)
+        // names no implementation; its `return &echoServer{}` / `new(echoServer)` does.
+        if (returned.includes('.') || returned.endsWith('Server')) {
+          const body = code.slice(declared.index ?? 0).split(/\nfunc\s/)[0] as string;
+          const concrete = /\breturn\s+(?:&\s*(\w+)\s*\{|new\(\s*(\w+)\s*\))/.exec(body);
+          if (concrete !== null) return { ...(alias === undefined ? {} : { alias }), name: (concrete[1] ?? concrete[2]) as string };
+          if (returned.includes('.')) return undefined;
+        }
+        return { ...(alias === undefined ? {} : { alias }), name: returned };
       }
       return undefined;
     }

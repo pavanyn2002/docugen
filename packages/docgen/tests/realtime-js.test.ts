@@ -75,6 +75,19 @@ describe('NestJS gateways', () => {
     });
     expect(rows(result)).toEqual(['WS /ws websocket []', 'EVENT /ws#ping websocket []']);
   });
+
+  it('applies the ws adapter to its own workspace only, and ignores a commented-out one', async () => {
+    const result = await run({
+      'package.json': '{"private":true,"workspaces":["apps/*"]}',
+      'apps/plain/package.json': '{"name":"plain","dependencies":{"@nestjs/websockets":"^10"}}',
+      'apps/plain/src/main.ts': '// app.useWebSocketAdapter(new WsAdapter(app));\n',
+      'apps/plain/src/events.gateway.ts': "@WebSocketGateway()\nexport class A {\n  @SubscribeMessage('a') a() {}\n}\n",
+      'apps/raw/package.json': '{"name":"raw","dependencies":{"@nestjs/platform-ws":"^10"}}',
+      'apps/raw/src/main.ts': 'app.useWebSocketAdapter(new WsAdapter(app));\n',
+      'apps/raw/src/events.gateway.ts': "@WebSocketGateway({ path: '/raw' })\nexport class B {\n  @SubscribeMessage('b') b() {}\n}\n",
+    });
+    expect(rows(result)).toEqual(['WS / socket.io []', 'EVENT /#a socket.io []', 'WS /raw websocket []', 'EVENT /raw#b websocket []']);
+  });
 });
 
 describe('socket.io servers', () => {
@@ -131,7 +144,7 @@ describe('plain WebSocket servers', () => {
 
   it('reads uWebSockets.js, express-ws, Fastify and Hono websocket routes', async () => {
     const result = await run({
-      'package.json': '{"dependencies":{"fastify":"^4","@fastify/websocket":"^8","hono":"^4"}}',
+      'package.json': '{"dependencies":{"fastify":"^4","@fastify/websocket":"^8","hono":"^4","uWebSockets.js":"uNetworking/uWebSockets.js#v20.44.0","express-ws":"^5"}}',
       'uws.js': "const uWS = require('uWebSockets.js');\nuWS.App().ws('/chat', { message: () => {} }).listen(9001, () => {});\n",
       'ews.js': "const expressWs = require('express-ws');\nconst app = express();\nexpressWs(app);\napp.ws('/echo', auth, (ws, req) => {});\nrouter.ws('/sub', (ws) => {});\n",
       'fastify.js': "const fastify = require('fastify')();\nfastify.register(require('@fastify/websocket'));\nfastify.get('/socket', { websocket: true }, (conn) => {});\nfastify.get('/plain', async () => 'ok');\nfastify.listen({ port: 3000 });\n",
@@ -145,5 +158,13 @@ describe('plain WebSocket servers', () => {
     expect(all).toContain('GET /plain http []');
     expect(all).toContain('WS /ws websocket []');
     expect(gapKinds(result)).toContain('realtime-mount-unresolved');
+  });
+
+  it('does not scan sources when no package.json declares a realtime library', async () => {
+    const result = await run({
+      'package.json': '{"dependencies":{"express":"^4"},"overrides":{"ws":"8.17.1"}}',
+      'server.js': "const { WebSocketServer } = require('ws');\nconst wss = new WebSocketServer({ server, path: '/live' });\n",
+    });
+    expect(result.entries.filter((entry) => entry.method === 'WS')).toEqual([]);
   });
 });
