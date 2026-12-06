@@ -134,6 +134,62 @@ export const docgenConfigSchema = z
       .strict()
       .prefault({}),
 
+    /**
+     * API gateways and reverse proxies in front of the code. Docgen reads Kong,
+     * Kubernetes Ingress / Gateway API, Traefik, nginx, Envoy, Istio and AWS API
+     * Gateway configuration committed in the repository and adds the guards it
+     * applies to the endpoints behind it. This section maps what it cannot
+     * prove on its own, and declares guards for gateways it cannot read.
+     */
+    gateways: z
+      .object({
+        /**
+         * Which application a gateway forwards to. `upstream` is the name the
+         * gateway uses (a Kubernetes Service, Kong service, nginx upstream or
+         * host); `file` maps every route of one gateway configuration file.
+         * `application` is a workspace directory (`.` for the repository root)
+         * or an application id as written in snapshot.json. `stripPrefix` is a
+         * public path prefix removed before the request reaches the application.
+         */
+        services: z
+          .array(
+            z
+              .object({
+                upstream: z.string().min(1).optional(),
+                file: z.string().min(1).optional(),
+                application: z.string().min(1),
+                stripPrefix: z.string().min(1).optional(),
+              })
+              .strict()
+              .refine((service) => service.upstream !== undefined || service.file !== undefined, {
+                message: 'needs `upstream` or `file`',
+              }),
+          )
+          .readonly()
+          .default([]),
+        /**
+         * Guards applied by a gateway docgen cannot read. `paths` are public
+         * path globs (`/api/**`); `methods` defaults to every method.
+         * Without `application`, the guard applies to every application.
+         */
+        guards: z
+          .array(
+            z
+              .object({
+                name: z.string().min(1),
+                paths: z.array(z.string().min(1)).min(1).readonly(),
+                methods: z.array(z.string().min(1)).min(1).readonly().default(['*']),
+                application: z.string().min(1).optional(),
+                stripPrefix: z.string().min(1).optional(),
+              })
+              .strict(),
+          )
+          .readonly()
+          .default([]),
+      })
+      .strict()
+      .prefault({}),
+
     /** Append `docs/generated/** linguist-generated=true` to .gitattributes (SPEC 6.2). */
     gitattributes: z.boolean().default(true),
 

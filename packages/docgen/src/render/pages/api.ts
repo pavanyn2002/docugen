@@ -118,6 +118,7 @@ export function renderApiPage(args: {
       '',
     ].join('\n'));
   }
+  body += renderGatewayPolicies(result, outDir);
   body += section(`Endpoints (${result.entries.length})`, '');
   for (const surface of endpointSurfaces) {
     const rows = surface.endpoints.map((id) => byId.get(id))
@@ -130,6 +131,32 @@ export function renderApiPage(args: {
   if (ungrouped.length > 0) body += section('Other', table(columns, ungrouped), 3);
   body += renderGaps(result.gaps, outDir);
   return body;
+}
+
+/**
+ * Gateway and proxy configuration files the endpoints extractor read, and the
+ * guards each one put on endpoints. The guards themselves are in each row's
+ * Middleware, labelled `(gateway: <kind>)`; this says where they came from.
+ */
+function renderGatewayPolicies(result: EndpointsResult, outDir: string): string {
+  const files = result.gateways ?? [];
+  if (files.length === 0) return '';
+  type Row = (typeof files)[number];
+  return section('Gateway and proxy policies', [
+    'Guards applied in front of the code by an API gateway or reverse proxy, read from these files. They run before',
+    'the application and are listed first in each endpoint\'s middleware, labelled `(gateway: <kind>)`.',
+    '',
+    table(
+      [
+        { header: 'File', render: (row: Row) => sourceLink({ file: row.file }, outDir) },
+        { header: 'Gateway', render: (row: Row) => code(row.kind) },
+        { header: 'Routes read', render: (row: Row) => String(row.routes) },
+        { header: 'Guards applied', render: (row: Row) => (row.guards.length === 0 ? '—' : row.guards.map((guard) => `\`${guard}\``).join(', ')) },
+        { header: 'Endpoints guarded', render: (row: Row) => String(row.endpoints) },
+      ],
+      files,
+    ),
+  ].join('\n'));
 }
 
 /**

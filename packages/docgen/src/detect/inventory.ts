@@ -421,7 +421,7 @@ export async function buildInventory(args: {
   );
   const technologies: TechnologyRow[] = stack.technologies
     // Data stores are listed in their own section; a client library's version is not the store's.
-    .filter((tech) => tech.category !== 'language' && tech.category !== 'datastore')
+    .filter((tech) => tech.category !== 'language' && tech.category !== 'datastore' && tech.category !== 'gateway')
     .map((tech) => {
       const wanted = signatureDependencies.get(tech.id) ?? [];
       const matches = [
@@ -595,6 +595,10 @@ export async function buildInventory(args: {
         source: { file, line: provider.line },
       });
     }
+  }
+  // Gateways and proxies are deployment configuration, listed with the platforms.
+  for (const tech of stack.technologies) {
+    if (tech.category === 'gateway') platforms.push({ name: 'API gateway or proxy', detail: tech.name, source: tech.evidence });
   }
   platforms.sort(
     (a, b) => compareStrings(a.name, b.name) || compareStrings(a.source.file, b.source.file) || compareStrings(a.detail ?? '', b.detail ?? ''),
