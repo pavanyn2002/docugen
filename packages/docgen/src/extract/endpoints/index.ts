@@ -24,9 +24,16 @@ import { extractTrpcEndpoints } from './trpc.js';
 import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
 import { applyGatewayPolicies } from '../gateway/index.js';
+import { extractJsRealtime } from './realtime-js.js';
+import { extractPythonRealtime } from './python-realtime.js';
+import { extractGrpc } from '../proto/index.js';
+import { buildGrpcEndpoints } from '../proto/endpoints.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { findWorkspaces } from '../../detect/workspaces.js';
+
+/** Methods of endpoints that are not HTTP operations (gRPC, WebSocket connections and their events). */
+const NON_HTTP_METHODS: ReadonlySet<string> = new Set(['RPC', 'WS', 'EVENT']);
 
 /**
  * Every API endpoint the repo serves.
@@ -105,6 +112,15 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...result.gaps);
     }
 
+    // NestJS gateways, socket.io and plain WebSocket servers.
+    const realtime = await extractJsRealtime({ root: context.root, exclude, workspaces: workspaces.map((workspace) => workspace.dir) });
+    if (realtime.found) {
+      if (realtime.nest.entries.length > 0) detected.push('nestjs-websockets');
+      if (realtime.servers.entries.length > 0) detected.push('node-realtime');
+      entries.push(...withOwnership(realtime.nest.entries, 'nestjs', workspaces), ...withOwnership(realtime.servers.entries, 'realtime', workspaces));
+      gaps.push(...realtime.nest.gaps, ...realtime.servers.gaps);
+    }
+
     // Rails, Grape, Sinatra and ActionCable are read together: they mount one another.
     const ruby = await extractRubyEndpoints({ root: context.root, exclude });
     if (ruby.found) {
@@ -130,6 +146,14 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push('fastapi');
       entries.push(...withOwnership(fastapi.entries, 'fastapi', workspaces));
       gaps.push(...fastapi.gaps);
+    }
+
+    // Starlette WebSocketRoute, Django Channels, python-socketio and Flask-SocketIO.
+    const pythonRealtime = await extractPythonRealtime({ root: context.root, exclude, workspaces: workspaces.map((workspace) => workspace.dir) });
+    if (pythonRealtime.found) {
+      detected.push('python-realtime');
+      entries.push(...withOwnership(pythonRealtime.entries, 'python-realtime', workspaces));
+      gaps.push(...pythonRealtime.gaps);
     }
 
     const django = await extractDjangoEndpoints({ root: context.root, exclude });
@@ -177,6 +201,16 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...graphql.gaps);
     }
 
+    // gRPC services from .proto contracts and the servers that implement them; RPC
+    // entries another reader found (ASP.NET MapGrpcService) are reconciled with them.
+    const grpc = await extractGrpc({ root: context.root, exclude });
+    if (grpc.found) {
+      const built = await buildGrpcEndpoints(context.root, grpc, entries, workspaces);
+      entries.splice(0, entries.length, ...entries.filter((entry) => !built.consumed.has(entry)), ...built.entries);
+      gaps.splice(0, gaps.length, ...gaps.filter((gap) => !built.superseded(gap)), ...built.gaps);
+      detected.push('grpc');
+    }
+
     if (detected.length === 0) {
       return inapplicable<EndpointEntry>(
         'endpoints',
@@ -186,7 +220,8 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
               'Flask route, Django urlconf, Spring, JAX-RS, Micronaut or Ktor route, Go router (Gin, Echo, Fiber, chi), Rails, Grape, ' +
-              'Sinatra, Laravel or Symfony route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
+              'Sinatra, Laravel or Symfony route file, ASP.NET controller or minimal API, tRPC router, GraphQL schema, ' +
+              'gRPC .proto service or WebSocket server was found.',
           ),
         ],
         Date.now() - startedAt,
@@ -198,11 +233,13 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     const gateway = await applyGatewayPolicies({ root: context.root, exclude, config: context.config, entries: deduped, workspaces: workspaces.map((workspace) => workspace.dir) });
     detected.push(...gateway.detected);
 
-    // Code first, spec second — the spec annotates, it never overrides.
+    // Code first, spec second — the spec annotates, it never overrides. gRPC methods and
+    // WebSocket connections and events are not HTTP operations an OpenAPI document lists.
+    const persistent = gateway.entries.filter((entry) => NON_HTTP_METHODS.has(entry.method));
     const crossCheck = await crossCheckAgainstSpec({
       root: context.root,
       exclude,
-      entries: gateway.entries,
+      entries: gateway.entries.filter((entry) => !NON_HTTP_METHODS.has(entry.method)),
       workspaces,
       expressOwnership: express.sourceOwnership,
     });
@@ -212,7 +249,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       extractor: 'endpoints',
       applicable: true,
       detected: [...detected].sort(),
-      entries: [...crossCheck.annotated, ...operations].sort(
+      entries: [...crossCheck.annotated, ...persistent, ...operations].sort(
         (a, b) =>
           compareStrings(a.workspace ?? '', b.workspace ?? '') ||
           compareStrings(a.application ?? '', b.application ?? '') ||

@@ -225,6 +225,29 @@
           "minimum": { "tables.recall": 1, "columns.precision": 0.993, "columns.recall": 1 }
         }
       ]
+    },
+    {
+      "name": "grpc-gateway",
+      "url": "https://github.com/grpc-ecosystem/grpc-gateway.git",
+      "commit": "5edf4e6823adf9d96e52bd4351ce694cade225b0",
+      "stack": "gRPC (.proto, Go servers, grpc-gateway HTTP transcoding)",
+      "checks": [
+        {
+          "kind": "grpc-rpcs",
+          "truth": ["proto_rpcs.py"],
+          "measure": ["endpoints"],
+          "$comment": "Truth is a separate text-level listing of every service and rpc in the repository's own .proto files (bench/truth/proto_rpcs.py), with the same own/foreign rule docgen documents: test fixtures, vendored copies and Google's include files are not the repository's contract. 121 rpcs in 40 services across examples/ and runtime/; 20 services have no server in the repository and are listed as declared only.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
+        },
+        {
+          "kind": "grpc-http-bindings",
+          "truth": ["swagger_operations.py", "examples/internal/proto/examplepb"],
+          "measure": ["endpoints"],
+          "endpointFiles": "examples/internal/proto/examplepb/",
+          "$comment": "Truth is the union of the *.swagger.json documents protoc-gen-openapiv2 generated from these protos and the project commits. Recall is below 1 by four operations the documents get from generator settings rather than the .proto files: three POST /<service>/<method> routes from generate_unbound_methods=true (generate_unbound_methods.buf.gen.yaml) and PUT /v1/example/echo_nested from the gRPC API configuration unannotated_echo_service.yaml, which docgen reports with a grpc-service-config-not-read gap instead of reading.",
+          "minimum": { "endpoints.recall": 0.97, "endpoints.precision": 1 }
+        }
+      ]
     }
   ]
 }

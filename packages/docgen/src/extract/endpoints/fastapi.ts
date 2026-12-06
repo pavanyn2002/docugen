@@ -127,6 +127,7 @@ interface FileAnalysis {
  */
 function routeMethods(verb: string, argumentText: string): readonly HttpMethod[] | undefined {
   if (HTTP_METHODS.has(verb)) return [verb.toUpperCase() as HttpMethod];
+  if (WEBSOCKET_DECORATORS.has(verb)) return ['WS'];
   const expression = keywordArgument(`(${argumentText}`, 'methods');
   if (expression === undefined) return ['GET'];
   const list = /^[[(]([^\])]*)[\])]$/s.exec(expression.trim());
@@ -144,6 +145,13 @@ function routeMethods(verb: string, argumentText: string): readonly HttpMethod[]
 const MULTI_METHOD_DECORATORS = new Set(['api_route']);
 
 /**
+ * `@router.websocket("/ws")` (and Starlette's `websocket_route`) declares a
+ * WebSocket endpoint. It is mounted, prefixed and guarded exactly like an
+ * HTTP route, so it goes through the same include machinery, as method `WS`.
+ */
+const WEBSOCKET_DECORATORS = new Set(['websocket', 'websocket_route']);
+
+/**
  * `X = APIRouter(prefix="/items")` / `X = FastAPI()` / `X = BackofficeRouter()`,
  * or `X = factory(...)()`. Only the opening bracket is matched; the arguments
  * are read to their balancing bracket, since they hold calls of their own.
@@ -157,7 +165,7 @@ const ROUTER_CLASS_NAME = /^\w+Router$/;
 const DECORATOR = /^[ \t]*@(\w+)\.(\w+)[ \t]*\(/gm;
 
 /** `router.add_api_route("/x", handler, methods=[...])`. */
-const ADD_API_ROUTE = /^[ \t]*(\w+)\.add_api_route[ \t]*\(/gm;
+const ADD_API_ROUTE = /^[ \t]*(\w+)\.add_api_(websocket_)?route[ \t]*\(/gm;
 
 /** `router.get("/x")(handler)` — the decorator applied by hand. */
 const CALL_ROUTE = /^[ \t]*(\w+)\.(\w+)[ \t]*\(/gm;
@@ -342,7 +350,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
   while ((match = DECORATOR.exec(contents)) !== null) {
     const variable = match[1] as string;
     const verb = (match[2] as string).toLowerCase();
-    if (!HTTP_METHODS.has(verb) && !MULTI_METHOD_DECORATORS.has(verb)) continue;
+    if (!HTTP_METHODS.has(verb) && !MULTI_METHOD_DECORATORS.has(verb) && !WEBSOCKET_DECORATORS.has(verb)) continue;
 
     const line = lineOf(contents, match.index);
     const argsStart = match.index + match[0].length;
@@ -444,7 +452,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       if (pathExpression !== '') unresolvedPaths.push({ variable, expression: pathExpression, line });
       continue;
     }
-    const methods = routeMethods('api_route', argumentText);
+    const methods = routeMethods(match[2] === undefined ? 'api_route' : 'websocket', argumentText);
     if (methods === undefined) {
       unresolvedMethods.push({ variable, expression: keywordArgument(`(${argumentText}`, 'methods') ?? '', line });
       continue;
@@ -760,6 +768,7 @@ export async function extractFastApiEndpoints(args: {
           extractionMethod: PYTHON_METHOD,
           certainty: 'low',
           method: registration.method,
+          ...(registration.method === 'WS' ? { protocol: 'websocket' as const } : {}),
           path: fullPath,
           params: pythonParams(fullPath),
           middleware: [

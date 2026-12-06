@@ -68,8 +68,8 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotCompar
   };
 
   section<EndpointFacts>('endpoints', (a, b) => keyedDiff(a, b, {
-    added: (key) => push(changes, 'endpoint', 'added', key, 'additive', `Endpoint ${key} was added.`),
-    removed: (key) => push(changes, 'endpoint', 'removed', key, 'breaking', `Endpoint ${key} was removed.`),
+    added: (key, value) => push(changes, 'endpoint', 'added', key, 'additive', `${endpointNoun(value)} ${key} was added.`),
+    removed: (key, value) => push(changes, 'endpoint', 'removed', key, 'breaking', `${endpointNoun(value)} ${key} was removed.`),
     changed: (key, x, y) => compareEndpoint(changes, key, x, y),
   }));
   section<RouteFacts>('routes', (a, b) => keyedDiff(a, b, {
@@ -189,8 +189,55 @@ function compareGuards(
   }
 }
 
+/**
+ * What kind of endpoint a snapshot entry is, for messages: removing a gRPC
+ * method or a realtime event breaks callers just as removing a route does,
+ * but a reviewer should see which it was.
+ */
+const NON_HTTP_METHODS: ReadonlySet<string> = new Set(['RPC', 'WS', 'EVENT']);
+
+function endpointNoun(facts: EndpointFacts): string {
+  if (facts.method === 'RPC') return 'gRPC method';
+  if (facts.method === 'WS') return 'Realtime connection';
+  if (facts.method === 'EVENT') return 'Realtime event';
+  return 'Endpoint';
+}
+
+/**
+ * Protocol and streaming mode. A client generated for a unary call cannot call
+ * a streaming one (and the reverse), and a socket.io client cannot talk to a
+ * plain WebSocket server, so either change is breaking.
+ */
+function compareProtocol(out: SemanticChange[], key: string, before: EndpointFacts, after: EndpointFacts): void {
+  // An RPC, WS or EVENT entry is never plain HTTP. With no protocol recorded the
+  // baseline was written by a docgen that did not record protocol or streaming
+  // yet, so there is nothing to compare against.
+  if (before.protocol === undefined && NON_HTTP_METHODS.has(before.method)) return;
+  if (before.protocol !== after.protocol) {
+    push(out, 'endpoint', 'changed', key, 'breaking',
+      `${key} is now served over ${after.protocol ?? 'HTTP'} instead of ${before.protocol ?? 'HTTP'}.`,
+      { field: 'protocol', before: before.protocol ?? 'http', after: after.protocol ?? 'http' });
+  }
+  if (before.streaming !== after.streaming) {
+    push(out, 'endpoint', 'changed', key, 'breaking',
+      `${key} streaming changed from ${before.streaming ?? 'unary'} to ${after.streaming ?? 'unary'}; clients built for the old mode cannot call it.`,
+      { field: 'streaming', before: before.streaming ?? 'unary', after: after.streaming ?? 'unary' });
+  }
+}
+
+/**
+ * True when one shape name is the other with a package qualifier added or
+ * dropped (`HelloRequest` and `greet.HelloRequest`): the same message, named
+ * from the .proto contract instead of the generated class. Not a contract change.
+ */
+function protobufRequalified(before: string | undefined, after: string | undefined): boolean {
+  if (before === undefined || after === undefined) return false;
+  return after.endsWith(`.${before}`) || before.endsWith(`.${after}`);
+}
+
 function compareEndpoint(out: SemanticChange[], key: string, before: EndpointFacts, after: EndpointFacts): void {
   compareGuards(out, 'endpoint', key, before.guards, after.guards);
+  compareProtocol(out, key, before, after);
   if (before.params.join('\0') !== after.params.join('\0')) {
     push(out, 'endpoint', 'changed', key, 'breaking', `${key} path parameters changed from ${list(before.params)} to ${list(after.params)}.`,
       { field: 'params', before: list(before.params), after: list(after.params) });
@@ -201,12 +248,15 @@ function compareEndpoint(out: SemanticChange[], key: string, before: EndpointFac
     // read, not that the contract changed: a newer reader names the DTO it could
     // not see before. Only one named shape replacing another is a contract change.
     const visibilityOnly = before[field] === undefined || after[field] === undefined;
-    push(out, 'endpoint', 'changed', key, visibilityOnly ? 'info' : 'breaking',
+    const requalified = protobufRequalified(before[field], after[field]);
+    push(out, 'endpoint', 'changed', key, visibilityOnly || requalified ? 'info' : 'breaking',
       before[field] === undefined
         ? `${key} ${field} shape is now known: ${after[field]}.`
         : after[field] === undefined
           ? `${key} ${field} shape ${before[field]} can no longer be read statically.`
-          : `${key} ${field} shape changed from ${before[field]} to ${after[field]}.`,
+          : requalified
+            ? `${key} ${field} shape ${before[field]} is now named by its full name ${after[field]}.`
+            : `${key} ${field} shape changed from ${before[field]} to ${after[field]}.`,
       { field, before: before[field] ?? '', after: after[field] ?? '' });
   }
   if (before.resolved !== after.resolved) {

@@ -5,6 +5,7 @@ import { renderGaps, renderInapplicable, renderProvenance, renderUnsupportedForP
 import { certaintyBadge, code, note, renderFrontMatter, section, sourceLink, table, warning } from '../markdown.js';
 import type { Surface } from '../../surface/types.js';
 import { workspaceLabel } from '../../detect/ownership.js';
+import { isProtocolEntry, renderGrpcServices, renderRealtime } from './api-protocols.js';
 
 /** api.md — every endpoint the service serves, grouped by resource. */
 export function renderApiPage(args: {
@@ -63,15 +64,18 @@ export function renderApiPage(args: {
   // same fifteen names on all 302 routes, burying the one guard per route
   // that differs. A row still says when shared middleware applies, so no row
   // reads as unprotected because its guards moved up.
-  const shared = sharedMiddleware(result.entries);
+  // gRPC methods and realtime connections have their own sections below the HTTP table.
+  const httpEntries = result.entries.filter((entry) => !isProtocolEntry(entry));
+  const protocolEntries = result.entries.filter(isProtocolEntry);
+  const shared = sharedMiddleware(httpEntries);
   const ownMiddleware = (entry: EndpointEntry): readonly string[] =>
     entry.middleware.slice(shared.get(entry.application ?? '')?.length ?? 0);
 
   const columns = [
-    ...(result.entries.some((entry) => entry.workspace !== undefined)
+    ...(httpEntries.some((entry) => entry.workspace !== undefined)
       ? [{ header: 'Workspace', render: (entry: EndpointEntry) => code(workspaceLabel(entry.workspace ?? '')) }]
       : []),
-    ...(new Set(result.entries.map((entry) => entry.application).filter(Boolean)).size > 1
+    ...(new Set(httpEntries.map((entry) => entry.application).filter(Boolean)).size > 1
       ? [{ header: 'Application', render: (entry: EndpointEntry) => code(applicationLabel(entry)) }]
       : []),
     { header: 'Method', render: (entry: EndpointEntry) => `\`${entry.method}\`` },
@@ -107,7 +111,7 @@ export function renderApiPage(args: {
   const endpointSurfaces = args.surfaces.filter((surface) => surface.endpoints.length > 0);
   if (args.surfaceNotes.length > 0) body += note(args.surfaceNotes);
   if (shared.size > 0) {
-    const multiple = new Set(result.entries.map((entry) => entry.application ?? '')).size > 1;
+    const multiple = new Set(httpEntries.map((entry) => entry.application ?? '')).size > 1;
     body += section('Middleware shared by every route', [
       'Every route of the application runs these first, in this order. Rows marked _shared_ run them, then',
       'the middleware listed on the row.',
@@ -119,16 +123,19 @@ export function renderApiPage(args: {
     ].join('\n'));
   }
   body += renderGatewayPolicies(result, outDir);
-  body += section(`Endpoints (${result.entries.length})`, '');
+  // A repository that serves only gRPC or realtime endpoints has no HTTP table.
+  if (httpEntries.length > 0 || protocolEntries.length === 0) body += section(`Endpoints (${httpEntries.length})`, '');
   for (const surface of endpointSurfaces) {
     const rows = surface.endpoints.map((id) => byId.get(id))
-      .filter((entry): entry is EndpointEntry => entry !== undefined);
+      .filter((entry): entry is EndpointEntry => entry !== undefined && !isProtocolEntry(entry));
     if (rows.length === 0) continue;
     for (const row of rows) grouped.add(row.id);
     body += section(surface.title, table(columns, rows), 3);
   }
-  const ungrouped = result.entries.filter((entry) => !grouped.has(entry.id));
+  const ungrouped = httpEntries.filter((entry) => !grouped.has(entry.id));
   if (ungrouped.length > 0) body += section('Other', table(columns, ungrouped), 3);
+  body += renderGrpcServices(protocolEntries, outDir, applicationLabel);
+  body += renderRealtime(protocolEntries, outDir, applicationLabel);
   body += renderGaps(result.gaps, outDir);
   return body;
 }
