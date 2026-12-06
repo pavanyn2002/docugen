@@ -158,6 +158,11 @@ export class ControllerIndex {
         if (!statement.singleton) methods.set(statement.name, methodFacts(statement, declaration.file, visibility));
         continue;
       }
+      // A macro written without arguments (`load_and_authorize_resource`) parses as a bare identifier.
+      if (statement.kind === 'ident') {
+        applyFilterCall({ kind: 'call', line: statement.line, name: statement.name, args: [], pairs: [], splat: false, text: statement.name }, filters);
+        continue;
+      }
       if (statement.kind !== 'call' || statement.receiver !== undefined) continue;
       const call = statement;
       // `private def x` / `private :x, :y`.
