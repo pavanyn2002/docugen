@@ -6,6 +6,7 @@ import type { GoExpr } from './go-syntax.js';
 import { evaluateArgs, invokeWithRouter, localStringValue } from './go-eval.js';
 import type { CallExpr } from './go-eval.js';
 import { describeHandler } from './go-handlers.js';
+import { wrapperCall } from './go-wrapper-calls.js';
 import { joinPath } from './paths.js';
 import type { Frame, MiddlewareUse, RouteBuilder, RouteGraph, RouterState, Value } from './go-routes.js';
 
@@ -35,7 +36,7 @@ const GORILLA_STARTERS: ReadonlySet<string> = new Set([
 const GORILLA_CONSTRAINTS: ReadonlySet<string> = new Set(['Host', 'Headers', 'Queries', 'Schemes', 'MatcherFunc', 'HeadersRegexp']);
 
 /** `receiver.Name` as written, for messages. */
-function labelOf(call: CallExpr): string {
+export function labelOf(call: CallExpr): string {
   const callee = call.callee;
   return callee.kind === 'selector' ? `${callee.operand.text}.${callee.field}` : callee.text;
 }
@@ -56,7 +57,7 @@ export function middlewareName(expr: GoExpr): string {
   return dottedName(value) ?? (value.text.split('(')[0] ?? value.text).trim();
 }
 
-function use(expr: GoExpr, scope?: string): MiddlewareUse {
+export function use(expr: GoExpr, scope?: string): MiddlewareUse {
   return { name: middlewareName(expr), ...(scope === undefined ? {} : { scope }) };
 }
 
@@ -85,6 +86,7 @@ export function pathValue(graph: RouteGraph, frame: Frame, call: CallExpr, arg: 
 
 /** A call on a value proven to be a router. Returns the router or route it produces, if any. */
 export function routerCall(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterState, name: string): Value | undefined {
+  if (state.wrapper !== undefined) return wrapperCall(graph, frame, call, state, name);
   const framework = state.framework;
   switch (name) {
     case 'Use':
@@ -308,7 +310,7 @@ function methodList(graph: RouteGraph, frame: Frame, expr: GoExpr): readonly str
 }
 
 /** Upper-cased, de-duplicated methods; the ones docgen does not list are reported. */
-function listedMethods(graph: RouteGraph, frame: Frame, call: CallExpr, methods: readonly string[], label: string): HttpMethod[] {
+export function listedMethods(graph: RouteGraph, frame: Frame, call: CallExpr, methods: readonly string[], label: string): HttpMethod[] {
   const upper = [...new Set(methods.map((method) => method.toUpperCase()))];
   const unlisted = upper.filter((method) => !VERBS.has(method));
   if (unlisted.length > 0) {
@@ -431,7 +433,7 @@ function ginStaticCall(graph: RouteGraph, frame: Frame, call: CallExpr, state: R
 }
 
 /** Record one registration against its router; its final path is composed at the end. */
-function pushRoute(
+export function pushRoute(
   graph: RouteGraph,
   frame: Frame,
   source: SourceRef,
@@ -442,10 +444,11 @@ function pushRoute(
   viaHelper: boolean,
   spread: boolean,
   constrained = false,
+  handlerFirstOverride?: boolean,
 ): void {
   // Gin and Fiber take (middleware..., handler); Echo takes (handler, middleware...).
   const framework = state.framework ?? (frame.analysis.frameworks.length === 1 ? frame.analysis.frameworks[0] : undefined);
-  const handlerFirst = framework === undefined ? false : frameworkSpec(framework).handlerFirst;
+  const handlerFirst = handlerFirstOverride ?? (framework === undefined ? false : frameworkSpec(framework).handlerFirst);
   // `r.GET("/x", handlers...)`: the spread slice's contents are not known.
   const known = spread ? handlers.slice(0, -1) : handlers;
   const handlerArg = spread && !handlerFirst ? undefined : handlerFirst ? known[0] : known[known.length - 1];
