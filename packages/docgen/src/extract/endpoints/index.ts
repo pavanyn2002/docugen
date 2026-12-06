@@ -18,6 +18,7 @@ import { extractKoaEndpoints } from './koa.js';
 import { extractHonoEndpoints } from './hono.js';
 import { extractRailsEndpoints } from './rails.js';
 import { extractLaravelEndpoints } from './laravel.js';
+import { extractSymfonyEndpoints } from './symfony.js';
 import { extractAspNetEndpoints } from './aspnet.js';
 import { extractTrpcEndpoints } from './trpc.js';
 import { extractGraphqlOperations } from './graphql.js';
@@ -106,6 +107,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     for (const [kind, extractOther] of [
       ['rails', extractRailsEndpoints],
       ['laravel', extractLaravelEndpoints],
+      ['symfony', extractSymfonyEndpoints],
       ['aspnet', extractAspNetEndpoints],
     ] as const) {
       const result = await extractOther({ root: context.root, exclude });
@@ -175,8 +177,8 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'endpoints',
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
-              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
-              'route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
+              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails, Laravel or ' +
+              'Symfony route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
           ),
         ],
         Date.now() - startedAt,
