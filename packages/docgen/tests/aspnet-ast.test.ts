@@ -244,6 +244,24 @@ describe('request and response shapes', () => {
   });
 });
 
+describe('API versioning', () => {
+  it('marks routes of a group selected by API version as request-constrained', () => {
+    const result = analyse({
+      'Program.cs':
+        PROGRAM +
+        'var api = app.NewVersionedApi("Catalog");\n' +
+        'var v1 = api.MapGroup("api/catalog").HasApiVersion(1, 0);\n' +
+        'var v2 = api.MapGroup("api/catalog").HasApiVersion(2, 0);\n' +
+        'v1.MapGet("/items", () => 1);\n' +
+        'v2.MapGet("/items", () => 2);\n' +
+        'app.MapGet("/plain", () => 3);\n',
+    });
+    const items = result.entries.filter((entry) => entry.path === '/api/catalog/items');
+    expect(items.map((entry) => entry.requestConstrained)).toEqual([true, true]);
+    expect(find(result, 'GET', '/plain')?.requestConstrained).toBeUndefined();
+  });
+});
+
 describe('controllers', () => {
   it('lists actions an abstract base in another file gives each derived controller', () => {
     const result = analyse({

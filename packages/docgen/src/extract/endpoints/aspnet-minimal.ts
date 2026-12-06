@@ -360,6 +360,13 @@ class Evaluation {
       else if (value.kind === 'routes') for (const route of value.routes) route.specExcluded = true;
       return value;
     }
+    // Asp.Versioning: `v1.MapGet("/items")` and `v2.MapGet("/items")` are told
+    // apart by the requested API version, so they do not compete.
+    if (call.name === 'HasApiVersion' || call.name === 'MapToApiVersion') {
+      if (value.kind === 'router') value.router.versioned = true;
+      else if (value.kind === 'routes') for (const route of value.routes) route.versioned = true;
+      return value;
+    }
     if (value.kind === 'routes') {
       this.declaredShapes(call, value.routes);
       return value;

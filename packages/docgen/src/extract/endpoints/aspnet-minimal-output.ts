@@ -19,6 +19,8 @@ export interface Router {
   /** Conventions applied to the group; they cover every route in it, whenever added. */
   readonly middleware: string[];
   specExcluded: boolean;
+  /** `HasApiVersion(...)` on the group: its routes are selected by API version. */
+  versioned?: boolean;
 }
 
 export interface Route {
@@ -35,6 +37,7 @@ export interface Route {
   /** The if/else branches the registration runs under, including those around the registrar calls that reached it. */
   readonly branches: readonly string[];
   specExcluded: boolean;
+  versioned?: boolean;
   readonly handler?: SourceRef;
   requestShape?: ShapeRef;
   responseShape?: ShapeRef;
@@ -141,6 +144,7 @@ export function routesToEntries(routes: readonly Route[]): readonly EndpointEntr
     const middleware = withAnonymousOverride([...chain.flatMap((router) => router.middleware), ...route.middleware]);
     const resolved = route.absolute === true || chain.every((router) => router.resolved);
     const excluded = route.specExcluded || chain.some((router) => router.specExcluded);
+    const versioned = route.versioned === true || chain.some((router) => router.versioned === true);
     return {
       id: `endpoint:${route.method}:${fullPath}`,
       source: { file: route.file, line: route.line },
@@ -154,6 +158,7 @@ export function routesToEntries(routes: readonly Route[]): readonly EndpointEntr
       ...(route.requestShape === undefined ? {} : { requestShape: route.requestShape }),
       ...(route.responseShape === undefined ? {} : { responseShape: route.responseShape }),
       ...(resolved ? {} : { finalPathResolved: false }),
+      ...(versioned ? { requestConstrained: true } : {}),
       ...(route.branches.length === 0 ? {} : { exclusiveBranches: route.branches }),
       ...(route.protocol === undefined ? {} : { protocol: route.protocol }),
       ...(route.streaming === undefined ? {} : { streaming: route.streaming }),
