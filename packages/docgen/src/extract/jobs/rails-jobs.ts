@@ -1,30 +1,34 @@
 import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import YAML from 'yaml';
 import type { Gap } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { ancestor, descendants, field, lineOf, loadGrammar, syntaxErrorGap, withTreeSync } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import {
-  RUBY_IGNORE_GLOBS,
-  closesRubyBlock,
-  opensRubyBlock,
-  parseRubyArgs,
-  readRubySource,
+  RUBY_TREE_IGNORE_GLOBS,
+  rubyArgs,
+  rubyArgumentsText,
+  rubyBlock,
+  rubyBodyStatements,
   rubyLiteral,
-  rubyStatements,
-} from '../ruby-source.js';
-import type { RubyStatement } from '../ruby-source.js';
+  rubyMethodName,
+} from '../ruby-literals.js';
+import { parseSidekiqSchedule, parseSolidQueueRecurring } from './rails-schedules.js';
+
+export { parseSidekiqSchedule, parseSolidQueueRecurring } from './rails-schedules.js';
 
 /**
- * Background work in a Rails application.
+ * Background work in a Rails application, read from the Ruby syntax tree.
  *
- * Three declarations are read: Active Job and Sidekiq classes (a class is a job
+ * Four declarations are read: Active Job and Sidekiq classes (a class is a job
  * only when it defines `perform`, which leaves abstract bases out), the
- * `whenever` schedule in config/schedule.rb, and Sidekiq cron schedules kept in
- * YAML. A schedule is recorded as written; a queue name that is computed is
- * left out and reported rather than guessed.
+ * `whenever` schedule in config/schedule.rb, Sidekiq cron schedules kept in
+ * YAML, and Solid Queue's config/recurring.yml. A schedule is recorded as
+ * written; a queue name that is computed is left out and reported rather than
+ * guessed.
  */
 
 export interface RailsJobsResult {
@@ -34,22 +38,22 @@ export interface RailsJobsResult {
 
 const JOB_HINT = /ApplicationJob|ActiveJob::Base|Sidekiq::(?:Job|Worker)|<\s*[\w:]*Job\b/;
 
-interface JobClass {
+export interface JobClass {
   readonly file: string;
   readonly name: string;
   readonly line: number;
   readonly superclass?: string;
-  sidekiq: boolean;
-  queue?: string;
-  queueComputedLine?: number;
-  performLine?: number;
+  readonly sidekiq: boolean;
+  readonly queue?: string;
+  readonly queueComputedLine?: number;
+  readonly performLine?: number;
 }
 
 export async function extractRailsJobs(args: {
   root: string;
   exclude: readonly string[];
 }): Promise<RailsJobsResult> {
-  const ignore = [...args.exclude, ...RUBY_IGNORE_GLOBS];
+  const ignore = [...args.exclude, ...RUBY_TREE_IGNORE_GLOBS];
   const read = (relative: string): Promise<string | undefined> =>
     fs.readFile(path.join(args.root, relative), 'utf8').then(
       (contents) => contents,
@@ -67,7 +71,10 @@ export async function extractRailsJobs(args: {
   for (const file of await glob(['app/**/*.rb', 'lib/**/*.rb', '**/app/**/*.rb', '**/lib/**/*.rb'])) {
     const contents = await read(file);
     if (contents === undefined || !JOB_HINT.test(contents)) continue;
-    classes.push(...parseRailsJobClasses(file, contents));
+    await loadGrammar('ruby');
+    const parsed = readJobClassFile(file, contents);
+    classes.push(...parsed.classes);
+    if (parsed.syntaxGap !== undefined) gaps.push(parsed.syntaxGap);
   }
   const built = buildJobEntries(classes);
   entries.push(...built.entries);
@@ -76,6 +83,7 @@ export async function extractRailsJobs(args: {
   for (const file of await glob(['config/schedule.rb', '**/config/schedule.rb'])) {
     const contents = await read(file);
     if (contents === undefined) continue;
+    await loadGrammar('ruby');
     const parsed = parseWheneverSchedule(file, contents);
     entries.push(...parsed.entries);
     gaps.push(...parsed.gaps);
@@ -96,6 +104,14 @@ export async function extractRailsJobs(args: {
     gaps.push(...parsed.gaps);
   }
 
+  for (const file of await glob(['config/recurring.yml', '**/config/recurring.yml'])) {
+    const contents = await read(file);
+    if (contents === undefined) continue;
+    const parsed = parseSolidQueueRecurring(file, contents);
+    entries.push(...parsed.entries);
+    gaps.push(...parsed.gaps);
+  }
+
   return {
     entries: entries.sort((a, b) => compareStrings(a.name, b.name) || compareStrings(a.id, b.id)),
     gaps: gaps.sort(
@@ -107,75 +123,74 @@ export async function extractRailsJobs(args: {
   };
 }
 
+/** Job-like classes of one file. Synchronous: `loadGrammar('ruby')` first. */
 export function parseRailsJobClasses(file: string, contents: string): readonly JobClass[] {
-  const classes: JobClass[] = [];
-  /** Open blocks, innermost last; a class or module contributes its name. */
-  const stack: { name?: string; job?: JobClass }[] = [];
-
-  for (const statement of rubyStatements(readRubySource(contents))) {
-    if (closesRubyBlock(statement.masked)) {
-      stack.pop();
-      continue;
-    }
-    const current = [...stack].reverse().find((frame) => frame.job !== undefined)?.job;
-
-    const declaration = /^(class|module)\s+([\w:]+)(?:\s*<\s*([\w:]+))?/.exec(statement.masked);
-    if (declaration !== null) {
-      const qualified = [...stack.map((frame) => frame.name), declaration[2]].filter(Boolean).join('::');
-      if (declaration[1] === 'class') {
-        const job: JobClass = {
-          file,
-          name: qualified,
-          line: statement.line,
-          ...(declaration[3] === undefined ? {} : { superclass: declaration[3] }),
-          sidekiq: false,
-        };
-        classes.push(job);
-        stack.push({ name: declaration[2] as string, job });
-      } else {
-        stack.push({ name: declaration[2] as string });
-      }
-      continue;
-    }
-
-    if (current !== undefined) readJobStatement(current, statement, stack.length);
-    if (opensRubyBlock(statement.masked)) stack.push({});
-  }
-  return classes;
+  return readJobClassFile(file, contents).classes;
 }
 
-function readJobStatement(job: JobClass, statement: RubyStatement, depth: number): void {
-  if (/^include\s+Sidekiq::(?:Job|Worker)\b/.test(statement.masked)) {
-    job.sidekiq = true;
-    return;
-  }
-  if (/^def\s+perform\b/.test(statement.masked) && job.performLine === undefined) {
-    job.performLine = statement.line;
-    return;
-  }
-  // Only declarations in the class body, not calls inside a method.
-  if (depth > 3) return;
-
-  const queueAs = /^queue_as\b\s*([\s\S]*)$/.exec(statement.code);
-  if (queueAs !== null) {
-    const queue = rubyLiteral(stripParens(queueAs[1] as string));
-    if (queue === undefined) job.queueComputedLine = statement.line;
-    else job.queue = queue;
-    return;
-  }
-  const sidekiqOptions = /^sidekiq_options\b\s*([\s\S]*)$/.exec(statement.code);
-  if (sidekiqOptions !== null) {
-    const written = parseRubyArgs(stripParens(sidekiqOptions[1] as string)).options.get('queue');
-    if (written === undefined) return;
-    const queue = rubyLiteral(written);
-    if (queue === undefined) job.queueComputedLine = statement.line;
-    else job.queue = queue;
-  }
+function readJobClassFile(file: string, contents: string): { classes: readonly JobClass[]; syntaxGap?: Gap } {
+  return withTreeSync('ruby', contents, (root) => {
+    // The `class` keyword token has the same type name as the declaration; only named nodes are declarations.
+    const classes = descendants(root, 'class')
+      .filter((node) => node.isNamed)
+      .map((node) => readJobClass(file, node));
+    const syntaxGap = syntaxErrorGap('jobs', file, root, 'Job classes');
+    return syntaxGap === undefined ? { classes } : { classes, syntaxGap };
+  });
 }
 
-function stripParens(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1) : trimmed;
+/** `class A::B < Base` inside `module M`: `M::A::B`. */
+function qualifiedName(node: SyntaxNode): string {
+  const parts = [field(node, 'name')?.text ?? ''];
+  for (let current = ancestor(node, ['class', 'module']); current !== undefined; current = ancestor(current, ['class', 'module'])) {
+    parts.unshift(field(current, 'name')?.text ?? '');
+  }
+  return parts.filter((part) => part !== '').join('::');
+}
+
+function readJobClass(file: string, node: SyntaxNode): JobClass {
+  const superclassNode = field(node, 'superclass');
+  const superclassName = superclassNode === undefined ? undefined : superclassNode.namedChildren[0];
+  const superclass =
+    superclassName !== null && superclassName !== undefined && (superclassName.type === 'constant' || superclassName.type === 'scope_resolution')
+      ? superclassName.text
+      : undefined;
+
+  let sidekiq = false;
+  let queue: string | undefined;
+  let queueComputedLine: number | undefined;
+  let performLine: number | undefined;
+  for (const written of rubyBodyStatements(node)) {
+    if (written.type === 'method' && field(written, 'name')?.text === 'perform') {
+      performLine ??= lineOf(written);
+      continue;
+    }
+    // `queue_as :low if Rails.env.production?`: the queue depends on a condition.
+    const conditional = written.type === 'if_modifier' || written.type === 'unless_modifier';
+    const statement = conditional ? field(written, 'body') : written;
+    if (statement?.type !== 'call' || statement.childForFieldName('receiver') !== null) continue;
+    const method = rubyMethodName(statement);
+    const args = rubyArgs(statement);
+    if (method === 'include' && args.positional.some((arg) => /^(?:::)?Sidekiq::(?:Job|Worker)$/.test(arg.text))) {
+      sidekiq = true;
+      continue;
+    }
+    const queueNode = method === 'queue_as' ? (args.positional[0] ?? statement) : method === 'sidekiq_options' ? args.options.get('queue') : undefined;
+    if (queueNode === undefined) continue;
+    const literal = conditional ? undefined : rubyLiteral(queueNode);
+    if (literal === undefined) queueComputedLine = lineOf(statement);
+    else queue = literal;
+  }
+  return {
+    file,
+    name: qualifiedName(node),
+    line: lineOf(node),
+    ...(superclass === undefined ? {} : { superclass }),
+    sidekiq,
+    ...(queue === undefined ? {} : { queue }),
+    ...(queueComputedLine === undefined ? {} : { queueComputedLine }),
+    ...(performLine === undefined ? {} : { performLine }),
+  };
 }
 
 function buildJobEntries(classes: readonly JobClass[]): RailsJobsResult {
@@ -219,8 +234,8 @@ function buildJobEntries(classes: readonly JobClass[]): RailsJobsResult {
     entries.push({
       id: `job:${runtime}:${job.name}`,
       source: { file: job.file, line: job.line },
-      extractionMethod: 'regex',
-      certainty: 'low',
+      extractionMethod: 'ast',
+      certainty: 'high',
       name: job.name,
       kind: 'queue-consumer',
       ...(queue === undefined ? {} : { channel: queue }),
@@ -233,130 +248,56 @@ function buildJobEntries(classes: readonly JobClass[]): RailsJobsResult {
 
 const CRON_STRING = /^\S+(?:\s+\S+){4}$/;
 
-/** `every 1.day, at: '4:30 am' do rake "x" end` — the `whenever` gem. */
+/**
+ * `every 1.day, at: '4:30 am' do rake "x" end` — the `whenever` gem.
+ * Synchronous: `loadGrammar('ruby')` first.
+ */
 export function parseWheneverSchedule(file: string, contents: string): RailsJobsResult {
-  const entries: JobEntry[] = [];
-  const gaps: Gap[] = [];
-  let schedule: { text: string; cron: boolean } | undefined;
-  let depth = 0;
+  return withTreeSync('ruby', contents, (root) => {
+    const entries: JobEntry[] = [];
+    const gaps: Gap[] = [];
+    for (const every of descendants(root, 'call')) {
+      if (rubyMethodName(every) !== 'every' || every.childForFieldName('receiver') !== null) continue;
+      const block = rubyBlock(every);
+      if (block === undefined) continue;
+      // A nested `every` belongs to the outer one's block, which whenever does not support.
+      const outer = ancestor(every, 'call');
+      if (outer !== undefined && rubyMethodName(outer) === 'every') continue;
 
-  for (const statement of rubyStatements(readRubySource(contents))) {
-    if (closesRubyBlock(statement.masked)) {
-      depth -= 1;
-      if (depth <= 0) {
-        depth = 0;
-        schedule = undefined;
-      }
-      continue;
-    }
-
-    const every = /^every\s+([\s\S]*?)\s+do\s*$/.exec(statement.code);
-    if (every?.[1] !== undefined && depth === 0) {
-      const first = parseRubyArgs(stripParens(every[1])).positional[0];
-      const literal = first === undefined ? undefined : rubyLiteral(first);
-      schedule =
+      const literal = rubyLiteral(rubyArgs(every).positional[0]);
+      const schedule =
         literal !== undefined && CRON_STRING.test(literal)
           ? { text: literal, cron: true }
-          : { text: `every ${every[1]}`, cron: false };
-      depth = 1;
-      continue;
-    }
-    if (opensRubyBlock(statement.masked)) {
-      depth += depth > 0 ? 1 : 0;
-      continue;
-    }
-    if (schedule === undefined || depth !== 1) continue;
+          : { text: `every ${rubyArgumentsText(every)}`, cron: false };
 
-    // `rake "x"`, `runner "X.y"`, `command "..."`, or a custom job type.
-    const task = /^([a-z_]\w*)\s+([\s\S]+)$/.exec(statement.code);
-    if (task === null) continue;
-    const name = rubyLiteral(parseRubyArgs(stripParens(task[2] as string)).positional[0] ?? '');
-    if (name === undefined) {
-      gaps.push({
-        extractor: 'jobs',
-        kind: 'whenever-task-unresolved',
-        message: `A \`${task[1]}\` task under \`${schedule.text}\` is not a literal string, so it is not listed.`,
-        source: { file, line: statement.line },
-      });
-      continue;
-    }
-    entries.push({
-      id: `job:whenever:${name}`,
-      source: { file, line: statement.line },
-      extractionMethod: 'regex',
-      certainty: 'low',
-      name,
-      kind: schedule.cron ? 'cron' : 'scheduled-task',
-      schedule: schedule.text,
-      runtime: 'whenever',
-    });
-  }
-  return { entries, gaps };
-}
-
-/** Sidekiq cron schedules: sidekiq-cron's schedule.yml, or `:schedule:` in sidekiq.yml. */
-export function parseSidekiqSchedule(file: string, contents: string): RailsJobsResult {
-  // ERB in the YAML means the schedule is assembled at boot.
-  if (contents.includes('<%')) {
-    return /schedule|cron/i.test(contents)
-      ? {
-          entries: [],
-          gaps: [
-            {
-              extractor: 'jobs',
-              kind: 'rails-schedule-file-templated',
-              message: `${file} is an ERB template, so the schedules it defines are not read.`,
-              source: { file },
-            },
-          ],
+      for (const task of rubyBodyStatements(block)) {
+        // `rake "x"`, `runner "X.y"`, `command "..."`, or a custom job type.
+        if (task.type !== 'call' || task.childForFieldName('receiver') !== null || field(task, 'arguments') === undefined) continue;
+        const type = rubyMethodName(task) ?? '';
+        const name = rubyLiteral(rubyArgs(task).positional[0]);
+        if (name === undefined) {
+          gaps.push({
+            extractor: 'jobs',
+            kind: 'whenever-task-unresolved',
+            message: `A \`${type}\` task under \`${schedule.text}\` is not a literal string, so it is not listed.`,
+            source: { file, line: lineOf(task) },
+          });
+          continue;
         }
-      : { entries: [], gaps: [] };
-  }
-
-  let document: unknown;
-  try {
-    document = YAML.parse(contents);
-  } catch {
-    return { entries: [], gaps: [] };
-  }
-  const record = asRecord(document);
-  if (record === undefined) return { entries: [], gaps: [] };
-
-  const isSidekiqConfig = /sidekiq\.yml$/.test(file);
-  const scheduler = asRecord(record[':scheduler'] ?? record['scheduler']);
-  const schedule = isSidekiqConfig
-    ? asRecord(record[':schedule'] ?? record['schedule'] ?? scheduler?.[':schedule'] ?? scheduler?.['schedule'])
-    : record;
-  if (schedule === undefined) return { entries: [], gaps: [] };
-
-  const entries: JobEntry[] = [];
-  for (const name of Object.keys(schedule).sort(compareStrings)) {
-    const job = asRecord(schedule[name]);
-    if (job === undefined) continue;
-    const cron = scalar(job['cron']);
-    const interval = scalar(job['every'] ?? job['interval'] ?? job['in'] ?? job['at']);
-    if (cron === undefined && interval === undefined) continue;
-    entries.push({
-      id: `job:sidekiq-schedule:${name}`,
-      source: { file },
-      extractionMethod: 'config',
-      certainty: 'high',
-      name,
-      kind: cron === undefined ? 'scheduled-task' : 'cron',
-      schedule: cron ?? (interval as string),
-      runtime: isSidekiqConfig ? 'sidekiq-scheduler' : 'sidekiq-cron',
-    });
-  }
-  return { entries, gaps: [] };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function scalar(value: unknown): string | undefined {
-  const first: unknown = Array.isArray(value) ? value[0] : value;
-  return typeof first === 'string' || typeof first === 'number' ? String(first) : undefined;
+        entries.push({
+          id: `job:whenever:${name}`,
+          source: { file, line: lineOf(task) },
+          extractionMethod: 'ast',
+          certainty: 'high',
+          name,
+          kind: schedule.cron ? 'cron' : 'scheduled-task',
+          schedule: schedule.text,
+          runtime: 'whenever',
+        });
+      }
+    }
+    const syntax = syntaxErrorGap('jobs', file, root, 'Schedules');
+    if (syntax !== undefined) gaps.push(syntax);
+    return { entries, gaps };
+  });
 }
