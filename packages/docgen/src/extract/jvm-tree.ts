@@ -77,6 +77,8 @@ export interface JvmClass {
   readonly methods: readonly JvmMethod[];
   /** The enclosing class for a nested one. */
   readonly outer?: string;
+  /** Declared `abstract` (a Java or Kotlin abstract class, not an interface). */
+  readonly isAbstract?: boolean;
 }
 
 export interface JvmFile {
@@ -205,7 +207,7 @@ function decodeEscapes(raw: string): string {
  * interpolation (`"$id"`, `"${x}"`) has no static value; `"\${x}"` is the
  * literal text `${x}` (a Spring placeholder).
  */
-function stringValue(node: SyntaxNode, language: JvmLanguage): string | undefined {
+export function stringValue(node: SyntaxNode, language: JvmLanguage): string | undefined {
   if (node.type !== 'string_literal' && node.type !== 'text_block' && node.type !== 'multiline_string_literal') return undefined;
   const raw = node.text;
   if (language === 'kotlin') {
@@ -424,7 +426,7 @@ function readJavaClasses(
       continue;
     }
     const name = field(node, 'name')?.text ?? '';
-    const { annotations } = readModifiers(namedChildren(node).find((child) => child.type === 'modifiers'), 'java');
+    const { annotations, keywords } = readModifiers(namedChildren(node).find((child) => child.type === 'modifiers'), 'java');
     const superclassNode = field(node, 'superclass');
     const superclass = superclassNode === undefined ? undefined : simpleName(namedChildren(superclassNode)[0]?.text ?? '');
     const interfaceNode = field(node, 'interfaces') ?? namedChildren(node).find((child) => child.type === 'extends_interfaces');
@@ -468,6 +470,7 @@ function readJavaClasses(
       fields,
       methods,
       ...(outer === undefined ? {} : { outer }),
+      ...(keywords.includes('abstract') ? { isAbstract: true } : {}),
     });
     if (body !== undefined) readJavaClasses(body, name, out, record);
     // An enum's constants and members sit one level further down.
@@ -509,7 +512,7 @@ function readKotlinClasses(
     const isCompanion = node.type === 'companion_object';
     const name = isCompanion ? (field(node, 'name')?.text ?? 'Companion') : (field(node, 'name')?.text ?? '');
     const kind = kotlinKind(node);
-    const { annotations } = readModifiers(namedChildren(node).find((child) => child.type === 'modifiers'), 'kotlin');
+    const { annotations, keywords } = readModifiers(namedChildren(node).find((child) => child.type === 'modifiers'), 'kotlin');
 
     let superclass: string | undefined;
     const interfaces: string[] = [];
@@ -583,6 +586,7 @@ function readKotlinClasses(
       fields,
       methods,
       ...(outer === undefined ? {} : { outer }),
+      ...(keywords.includes('abstract') ? { isAbstract: true } : {}),
     });
     if (body !== undefined) readKotlinClasses(body, name, out, record);
   }
