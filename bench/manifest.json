@@ -22,6 +22,22 @@
       ]
     },
     {
+      "name": "petclinic-rest",
+      "url": "https://github.com/spring-petclinic/spring-petclinic-rest.git",
+      "commit": "476026ae8bc519b197bc70d55f936b3c6449972d",
+      "stack": "Spring Boot, JPA (Hibernate)",
+      "checks": [
+        {
+          "kind": "sql-ddl-columns",
+          "truth": ["sql_ddl_columns.py", "src/main/resources/db/postgres/schema.sql"],
+          "measure": ["columns"],
+          "tableFiles": "src/main/java/",
+          "$comment": "The truth is the hand-written PostgreSQL schema the application initialises its database from (spring.sql.init), independent of the JPA entities. docgen also reads that SQL file, so only tables read from the entity sources (tableFiles) are scored: a table the JPA reader missed cannot be made up for by the SQL reader. vet_specialties is the @JoinTable of Vet.specialties.",
+          "minimum": { "tables.recall": 1, "columns.precision": 1, "columns.recall": 1 }
+        }
+      ]
+    },
+    {
       "name": "immich",
       "url": "https://github.com/immich-app/immich.git",
       "commit": "2998cfc4a802831abd3d8a2ccb422a570184f672",
@@ -99,6 +115,114 @@
           "endpointFiles": "src/Catalog.API/",
           "$comment": "Catalog.API commits the OpenAPI documents its build generates (OpenApiDocumentsDirectory in Catalog.API.csproj), one per API version; both versions are served at once, so the truth is their union. Only Catalog.API commits such documents, so only its endpoints are measured.",
           "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
+        }
+      ]
+    },
+    {
+      "name": "symfony-demo",
+      "url": "https://github.com/symfony/demo.git",
+      "commit": "fe7df848585e029f9385d9c36a7bdbfc0d2e9f2f",
+      "stack": "Symfony, Doctrine ORM",
+      "checks": [
+        {
+          "kind": "sqlite-columns",
+          "truth": ["sqlite_columns.py", "data/database.sqlite"],
+          "measure": ["columns"],
+          "$comment": "Truth is the SQLite database the project commits, built by Doctrine's schema tool from the entities in src/Entity; it is opened read-only and only its schema is read. docgen reads the entities' Doctrine attributes, applies the naming strategy configured in config/packages/doctrine.yaml (underscore) and derives the ManyToMany join table symfony_demo_post_tag from the JoinTable attribute.",
+          "minimum": { "tables.recall": 1, "columns.precision": 1, "columns.recall": 1 }
+        }
+      ]
+    },
+    {
+      "name": "klaw",
+      "url": "https://github.com/Aiven-Open/klaw.git",
+      "commit": "dd6f67acc1b877e29bf7fb6ae78c3bdc25299566",
+      "stack": "Spring Boot (Spring MVC, Spring Security)",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_operations.py", "openapi.yaml"],
+          "measure": ["endpoints"],
+          "endpointFiles": "core/",
+          "$comment": "openapi.yaml (JSON despite the name) is written by springdoc-openapi-maven-plugin from the running server (core/pom.xml) and kept in sync by CI. springdoc documents @RestController and @ResponseBody handlers only; the 75 routes it leaves out are real page routes of plain @Controller classes (TemplateMapController 72, ResourceClientController 2, CoralController 1), so precision is below 1 by design and pinned at the measured 167/242.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.69 }
+        }
+      ]
+    },
+    {
+      "name": "mastodon",
+      "url": "https://github.com/mastodon/mastodon.git",
+      "commit": "ab887225484f536d617f6bce2fb209a550853a94",
+      "stack": "Rails, schema.rb",
+      "checks": [
+        {
+          "kind": "rails-annotate-columns",
+          "truth": ["rails_annotate_columns.py", "app/models"],
+          "measure": ["columns"],
+          "$comment": "Truth is the annotate gem's # == Schema Information comments, generated from the live database and committed in app/models; docgen reads db/schema.rb. Recall is below 1 because instances and user_ips are Scenic views (create_view with SQL): docgen lists them without columns and says so in a gap. Precision is below 1 by one column: users.skip_sign_in_token is in db/schema.rb (line 1514) but not in the committed annotation.",
+          "minimum": { "tables.recall": 1, "columns.precision": 0.999, "columns.recall": 0.995 }
+        }
+      ]
+    },
+    {
+      "name": "forem",
+      "url": "https://github.com/forem/forem.git",
+      "commit": "7ce788240491ba7fbb56fc8597fb99586a1911bf",
+      "stack": "Ruby on Rails",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_operations.py", "swagger/v1/api_v1.json"],
+          "measure": ["endpoints"],
+          "endpointPaths": "/api/",
+          "optionalSegments": "omit",
+          "$comment": "The rswag spec documents part of /api: Rails gives every update both PATCH and PUT and the spec lists one, and display_ads, listings, feature_flags and the docs mount are real but undocumented, so precision is below 1 (151 of 190). The 12 missed operations are instances of two regex-constrained pattern routes (/users/:id/:role, me(/:status)) that docgen lists as the pattern, so recall is below 1 (151 of 163). Both pinned at the measured values.",
+          "minimum": { "endpoints.recall": 0.92, "endpoints.precision": 0.79 }
+        }
+      ]
+    },
+    {
+      "name": "jellyfin",
+      "url": "https://github.com/jellyfin/jellyfin.git",
+      "commit": "4acaa56026f3d2cd18452751e0e776f936186d77",
+      "stack": "ASP.NET Core, EF Core",
+      "checks": [
+        {
+          "kind": "efcore-snapshot-columns",
+          "truth": ["efcore_snapshot_columns.py", "src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/Migrations/JellyfinDbModelSnapshot.cs"],
+          "measure": ["columns"],
+          "$comment": "Truth is the model snapshot EF Core writes with each migration, read as text. Table recall is below 1 because HomeSection has no DbSet: EF Core finds it through the DisplayPreferences.HomeSections navigation, which docgen does not follow. Every column of the 30 tables docgen finds matches the snapshot.",
+          "minimum": { "tables.recall": 0.96, "columns.precision": 1, "columns.recall": 0.98 }
+        }
+      ]
+    },
+    {
+      "name": "bitwarden-server",
+      "url": "https://github.com/bitwarden/server.git",
+      "commit": "c297c41ca1cc8ece6168c10f144e53cee1f3b5d0",
+      "stack": "ASP.NET Core, EF Core",
+      "checks": [
+        {
+          "kind": "efcore-snapshot-columns",
+          "truth": ["efcore_snapshot_columns.py", "util/SqliteMigrations/Migrations/DatabaseContextModelSnapshot.cs"],
+          "measure": ["columns"],
+          "$comment": "Truth is the Sqlite provider's model snapshot, read as text. Below 1 for two known limitations, both reported as gaps or absent rather than guessed: AccessPolicy is a table-per-hierarchy base whose six columns come from its derived policy types (docgen reports efcore-inheritance-not-expanded), and ProjectSecret is the join table of a many-to-many relation with no entity class.",
+          "minimum": { "tables.recall": 0.98, "columns.precision": 1, "columns.recall": 0.98 }
+        }
+      ]
+    },
+    {
+      "name": "chatwoot",
+      "url": "https://github.com/chatwoot/chatwoot.git",
+      "commit": "c9204f1e8481c1b4268f26751048e1e8c897b675",
+      "stack": "Rails, schema.rb",
+      "checks": [
+        {
+          "kind": "rails-annotate-columns",
+          "truth": ["rails_annotate_columns.py", "app/models"],
+          "measure": ["columns"],
+          "$comment": "Truth is the annotate gem's # == Schema Information comments committed in app/models; docgen reads db/schema.rb. Precision is below 1 by five columns that recent migrations added to db/schema.rb without the annotations being regenerated: campaigns.whatsapp_cursor, categories.icon_color, channel_facebook_pages.provider_name, channel_tiktok.provider_name, users.device_trust_version.",
+          "minimum": { "tables.recall": 1, "columns.precision": 0.993, "columns.recall": 1 }
         }
       ]
     },

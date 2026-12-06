@@ -1,12 +1,16 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import { evaluateRailsRoutes, extractRailsEndpoints } from '../src/extract/endpoints/rails.js';
 import { resolveDuplicates } from '../src/extract/endpoints/index.js';
 import { parseRailsSchema, railsSchemaProvider } from '../src/extract/schema/rails-schema.js';
 import { extractRailsJobs } from '../src/extract/jobs/rails-jobs.js';
-import { readRubySource, rubyLiteral, rubyLiteralList } from '../src/extract/ruby-source.js';
 import { pluralize, singularize } from '../src/extract/inflect.js';
+import { loadRubyGrammar } from '../src/extract/ruby-ast.js';
+
+// The routes evaluator parses synchronously once the Ruby grammar is loaded.
+beforeAll(() => loadRubyGrammar());
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'rails-app');
 
@@ -16,26 +20,7 @@ const routesOf = (body: string, apiOnly = false): readonly string[] =>
     .routes.map((route) => `${route.method} ${route.path}`)
     .sort();
 
-describe('Ruby source helpers', () => {
-  it('blanks comments and heredoc bodies but keeps line count', () => {
-    const source = readRubySource("get 'a' # get 'b'\nx = <<~TEXT\n  get 'c'\nTEXT\nget 'd'\n");
-    expect(source.code.split('\n')).toHaveLength(6);
-    expect(source.code).not.toContain("'b'");
-    expect(source.code).not.toContain("'c'");
-    expect(source.code).toContain("'d'");
-  });
-
-  it('does not treat a hash inside a string as a comment', () => {
-    expect(readRubySource("get 'a#b', to: 'c#d'").code).toContain("'c#d'");
-  });
-
-  it('refuses to read an interpolated string as a literal', () => {
-    expect(rubyLiteral('"webhooks/#{env}"')).toBeUndefined();
-    expect(rubyLiteral(':feed')).toBe('feed');
-    expect(rubyLiteralList('%i[index show]')).toEqual(['index', 'show']);
-    expect(rubyLiteralList('[:a, compute]')).toBeUndefined();
-  });
-
+describe('Rails inflection', () => {
   it('inflects the way Rails does for ordinary nouns', () => {
     expect(['articles', 'categories', 'addresses', 'statuses', 'people', 'news'].map(singularize)).toEqual([
       'article',
@@ -153,11 +138,10 @@ describe('Rails route DSL', () => {
       draw("mount Sidekiq::Web => '/sidekiq'\ndevise_for :users"),
       { apiOnly: false },
     );
-    expect(result.routes).toEqual([]);
-    expect(result.gaps.map((gap) => gap.kind).sort()).toEqual([
-      'rails-devise-routes-not-extracted',
-      'rails-mounted-engine-not-extracted',
-    ]);
+    // The mount point is a real route (Rails matches every verb); what the gem serves under it
+    // is reported as a gap by the repository reader, which knows whether the engine is in the repo.
+    expect(result.routes.map((route) => `${route.method} ${route.path} ${route.mount}`)).toEqual(['ALL /sidekiq Sidekiq::Web']);
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(['rails-devise-routes-not-extracted']);
   });
 
   it('ignores a route that only appears in a comment', () => {
@@ -244,11 +228,11 @@ describe('Rails endpoints from a repository', () => {
     expect(find('GET', '/dynamic')?.finalPathResolved).toBe(false);
   });
 
-  it('is deterministic and marks everything low certainty', async () => {
+  it('is deterministic and marks everything as read from the syntax tree', async () => {
     const first = await extractRailsEndpoints({ root: FIXTURE, exclude: [] });
     const second = await extractRailsEndpoints({ root: FIXTURE, exclude: [] });
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
-    expect(first.entries.every((entry) => entry.certainty === 'low' && entry.extractionMethod === 'regex')).toBe(true);
+    expect(first.entries.every((entry) => entry.certainty === 'high' && entry.extractionMethod === 'ast')).toBe(true);
   });
 
   it('finds nothing in a repository without Rails routes', async () => {
@@ -258,6 +242,9 @@ describe('Rails endpoints from a repository', () => {
 });
 
 describe('Rails schema.rb', () => {
+  // parseRailsSchema reads the Ruby syntax tree synchronously.
+  beforeAll(() => loadGrammar('ruby'));
+
   it('reads tables, columns, keys and indexes', async () => {
     const result = await railsSchemaProvider.run({ root: FIXTURE, exclude: [] });
     const articles = result.entries.find((entry) => entry.name === 'articles');
@@ -394,12 +381,6 @@ describe('Ruby regex literals', () => {
     ]);
   });
 
-  it('does not read a division as a regex', () => {
-    const source = readRubySource("x = total / 2 # half\ny = a/b\nget '/z', to: 'a#b'\n");
-    expect(source.code).not.toContain('half');
-    expect(source.masked).toContain('total / 2');
-    expect(source.code).toContain("'/z'");
-  });
 });
 
 describe('Rails routes declared in loops and with_options', () => {

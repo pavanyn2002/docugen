@@ -6,7 +6,6 @@ import { extractLaravelEndpoints } from '../src/extract/endpoints/laravel.js';
 import { evaluateLaravelRoutes } from '../src/extract/endpoints/laravel-routes.js';
 import { foldLaravelMigrations, laravelMigrationsProvider } from '../src/extract/schema/laravel-migrations.js';
 import { extractLaravelJobs } from '../src/extract/jobs/laravel-jobs.js';
-import { phpString, readPhpSource } from '../src/extract/php-source.js';
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'laravel-app');
 
@@ -17,30 +16,6 @@ const routesOf = (body: string): readonly string[] =>
   evaluateLaravelRoutes('routes/web.php', `<?php\n${body}\n`, {})
     .routes.map((route) => `${route.method} ${route.path}`)
     .sort();
-
-describe('PHP source helpers', () => {
-  it('blanks comments and heredocs but keeps offsets and lines', () => {
-    const raw = "<?php\n// Route::get('/a');\n/* Route::get('/b'); */\n# c\n$x = <<<EOT\nRoute::get('/d');\nEOT;\nRoute::get('/e');\n";
-    const source = readPhpSource(raw);
-    expect(source.code).toHaveLength(raw.length);
-    expect(source.masked).toHaveLength(raw.length);
-    expect(source.code.split('\n')).toHaveLength(raw.split('\n').length);
-    expect(source.code).not.toMatch(/\/[abcd]'/);
-    expect(source.code).toContain("'/e'");
-    expect(source.masked).not.toContain('/e');
-  });
-
-  it('keeps a PHP 8 attribute, which starts with a hash', () => {
-    expect(readPhpSource('#[Route("/x")]\n').code).toContain('#[Route');
-  });
-
-  it('refuses to read an interpolated string as a literal', () => {
-    expect(phpString("'a\\'b'")).toBe("a'b");
-    expect(phpString('"plain"')).toBe('plain');
-    expect(phpString('"users/$id"')).toBeUndefined();
-    expect(phpString("'a' . $b")).toBeUndefined();
-  });
-});
 
 describe('Laravel route declarations', () => {
   it('expands a resource into its seven routes and an API resource into five', () => {
@@ -243,7 +218,8 @@ describe('Laravel migrations', () => {
 
     expect(kinds).toContain('laravel-migration-raw-sql');
     expect(kinds).toContain('laravel-migration-statement-not-folded');
-    expect(kinds).toContain('php-parsed-heuristically');
+    // Read from the syntax tree since 2.0: no heuristic-reader notice.
+    expect(kinds).not.toContain('php-parsed-heuristically');
   });
 
   it('ignores down() and a computed table name', () => {

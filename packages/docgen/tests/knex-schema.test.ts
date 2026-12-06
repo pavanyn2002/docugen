@@ -229,4 +229,26 @@ describe('Knex review regressions', () => {
     expect(result.gaps.map((gap) => gap.kind)).toEqual(['knex-schema-outside-migration']);
     expect(result.gaps[0]?.source?.file).toBe('src/db/setup.js');
   });
+
+  it('does not report a createTable call that only appears in a comment or string', async () => {
+    const root = await makeRepo({
+      'src/schema/knex-reader.ts':
+        '/**\n * Reads a Knex table builder:\n *\n *   knex.schema.createTable(\'users\', (t) => { ... })\n */\n' +
+        "// knex.schema.createTable('also_a_comment')\n" +
+        "export const example = \"knex.schema.createTable('in_a_string')\";\n",
+    });
+    expect(await run(root)).toEqual({ entries: [], gaps: [] });
+  });
+
+  it('reports the line of the real call when a comment mentions createTable first', async () => {
+    const root = await makeRepo({
+      'src/db/setup.js':
+        "// Uses knex.schema.createTable( below.\n" +
+        "const knex = require('knex')(config);\n" +
+        "await knex.schema.createTable('audit_log', (t) => { t.increments('id'); });\n",
+    });
+    const result = await run(root);
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(['knex-schema-outside-migration']);
+    expect(result.gaps[0]?.source?.line).toBe(3);
+  });
 });

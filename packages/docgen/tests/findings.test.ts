@@ -302,4 +302,24 @@ describe('runtime guards', () => {
 
     expect(JSON.stringify(await findingsFor(root))).toBe(first);
   });
+
+  // Claude Code keeps agent worktrees (full checkouts of the same repository)
+  // under .claude/worktrees. Reading them would list every route, table and
+  // variable once per worktree, from code that is not this checkout's.
+  it('produces identical results when agent worktrees sit inside the repository', async () => {
+    const root = await makeRepo({
+      'package.json': '{"dependencies":{"prisma":"^6.0.0"}}',
+      'prisma/schema.prisma': 'model User {\n  id String @id\n}\n',
+      'src/app.ts': "export const q = () => 'User';\n",
+    });
+
+    const first = JSON.stringify(await findingsFor(root));
+
+    const copy = path.join(root, '.claude/worktrees/agent-1');
+    await fs.mkdir(path.join(copy, 'prisma'), { recursive: true });
+    await fs.writeFile(path.join(copy, 'prisma/schema.prisma'), 'model Ghost {\n  id String @id\n}\n', 'utf8');
+    await fs.writeFile(path.join(copy, '.env.example'), 'WORKTREE_ONLY_VAR=1\n', 'utf8');
+
+    expect(JSON.stringify(await findingsFor(root))).toBe(first);
+  });
 });

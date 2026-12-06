@@ -14,12 +14,12 @@ are, but get no new investment until the core is reliable.
 | # | Weakness | Area | Severity | Effort | Status |
 |---|---|---|---|---|---|
 | 1 | Drift detection compares rendered Markdown only, and every page embeds one global fingerprint | correctness, user impact | high | M | **done in 1.6.0** (semantic snapshot and `docgen diff`) |
-| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **opt-out done in 1.6.0**; default unchanged pending a decision |
+| 2 | A JS/TS config file in the analyzed repository is executed | security | high | S–M | **done in 2.0.0** (read statically by default; execution only with `--allow-config-exec`) |
 | 3 | `npx docugen` runs an unrelated third-party package | security, adoption | high | S | **done in 1.6.0** (bin alias, docs, CI and test guard); the name itself is not ours |
 | 4 | Accuracy against real repositories is measured by scripts outside the repo, so it can regress silently | reliability | high | M | **done in 1.6.0** (`bench/`) |
-| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done in 1.6.0** |
+| 5 | Guard reporting ignores exemptions and out-of-source security config | security-relevant correctness | medium-high | M | **done in 1.6.0**; Spring Security rules interpreted and gateway guards read in 2.0.0 |
 | 6 | Every page is rewritten on any change (global `evidence_fingerprint`) | user impact | medium | S | **done in 1.6.0** |
-| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **done in 1.6.0**: every endpoint reader probed, all misses found fixed; syntax-tree rewrite not justified by measurement |
+| 7 | Python, Java, Go, Ruby, PHP and C# are read by pattern matching | correctness | medium | L | **done in 2.0.0 for Java, Kotlin, Go, Ruby, PHP and C#** (syntax trees, measured against independent truth); Python endpoints, models and jobs remain |
 | 8 | Large repositories: full in-memory runs, no extraction progress | performance, reliability | medium | M | **profiled; hotspots fixed and progress added in 1.6.0**; `index` memory remains |
 | 9 | 30 top-level commands for a tool whose core is four | user impact | low-medium | S | **done in 1.6.0** |
 | 10 | Dev-dependency advisories (vitest, mermaid → katex) | security (dev only) | low | S | **vitest done in 1.6.0**; katex accepted, see below |
@@ -55,7 +55,7 @@ and a missing snapshot at the base is reported.
 **Remaining.** See [KNOWN-LIMITATIONS.md § Drift detection](KNOWN-LIMITATIONS.md#drift-detection).
 Item 6 (done) removed the page churn that made the file-level list noisy.
 
-## 2. Repository config files are executed
+## 2. Repository config files are executed — done (2.0.0)
 
 **Finding.** `config/load.ts` imports `docgen.config.{ts,mts,mjs,js,cjs}` with
 `jiti`, which runs it. Running Docugen on an untrusted repository that ships
@@ -73,11 +73,20 @@ Option (a) is safer. It breaks repositories that rely on a TS config, so it
 needs a migration note and probably a major version. **Decision needed from the
 maintainer.**
 
-**Done:** option (b). `--no-config-exec` / `DOCGEN_NO_CONFIG_EXEC=1` refuses a
-code config with `config-exec-refused` before anything in it runs. JSON config
-still works. `tests/config-exec.test.ts` proves the file is never evaluated: its
-config writes a marker file when run, and the marker must not exist. The
-behaviour is documented in configuration.md, commands.md and the threat model.
+**Done in 1.6.0:** option (b). `--no-config-exec` / `DOCGEN_NO_CONFIG_EXEC=1`
+refuses a code config with `config-exec-refused` before anything in it runs.
+JSON config still works. `tests/config-exec.test.ts` proves the file is never
+evaluated: its config writes a marker file when run, and the marker must not
+exist.
+
+**Done in 2.0.0, a stricter form of option (a).** A JS/TS config is read from its
+syntax tree (`src/config/static-config.ts`), so the plain-object configs almost
+every repository has keep working with nothing executed, and no flag is needed.
+A config that needs execution is refused with the line at fault. Execution
+needs `--allow-config-exec` / `DOCGEN_ALLOW_CONFIG_EXEC=1`, which
+`--no-config-exec` overrides. This is the major version's breaking change; the
+migration note is [upgrading-to-2.md](../upgrading-to-2.md). Covered by
+`tests/config-exec.test.ts` and `tests/static-config.test.ts`.
 
 ## 3. `npx docugen` resolves to someone else's package
 
@@ -99,7 +108,7 @@ correct.
   would change that (an npm name dispute, or publishing under it). That is the
   maintainer's call.
 
-## 4. No reproducible accuracy suite
+## 4. No reproducible accuracy suite — done (1.6.0, extended in 2.0.0)
 
 **Finding.** Accuracy on real repositories is real: 292/292 mealie endpoints,
 guards and columns; 291/291 immich spec operations. But it is measured by
@@ -133,6 +142,13 @@ offline unit suite. Record results in BENCHMARKS.md.
     `@ApiExcludeEndpoint()`, checked).
 - Next step: add a Django, Spring and Express repository with an equally
   independent truth.
+- **2.0.0:** immich precision is 1 (291 of 291), because routes hidden on
+  purpose (`@ApiExcludeEndpoint()`) are marked `specExcluded` and scored
+  separately. Twelve repositories were added: eShop, firefly-iii, photoprism,
+  portainer, klaw and forem for endpoints, and spring-petclinic-rest,
+  symfony/demo, jellyfin, bitwarden-server, mastodon and chatwoot for schema.
+  New check kinds were added for them. Django and Express still have no
+  entry.
 
 ## 5. Guard reporting
 
@@ -155,6 +171,15 @@ security-relevant fact users look for.
   `HttpSecurity` / `SecurityFilterChain` / `WebSecurityConfigurerAdapter`, never
   at an import or a comment. On mall it found both `SecurityConfig.java` files.
   Endpoint counts are unchanged on mall, cal.com and bitwarden.
+- **2.0.0: Spring Security rules are interpreted.** Chains are applied
+  first-match by URL pattern, with conditional chains labelled and unreadable
+  rules carried as caveats. The 1.6.0 gap now fires only for configuration that
+  cannot be placed in a chain. mall: 238 endpoints gain a label.
+- **2.0.0: guards applied in front of the code.** Kong, Kubernetes Ingress,
+  Gateway API, Traefik, nginx, Envoy, Istio, AWS API Gateway and Azure API
+  Management configuration committed in the repository adds its guards to the
+  endpoints it reaches. ASP.NET policies show their requirements. Laravel and
+  Symfony controller-level guards are read.
 - **Tests:** `tests/nest-application.test.ts` and
   `tests/spring-security-config.test.ts`.
 
@@ -172,17 +197,37 @@ applied wherever pages are produced (`renderAll`, `writeAll`,
 guard and asserts that only `api.md` and `snapshot.json` change. Upgrading
 rewrites every page once.
 
-## 7. Heuristic readers
+## 7. Heuristic readers — done for Java, Kotlin, Go, Ruby, PHP and C# (2.0.0)
 
 **Finding.** Six languages are read by pattern matching (marked low
 certainty). It holds up on the measured repositories, but unusual formatting
 (decorators split across lines in unexpected ways, string concatenation in
 paths) is where misses come from, and a miss produces no gap.
 
-**Fix.** Python first. `tree-sitter-python` is already a dependency and already
-used for Django. Move FastAPI and Flask decorator reading onto the syntax tree,
-keep the mealie and polar results as the regression bar, and only then
-consider other languages.
+**Fix (original plan).** Python first. The tree-sitter Python grammar is
+already vendored (WebAssembly) and used for Django. Move FastAPI and Flask
+decorator reading onto the syntax tree, keep the mealie and polar results as
+the regression bar, and only then consider other languages.
+
+**What 2.0.0 did instead.** The other languages were rewritten first. Java,
+Kotlin, Go, Ruby, PHP and C# endpoints, schema and jobs now read tree-sitter syntax trees through a
+shared layer (`src/parse/tree-sitter.ts`, grammars vendored as WebAssembly). The
+old text lexers are deleted. Each rewrite was checked two ways:
+- run side by side with the old reader on real repositories, explaining every
+  difference;
+- measured against independent truth in `bench/` (eShop, firefly-iii,
+  photoprism, portainer, klaw, forem, and six schema entries).
+
+Results are in BENCHMARKS.md and the 2.0.0 CHANGELOG. Examples: Discourse's
+routes under `scope path: nil` were all marked unresolved (1,712 → 4), Rails
+jobs that inherit `perform` were missed without a gap (Discourse: 2 → 417
+jobs), and gorilla/mux, recognised but not read before, is now read
+(portainer: 0 → 297 endpoints).
+
+**Remaining.** Python endpoints, models and jobs (FastAPI, Flask, Django, DRF,
+SQLAlchemy, Celery and the rest) are still pattern matchers. Move them next,
+with mealie (`bench/`) and polar as the regression bar. The Python symbol
+graph and Django's `@api_view` binding already use the WebAssembly grammar.
 
 **Done so far (measured, not speculative).** The FastAPI and Flask readers were
 probed with awkward but valid code:
@@ -281,9 +326,9 @@ shares, once, so rows show only what differs. `snapshot.json` keeps the full
 list per endpoint, so `docgen diff` still reports an app-wide guard being
 dropped.
 
-**Status.** Every endpoint reader has now been probed. The defects found are
-fixed and tested. Moving the Python readers onto the syntax tree stays
-unjustified until a measured miss calls for it.
+**Status at 1.6.0.** Every endpoint reader had been probed, and the defects
+found were fixed and tested. 2.0.0 then moved every non-Python reader onto
+syntax trees (above).
 
 ## 8. Large repositories
 
@@ -383,7 +428,7 @@ mermaid → katex (low). They affect only contributors running tests.
 ## Later, on demand
 
 These are recorded as extension points, not V1 work:
-- GraphQL and tRPC readers.
+- GraphQL and tRPC readers (operations done in 1.6.0).
 - Multi-repository analysis.
 - A GitHub App.
 - Enterprise policy packs.

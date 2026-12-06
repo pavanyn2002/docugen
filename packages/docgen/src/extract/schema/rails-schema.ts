@@ -3,17 +3,22 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { ancestor, descendants, lineOf, loadGrammar, syntaxErrorGap, withTreeSync } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { singularize } from '../inflect.js';
 import {
-  RUBY_IGNORE_GLOBS,
-  parseRubyArgs,
-  readRubySource,
+  RUBY_TREE_IGNORE_GLOBS,
+  rubyArgs,
+  rubyBlock,
+  rubyBlockParameter,
+  rubyBodyStatements,
   rubyLiteral,
   rubyLiteralList,
-  rubyStatements,
-} from '../ruby-source.js';
+  rubyMethodName,
+} from '../ruby-literals.js';
+import type { RubyArgs } from '../ruby-literals.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
@@ -22,9 +27,9 @@ import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from
  *
  * Rails writes this file itself from the live database after every migration,
  * one `create_table` block per table in a fixed layout. That makes it the
- * framework's own statement of the schema rather than application code, so it
- * is read line by line and its entries are high certainty — unlike the
- * migrations, which are arbitrary Ruby and are deliberately not replayed.
+ * framework's own statement of the schema rather than application code, so its
+ * entries are high certainty — unlike the migrations, which are arbitrary Ruby
+ * and are deliberately not replayed. It is read from its Ruby syntax tree.
  */
 const SCHEMA_FILE_GLOBS = ['db/schema.rb', '**/db/schema.rb', 'db/*_schema.rb', '**/db/*_schema.rb'];
 
@@ -44,7 +49,7 @@ export async function railsStructureSqlGlobs(args: {
   const files = (
     await fg(SCHEMA_FILE_GLOBS, {
       cwd: args.root,
-      ignore: [...args.exclude, ...RUBY_IGNORE_GLOBS],
+      ignore: [...args.exclude, ...RUBY_TREE_IGNORE_GLOBS],
       onlyFiles: true,
     })
   )
@@ -59,6 +64,7 @@ export async function railsStructureSqlGlobs(args: {
     } catch {
       continue;
     }
+    await loadGrammar('ruby');
     if (parseRailsSchema(file, contents).entries.length > 0) directories.add(path.posix.dirname(file));
   }
   return [...directories]
@@ -71,7 +77,7 @@ export const railsSchemaProvider: SchemaProvider = {
   name: 'Rails schema.rb',
 
   async run(context: SchemaProviderContext): Promise<SchemaProviderResult> {
-    const ignore = [...context.exclude, ...RUBY_IGNORE_GLOBS];
+    const ignore = [...context.exclude, ...RUBY_TREE_IGNORE_GLOBS];
     const files = (
       await fg(SCHEMA_FILE_GLOBS, {
         cwd: context.root,
@@ -92,6 +98,7 @@ export const railsSchemaProvider: SchemaProvider = {
       } catch {
         continue;
       }
+      await loadGrammar('ruby');
       const parsed = parseRailsSchema(file, contents);
       entries.push(...parsed.entries);
       gaps.push(...parsed.gaps);
@@ -134,66 +141,87 @@ interface TableDraft {
   readonly relations: SchemaRelation[];
 }
 
+/**
+ * Read one schema dump. Synchronous: the Ruby grammar must be loaded
+ * (`loadGrammar('ruby')`) first.
+ */
 export function parseRailsSchema(
   file: string,
   contents: string,
 ): { readonly entries: readonly SchemaEntry[]; readonly gaps: readonly Gap[] } {
+  return withTreeSync('ruby', contents, (root) => readSchemaTree(file, contents, root));
+}
+
+function readSchemaTree(
+  file: string,
+  contents: string,
+  root: SyntaxNode,
+): { readonly entries: readonly SchemaEntry[]; readonly gaps: readonly Gap[] } {
   const tables = new Map<string, TableDraft>();
   const gaps: Gap[] = [];
-  let current: TableDraft | undefined;
   // Rails 7 stamps the dump with its version; from 5.1 an implicit key is a
   // bigint. Older dumps carry no version, and there the implicit key was an
   // integer before 5.1 — so without the stamp the type cannot be told.
   const versioned = /ActiveRecord::Schema\[\d/.test(contents);
   const implicitKeys: string[] = [];
+  const calls = descendants(root, 'call');
+  // A `t.index` inside a table block is not a schema-level statement.
+  const topLevel = (call: SyntaxNode): boolean => ancestor(call, 'call') === undefined || isDefineBlockCall(call);
 
-  for (const statement of rubyStatements(readRubySource(contents))) {
-    const createTable = /^create_table\s+([\s\S]*?)\s+do\s*\|\w+\|\s*$/.exec(statement.code);
-    if (createTable?.[1] !== undefined) {
-      const args = parseRubyArgs(createTable[1]);
-      const name = rubyLiteral(args.positional[0] ?? '');
-      if (name === undefined) {
-        current = undefined;
-        continue;
-      }
-      current = { name, line: statement.line, fields: [], indexes: [], relations: [] };
-      tables.set(name, current);
-      const keys = primaryKeyFields(args.options, versioned ? 'bigint' : 'primary_key');
-      if (!versioned && keys.some((key) => key.type === 'primary_key')) implicitKeys.push(name);
-      current.fields.push(...keys);
+  for (const call of calls) {
+    if (rubyMethodName(call) !== 'create_table' || !topLevel(call)) continue;
+    const args = rubyArgs(call);
+    const name = rubyLiteral(args.positional[0]);
+    if (name === undefined) {
+      gaps.push({
+        extractor: 'schema',
+        kind: 'rails-schema-table-unresolved',
+        message: `A create_table in ${file} names its table with an expression that is not a literal, so it is not listed.`,
+        source: { file, line: lineOf(call) },
+      });
       continue;
     }
+    const table: TableDraft = { name, line: lineOf(call), fields: [], indexes: [], relations: [] };
+    tables.set(name, table);
+    const keys = primaryKeyFields(args.options, versioned ? 'bigint' : 'primary_key');
+    if (!versioned && keys.some((key) => key.type === 'primary_key')) implicitKeys.push(name);
+    table.fields.push(...keys);
 
-    if (/^end\b/.test(statement.masked)) {
-      current = undefined;
+    const block = rubyBlock(call);
+    const variable = block === undefined ? undefined : rubyBlockParameter(block);
+    for (const statement of rubyBodyStatements(block)) {
+      if (statement.type !== 'call') continue;
+      const receiver = statement.childForFieldName('receiver');
+      const method = rubyMethodName(statement);
+      if (receiver?.type !== 'identifier' || receiver.text !== variable || method === undefined) continue;
+      readColumn(table, method, rubyArgs(statement));
+    }
+  }
+
+  // Scenic's `create_view "name", sql_definition: <<-SQL ... SQL`: the view is
+  // part of the schema, but its columns are whatever the SQL selects.
+  const views: { name: string; line: number }[] = [];
+  for (const call of calls) {
+    if (rubyMethodName(call) !== 'create_view' || !topLevel(call)) continue;
+    const name = rubyLiteral(rubyArgs(call).positional[0]);
+    if (name !== undefined && !tables.has(name)) views.push({ name, line: lineOf(call) });
+  }
+
+  for (const call of calls) {
+    const method = rubyMethodName(call);
+    if ((method !== 'add_foreign_key' && method !== 'add_index') || !topLevel(call)) continue;
+    const args = rubyArgs(call);
+    const table = tables.get(rubyLiteral(args.positional[0]) ?? '');
+    if (table === undefined) continue;
+    if (method === 'add_index') {
+      pushIndex(table, args.positional[1], args.options);
       continue;
     }
-
-    const column = /^t\.([a-z_]\w*)\s*([\s\S]*)$/.exec(statement.code);
-    if (column !== null && current !== undefined) {
-      readColumn(current, column[1] as string, parseRubyArgs(stripParens(column[2] as string)));
-      continue;
-    }
-
-    const foreignKey = /^add_foreign_key\s+([\s\S]*)$/.exec(statement.code);
-    if (foreignKey?.[1] !== undefined) {
-      const args = parseRubyArgs(stripParens(foreignKey[1]));
-      const from = rubyLiteral(args.positional[0] ?? '');
-      const to = rubyLiteral(args.positional[1] ?? '');
-      const table = from === undefined ? undefined : tables.get(from);
-      if (table === undefined || to === undefined) continue;
-      const columnOption = args.options.get('column');
-      const field = columnOption === undefined ? `${singularize(to)}_id` : rubyLiteral(columnOption);
-      if (field !== undefined) table.relations.push({ field, targetModel: to, cardinality: 'many-to-one' });
-      continue;
-    }
-
-    const addIndex = /^add_index\s+([\s\S]*)$/.exec(statement.code);
-    if (addIndex?.[1] !== undefined) {
-      const args = parseRubyArgs(stripParens(addIndex[1]));
-      const table = tables.get(rubyLiteral(args.positional[0] ?? '') ?? '');
-      if (table !== undefined) pushIndex(table, args.positional[1], args.options);
-    }
+    const to = rubyLiteral(args.positional[1]);
+    if (to === undefined) continue;
+    const columnOption = args.options.get('column');
+    const fieldName = columnOption === undefined ? `${singularize(to)}_id` : rubyLiteral(columnOption);
+    if (fieldName !== undefined) table.relations.push({ field: fieldName, targetModel: to, cardinality: 'many-to-one' });
   }
 
   const entries: SchemaEntry[] = [...tables.values()].map((table) => {
@@ -208,12 +236,36 @@ export function parseRailsSchema(
       name: table.name,
       kind: 'table' as const,
       fields: table.fields
-        .map((field) => (uniqueColumns.has(field.name) ? { ...field, isUnique: true } : field))
+        .map((item) => (uniqueColumns.has(item.name) ? { ...item, isUnique: true } : item))
         .sort((a, b) => compareStrings(a.name, b.name)),
       indexes: table.indexes,
       relations: [...table.relations].sort((a, b) => compareStrings(a.field, b.field)),
     };
   });
+
+  for (const view of views) {
+    entries.push({
+      id: `schema:view:${view.name}`,
+      source: { file, line: view.line },
+      extractionMethod: 'schema',
+      certainty: 'high',
+      name: view.name,
+      kind: 'view',
+      fields: [],
+      indexes: [],
+      relations: [],
+    });
+  }
+  if (views.length > 0) {
+    gaps.push({
+      extractor: 'schema',
+      kind: 'rails-schema-view-columns-not-read',
+      message:
+        `${views.length} database view(s) are defined with SQL in the schema dump, so they are listed without their ` +
+        `columns: ${views.map((view) => view.name).sort(compareStrings).join(', ')}.`,
+      source: { file, line: (views[0] as { line: number }).line },
+    });
+  }
 
   if (implicitKeys.length > 0) {
     gaps.push({
@@ -226,31 +278,35 @@ export function parseRailsSchema(
       source: { file },
     });
   }
+  const syntax = syntaxErrorGap('schema', file, root, 'Tables');
+  if (syntax !== undefined) gaps.push(syntax);
 
   return { entries: entries.sort((a, b) => compareStrings(a.name, b.name)), gaps };
 }
 
-function stripParens(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1) : trimmed;
+/**
+ * Statements directly inside `ActiveRecord::Schema.define do ... end` (or
+ * inside any block that is not a `create_table`), which is where Rails writes
+ * `create_table`, `add_index` and `add_foreign_key`.
+ */
+function isDefineBlockCall(call: SyntaxNode): boolean {
+  const enclosing = ancestor(call, 'call');
+  return enclosing !== undefined && rubyMethodName(enclosing) !== 'create_table';
 }
 
 /** The key Rails creates for `create_table`: `id bigint` unless told otherwise. */
-function primaryKeyFields(options: ReadonlyMap<string, string>, implicitType: string): readonly SchemaField[] {
+function primaryKeyFields(options: ReadonlyMap<string, SyntaxNode>, implicitType: string): readonly SchemaField[] {
   const id = options.get('id');
   const primaryKey = options.get('primary_key');
   // A composite or renamed key is declared on the columns themselves.
-  if (id === 'false') return [];
-  if (primaryKey !== undefined && rubyLiteral(primaryKey) === undefined) return [];
+  if (id?.type === 'false') return [];
+  const keyName = primaryKey === undefined ? 'id' : rubyLiteral(primaryKey);
+  if (keyName === undefined) return [];
   const type = id === undefined ? implicitType : (rubyLiteral(id) ?? implicitType);
-  return [{ name: primaryKey === undefined ? 'id' : (rubyLiteral(primaryKey) as string), type, nullable: false, isPrimaryKey: true }];
+  return [{ name: keyName, type, nullable: false, isPrimaryKey: true }];
 }
 
-function readColumn(
-  table: TableDraft,
-  method: string,
-  args: ReturnType<typeof parseRubyArgs>,
-): void {
+function readColumn(table: TableDraft, method: string, args: RubyArgs): void {
   if (method === 'index') {
     pushIndex(table, args.positional[0], args.options);
     return;
@@ -265,16 +321,15 @@ function readColumn(
   // Constraints and exclusion rules are not columns.
   if (method === 'check_constraint' || method === 'exclusion_constraint' || method === 'unique_constraint') return;
 
-  const nullable = args.options.get('null') !== 'false';
-  const defaultValue = args.options.get('default');
+  const nullable = args.options.get('null')?.type !== 'false';
+  const defaultValue = args.options.get('default')?.text;
 
   if (method === 'references' || method === 'belongs_to') {
     for (const written of args.positional) {
       const name = rubyLiteral(written);
       if (name === undefined) continue;
-      const typeOption = args.options.get('type');
-      table.fields.push({ name: `${name}_id`, type: (typeOption && rubyLiteral(typeOption)) || 'bigint', nullable });
-      if (args.options.get('polymorphic') === 'true') {
+      table.fields.push({ name: `${name}_id`, type: rubyLiteral(args.options.get('type')) || 'bigint', nullable });
+      if (args.options.get('polymorphic')?.type === 'true') {
         table.fields.push({ name: `${name}_type`, type: 'string', nullable });
       }
     }
@@ -283,7 +338,7 @@ function readColumn(
 
   // `t.column "name", :type` spells the type as an argument.
   const names = method === 'column' ? args.positional.slice(0, 1) : args.positional;
-  const type = method === 'column' ? (rubyLiteral(args.positional[1] ?? '') ?? 'unknown') : method;
+  const type = method === 'column' ? (rubyLiteral(args.positional[1]) ?? 'unknown') : method;
   for (const written of names) {
     const name = rubyLiteral(written);
     if (name === undefined) continue;
@@ -297,15 +352,14 @@ function readColumn(
   }
 }
 
-function pushIndex(table: TableDraft, columns: string | undefined, options: ReadonlyMap<string, string>): void {
-  const fields = columns === undefined ? undefined : rubyLiteralList(columns);
+function pushIndex(table: TableDraft, columns: SyntaxNode | undefined, options: ReadonlyMap<string, SyntaxNode>): void {
+  const fields = rubyLiteralList(columns);
   // An expression index (`"lower(email)"`) still names what it covers; a computed list does not.
   if (fields === undefined || fields.length === 0) return;
-  const nameOption = options.get('name');
-  const name = nameOption === undefined ? undefined : rubyLiteral(nameOption);
+  const name = rubyLiteral(options.get('name'));
   table.indexes.push({
     ...(name === undefined ? {} : { name }),
     fields,
-    ...(options.get('unique') === 'true' ? { unique: true } : {}),
+    ...(options.get('unique')?.type === 'true' ? { unique: true } : {}),
   });
 }

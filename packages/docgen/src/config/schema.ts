@@ -42,6 +42,9 @@ export const ALWAYS_EXCLUDE: readonly string[] = Object.freeze([
   '**/docs/legacy-archive/**',
   // Local evidence-graph index. It is rebuilt from source and may be large.
   '**/.docgen/cache/**',
+  // Claude Code agent worktrees: whole checkouts of this same repository on
+  // other branches. Reading them would document each route and table again.
+  '**/.claude/worktrees/**',
 ]);
 
 /** Node-count ceiling above which a diagram aggregates instead of emitting a hairball (SPEC 6.3). */

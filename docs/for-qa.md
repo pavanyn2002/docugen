@@ -16,7 +16,7 @@ A page with no badges at all — `routes.md`, `api.md`, `schema.md`, `jobs.md`, 
 
 The `guide/` folder is the opposite: it is written by a model to explain those facts, and every sentence in it is `inferred`. Use it to understand what something is meant to do, then confirm against the code it links to before you write a test from it. A part of a guide page marked "the code this was written from has changed since" describes an older version.
 
-A row marked `~heuristic` was read by pattern matching rather than a full parser (this applies to Python, Java, Kotlin, Go, Ruby, PHP and C#). It is still a fact with a link to the code, but check the link the first time you rely on it. See [Supported stacks](supported-stacks.md).
+A row marked `~heuristic` was read by pattern matching rather than a full parser (since 2.0 this applies to Python only; Java, Kotlin, Go, Ruby, PHP and C# are read from syntax trees). It is still a fact with a link to the code, but check the link the first time you rely on it. See [Supported stacks](supported-stacks.md).
 
 ## Where to start
 

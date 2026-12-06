@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGormSchema, gormProvider, gormTableName, parseGormStructs } from '../src/extract/schema/gorm.js';
-import { goSnakeCase } from '../src/extract/go-source.js';
+import { buildGormSchema, goSnakeCase, gormProvider, gormTableName, parseGormStructs } from '../src/extract/schema/gorm.js';
 import type { SchemaEntry } from '../src/types/entries.js';
+
+// parseGormStructs reads the Go syntax tree synchronously.
+beforeAll(() => loadGrammar('go'));
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'go-gin-app');
 
@@ -43,10 +46,10 @@ describe('GORM schema provider', () => {
     ]);
   });
 
-  it('marks every entry as heuristic and says so', async () => {
+  it('reads every entry from the syntax tree, with no heuristic gap', async () => {
     const result = await run();
-    expect(result.entries.every((entry) => entry.extractionMethod === 'regex' && entry.certainty === 'low')).toBe(true);
-    expect(result.gaps.find((gap) => gap.kind === 'go-parsed-heuristically')?.message).toContain('7 GORM model');
+    expect(result.entries.every((entry) => entry.extractionMethod === 'ast' && entry.certainty === 'high')).toBe(true);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('go-parsed-heuristically');
   });
 
   it('uses a literal TableName() and otherwise reports the derived names', async () => {

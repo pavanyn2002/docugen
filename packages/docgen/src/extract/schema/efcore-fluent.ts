@@ -1,12 +1,14 @@
 import type { SchemaRelation } from '../../types/entries.js';
-import type { EfConfigScope } from './efcore-scan.js';
+import { literalOf } from '../csharp-tree.js';
+import type { StringExpr } from '../csharp-tree.js';
+import type { EfConfigScope, FluentArg, FluentLink } from './efcore-scan.js';
 
 /**
  * What the fluent API says about one entity.
  *
- * Each statement is read on its own, with patterns for the handful of calls
- * that change a table's shape. A call whose argument is not a literal or a
- * simple member lambda is recorded as unresolved rather than interpreted.
+ * Each call chain is read link by link, for the handful of calls that change a
+ * table's shape. A call whose argument is not a literal or a simple member
+ * lambda is recorded as unresolved rather than interpreted.
  */
 
 type Cardinality = NonNullable<SchemaRelation['cardinality']>;
@@ -19,11 +21,20 @@ export interface FluentRelation {
   readonly inverseCardinality: Cardinality;
 }
 
+export interface UnresolvedName {
+  /** As written, whitespace collapsed. */
+  readonly expression: string;
+  /** The same expression, to evaluate once the repository's constants are known. */
+  readonly expr: StringExpr;
+  readonly file: string;
+  readonly line: number;
+}
+
 export interface FluentConfig {
   readonly tableName?: string;
   readonly isView: boolean;
-  /** Table-name expressions that were not string literals, as written. */
-  readonly unresolvedNames: readonly { readonly expression: string; readonly file: string; readonly line: number }[];
+  /** Table-name expressions that were not string literals. */
+  readonly unresolvedNames: readonly UnresolvedName[];
   readonly key?: readonly string[];
   readonly hasNoKey: boolean;
   readonly ignored: ReadonlySet<string>;
@@ -37,29 +48,6 @@ export interface FluentConfig {
   readonly declaredByName: readonly { readonly name: string; readonly type?: string }[];
 }
 
-const MEMBER = String.raw`\w+\s*=>\s*\w+\s*\.\s*(\w+)`;
-const MEMBERS = String.raw`\w+\s*=>\s*new\s*\{([^}]*)\}`;
-const GENERIC = String.raw`(?:<[^<>()]*>)?`;
-
-// The name may be a call with its own parentheses: bitwarden writes
-// `ToTable(nameof(Organization))`. Stopping at the first `)` captured
-// `nameof(Organization`, which never evaluates, so every such table fell back
-// to the pluralised DbSet name.
-const TABLE = new RegExp(String.raw`\.\s*To(Table|View)\s*\(\s*((?:\w+\s*\([^()]*\)|[^,)])*)`);
-const KEY = new RegExp(String.raw`\.\s*HasKey\s*\(\s*(?:${MEMBERS}|${MEMBER}|((?:"\w+"\s*,?\s*)+))\s*\)`);
-const NO_KEY = /\.\s*HasNoKey\s*\(/;
-const IGNORE = new RegExp(String.raw`\.\s*Ignore\s*\(\s*(?:${MEMBER}|"(\w+)")\s*\)`, 'g');
-const OWNS = new RegExp(String.raw`\.\s*(?:OwnsOne|OwnsMany|ComplexProperty)\s*${GENERIC}\s*\(\s*${MEMBER}`, 'g');
-const PROPERTY = new RegExp(
-  String.raw`\.\s*Property\s*(?:<\s*([^<>()]+?)\s*>)?\s*\(\s*(?:${MEMBER}|"(\w+)")\s*\)([\s\S]*)$`,
-);
-const COLUMN_NAME = /\.\s*HasColumnName\s*\(\s*"([^"]+)"\s*\)/;
-const REQUIRED = /\.\s*IsRequired\s*\(\s*(false|true)?\s*\)/;
-const INDEX = new RegExp(String.raw`\.\s*HasIndex\s*\(\s*(?:${MEMBERS}|${MEMBER})\s*\)([\s\S]*)$`);
-const RELATION = new RegExp(
-  String.raw`\.\s*Has(One|Many)\s*${GENERIC}\s*\(\s*(?:${MEMBER})?\s*\)\s*\.\s*With(One|Many)\s*${GENERIC}\s*\(\s*(?:${MEMBER})?`,
-);
-
 const CARDINALITY: Readonly<Record<string, readonly [Cardinality, Cardinality]>> = Object.freeze({
   OneMany: ['many-to-one', 'one-to-many'],
   OneOne: ['one-to-one', 'one-to-one'],
@@ -67,9 +55,23 @@ const CARDINALITY: Readonly<Record<string, readonly [Cardinality, Cardinality]>>
   ManyMany: ['many-to-many', 'many-to-many'],
 });
 
-/** `x.A, x.B` → `['A', 'B']`. */
-function memberNames(list: string): readonly string[] {
-  return [...list.matchAll(/\.\s*(\w+)/g)].map((match) => match[1] as string);
+/** A property named by `x => x.Name` or, where EF accepts it, `"Name"`. */
+function propertyName(arg: FluentArg | undefined, allowString: boolean): string | undefined {
+  if (arg === undefined) return undefined;
+  if (arg.kind === 'member') return arg.member;
+  if (allowString && arg.kind === 'string') {
+    const value = literalOf(arg.expr);
+    return value !== undefined && /^\w+$/.test(value) ? value : undefined;
+  }
+  return undefined;
+}
+
+/** `true` unless the call says `(false)`: `IsRequired()`, `IsUnique(true)`. */
+function flag(link: FluentLink): boolean | undefined {
+  const [arg] = link.args;
+  if (arg === undefined) return true;
+  if (arg.kind !== 'bool') return undefined;
+  return arg.text === 'true';
 }
 
 export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig {
@@ -77,7 +79,7 @@ export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig
   let isView = false;
   let key: readonly string[] | undefined;
   let hasNoKey = false;
-  const unresolvedNames: { expression: string; file: string; line: number }[] = [];
+  const unresolvedNames: UnresolvedName[] = [];
   const ignored = new Set<string>();
   const owned = new Set<string>();
   const columnNames = new Map<string, string>();
@@ -87,72 +89,110 @@ export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig
   const byName: { name: string; type?: string }[] = [];
 
   for (const scope of scopes) {
-    for (const statement of scope.statements) {
-      const { code } = statement;
-
-      const table = TABLE.exec(code);
-      if (table !== null) {
-        const expression = (table[2] as string).trim();
-        const literal = /^(?:name\s*:\s*)?"([^"]+)"$/.exec(expression)?.[1];
-        // `ToTable(t => t.HasCheckConstraint(...))` configures the table without naming it.
-        if (literal !== undefined) {
-          tableName = literal;
-          isView = table[1] === 'View';
-        } else if (expression !== '' && !/=>/.test(expression)) {
-          unresolvedNames.push({ expression, file: scope.file, line: statement.line });
+    for (const chain of scope.chains) {
+      const { links } = chain;
+      links.forEach((link, at) => {
+        const rest = links.slice(at + 1);
+        switch (link.name) {
+          case 'ToTable':
+          case 'ToView': {
+            const [arg] = link.args;
+            if (arg === undefined || (arg.name !== undefined && arg.name !== 'name')) break;
+            // `ToTable(t => t.HasCheckConstraint(...))` configures the table without naming it.
+            if (arg.kind === 'lambda' || arg.kind === 'member' || arg.kind === 'members') break;
+            const literal = arg.kind === 'string' ? literalOf(arg.expr) : undefined;
+            if (literal !== undefined) {
+              tableName = literal;
+              isView = link.name === 'ToView';
+            } else if (arg.text !== '' && arg.text !== 'null') {
+              unresolvedNames.push({ expression: arg.text, expr: arg.expr, file: scope.file, line: chain.line });
+            }
+            break;
+          }
+          case 'HasKey': {
+            const [first] = link.args;
+            if (first?.kind === 'members') key = first.members ?? [];
+            else if (first?.kind === 'member') key = [first.member as string];
+            else if (link.args.length > 0 && link.args.every((arg) => propertyName(arg, true) !== undefined)) {
+              key = link.args.map((arg) => propertyName(arg, true) as string);
+            }
+            break;
+          }
+          case 'HasNoKey':
+            hasNoKey = true;
+            break;
+          case 'Ignore': {
+            const name = link.args.length === 1 ? propertyName(link.args[0], true) : undefined;
+            if (name !== undefined) ignored.add(name);
+            break;
+          }
+          case 'OwnsOne':
+          case 'OwnsMany':
+          case 'ComplexProperty': {
+            const name = propertyName(link.args[0], false);
+            if (name !== undefined) owned.add(name);
+            break;
+          }
+          case 'Property': {
+            const [arg] = link.args;
+            const name = link.args.length === 1 ? propertyName(arg, true) : undefined;
+            if (name === undefined) break;
+            // `Property<int>("BuyerId")` maps a column that has no public property:
+            // a shadow property, or a private field in a domain-driven model.
+            if (arg?.kind === 'string' && !byName.some((item) => item.name === name)) {
+              byName.push({ name, ...(link.typeArgs === undefined ? {} : { type: link.typeArgs }) });
+            }
+            for (const next of rest) {
+              if (next.name === 'HasColumnName') {
+                const column = next.args[0]?.kind === 'string' ? literalOf(next.args[0].expr) : undefined;
+                if (column !== undefined && column !== '') columnNames.set(name, column);
+              } else if (next.name === 'IsRequired') {
+                const value = flag(next);
+                if (value !== undefined) required.set(name, value);
+              }
+            }
+            break;
+          }
+          case 'HasIndex': {
+            const [first] = link.args;
+            const properties =
+              first?.kind === 'members'
+                ? (first.members ?? [])
+                : first?.kind === 'member'
+                  ? [first.member as string]
+                  : link.args.length > 0 && link.args.every((arg) => propertyName(arg, true) !== undefined)
+                    ? link.args.map((arg) => propertyName(arg, true) as string)
+                    : [];
+            if (properties.length === 0) break;
+            const uniqueCall = rest.find((next) => next.name === 'IsUnique');
+            indexes.push({ properties, unique: uniqueCall !== undefined && flag(uniqueCall) === true });
+            break;
+          }
+          case 'HasOne':
+          case 'HasMany': {
+            const next = links[at + 1];
+            if (next === undefined || (next.name !== 'WithOne' && next.name !== 'WithMany')) break;
+            // Only a member lambda, or nothing, identifies the navigations.
+            if (link.args.length > 1 || next.args.length > 1) break;
+            if (link.args.length === 1 && link.args[0]?.kind !== 'member') break;
+            if (next.args.length === 1 && next.args[0]?.kind !== 'member') break;
+            const [cardinality, inverseCardinality] = CARDINALITY[
+              `${link.name.slice(3)}${next.name.slice(4)}`
+            ] as readonly [Cardinality, Cardinality];
+            const property = link.args[0]?.member;
+            const inverseProperty = next.args[0]?.member;
+            relations.push({
+              ...(property === undefined ? {} : { property }),
+              cardinality,
+              ...(inverseProperty === undefined ? {} : { inverseProperty }),
+              inverseCardinality,
+            });
+            break;
+          }
+          default:
+            break;
         }
-      }
-
-      const keyMatch = KEY.exec(code);
-      if (keyMatch !== null) {
-        key =
-          keyMatch[1] !== undefined
-            ? memberNames(keyMatch[1])
-            : keyMatch[2] !== undefined
-              ? [keyMatch[2]]
-              : [...(keyMatch[3] ?? '').matchAll(/"(\w+)"/g)].map((match) => match[1] as string);
-      }
-      if (NO_KEY.test(code)) hasNoKey = true;
-
-      for (const match of code.matchAll(IGNORE)) ignored.add((match[1] ?? match[2]) as string);
-      for (const match of code.matchAll(OWNS)) owned.add(match[1] as string);
-
-      const property = PROPERTY.exec(code);
-      if (property !== null) {
-        const name = (property[2] ?? property[3]) as string;
-        const chain = property[4] as string;
-        // `Property<int>("BuyerId")` maps a column that has no public property:
-        // a shadow property, or a private field in a domain-driven model.
-        if (property[3] !== undefined && !byName.some((item) => item.name === name)) {
-          byName.push({ name, ...(property[1] === undefined ? {} : { type: property[1].replace(/\s+/g, '') }) });
-        }
-        const columnName = COLUMN_NAME.exec(chain)?.[1];
-        if (columnName !== undefined) columnNames.set(name, columnName);
-        const requiredCall = REQUIRED.exec(chain);
-        if (requiredCall !== null) required.set(name, requiredCall[1] !== 'false');
-      }
-
-      const index = INDEX.exec(code);
-      if (index !== null) {
-        indexes.push({
-          properties: index[1] !== undefined ? memberNames(index[1]) : [index[2] as string],
-          unique: /\.\s*IsUnique\s*\(\s*(?:true)?\s*\)/.test(index[3] as string),
-        });
-      }
-
-      const relation = RELATION.exec(code);
-      if (relation !== null) {
-        const [cardinality, inverseCardinality] = CARDINALITY[`${relation[1] as string}${relation[3] as string}`] as readonly [
-          Cardinality,
-          Cardinality,
-        ];
-        relations.push({
-          ...(relation[2] === undefined ? {} : { property: relation[2] }),
-          cardinality,
-          ...(relation[4] === undefined ? {} : { inverseProperty: relation[4] }),
-          inverseCardinality,
-        });
-      }
+      });
     }
   }
 

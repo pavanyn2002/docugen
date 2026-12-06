@@ -1,14 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyseEfCoreSources, efCoreProvider } from '../src/extract/schema/efcore.js';
 import type { SchemaEntry } from '../src/types/entries.js';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import type { SchemaProviderResult } from '../src/extract/schema/types.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(TEST_DIR, 'fixtures', 'aspnet-app');
 
 const run = (): Promise<SchemaProviderResult> => efCoreProvider.run({ root: FIXTURE, exclude: [] });
+beforeAll(() => loadGrammar('c_sharp'));
+
 const analyse = (files: Record<string, string>): SchemaProviderResult =>
   analyseEfCoreSources(new Map(Object.entries(files)));
 const table = (result: SchemaProviderResult, name: string): SchemaEntry | undefined =>
@@ -163,20 +166,20 @@ describe('EF Core schema', () => {
       expect.arrayContaining([
         'efcore-owned-type-not-expanded',
         'efcore-inheritance-not-expanded',
-        'csharp-parsed-heuristically',
       ]),
     );
+    expect(kinds).not.toContain('csharp-parsed-heuristically');
     expect(result.entries.some((entry) => entry.modelName === 'ExpressOrder' || entry.name === 'ExpressOrders')).toBe(
       false,
     );
     expect(fieldNames(table(result, 'customers'))).not.toContain('ShippingAddress');
   });
 
-  it('skips test projects and marks every entry heuristic', async () => {
+  it('skips test projects and marks every entry as read from the syntax tree', async () => {
     const result = await run();
 
     expect(result.entries.some((entry) => entry.name === 'TestOnlyThings')).toBe(false);
-    expect(result.entries.every((entry) => entry.extractionMethod === 'regex' && entry.certainty === 'low')).toBe(true);
+    expect(result.entries.every((entry) => entry.extractionMethod === 'ast' && entry.certainty === 'high')).toBe(true);
     expect(table(result, 'customers')?.source).toEqual({ file: 'Models/Customer.cs', line: 7 });
   });
 

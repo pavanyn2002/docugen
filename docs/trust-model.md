@@ -33,11 +33,15 @@ The model could not determine this from the code, so it recorded a question inst
 ## Verified, but read heuristically
 
 Not every `verified` row is read with the same precision. JavaScript and
-TypeScript are read from the compiler's syntax tree. Python, Java, Kotlin, Go,
-Ruby, PHP and C# are read by pattern matching over the source, because docgen does not carry a
-full parser for them.
+TypeScript are read from the compiler's syntax tree. Since 2.0, Java, Kotlin,
+Go, Ruby, PHP and C# are read from tree-sitter syntax trees, which docgen ships
+as WebAssembly grammars. Those rows are `ast`, high certainty, like JavaScript.
+Where a grammar could not parse part of a file, the run records a
+`source-syntax-error` gap for that file instead of passing over it in silence.
+Python endpoints, models and jobs are still read by pattern matching over the
+source.
 
-Those rows are marked `~heuristic` next to their source link. They are still in
+Pattern-matched rows are marked `~heuristic` next to their source link. They are still in
 the verified lane: no model produced them, and each one links to the line it
 was read from. But the reader can misjudge an unusual declaration, so the first
 time you rely on a heuristic row, click through and check it. Where a heuristic
@@ -84,6 +88,7 @@ It also states its own coverage: if answers are still untriaged, the page says h
 - Never state a behavioural claim without a badge.
 - Never fill a gap with a plausible value. A gap is recorded; an unknown becomes a question.
 - Never read or record `.env` **values** — only variable names and where they are used. Secret-like and recognizable credential-shaped literal fallbacks in source code are also discarded before graph or rendered output is built. `config.md` is committed, and those values may be credentials.
+- Never execute the analyzed repository's code, its config file included. A JS/TS config is read from its syntax tree; executing one needs the operator's explicit `--allow-config-exec`.
 - Never treat an OpenAPI or Swagger annotation as truth. It is cross-checked against the code, and disagreements are reported both ways. Code is what runs; an annotation is a claim about the code that may have rotted.
 - Fail loudly on malformed input, silently on absent input. A corrupt `docs/.answers/` file is an error, not a file to skip — skipping one would silently demote confirmed knowledge back to a guess.
 

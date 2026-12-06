@@ -1,10 +1,13 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { extractDotnetJobs, parseDotnetJobs } from '../src/extract/jobs/dotnet-jobs.js';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 
 const created: string[] = [];
+
+beforeAll(() => loadGrammar('c_sharp'));
 
 afterAll(async () => {
   await Promise.all(created.map((root) => fs.rm(root, { recursive: true, force: true })));
@@ -67,7 +70,7 @@ describe('.NET background jobs', () => {
       'worker Warmup dotnet-hosted-service',
     ]);
     expect(result.entries[0]?.source).toEqual({ file: 'Workers.cs', line: 4 });
-    expect(result.entries.every((entry) => entry.extractionMethod === 'regex' && entry.certainty === 'low')).toBe(true);
+    expect(result.entries.every((entry) => entry.extractionMethod === 'ast' && entry.certainty === 'high')).toBe(true);
   });
 
   it('reads Hangfire recurring jobs with their schedules as written', () => {

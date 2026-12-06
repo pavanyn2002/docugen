@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import { buildGormSchema, parseGormStructs } from '../src/extract/schema/gorm.js';
+
+// parseGormStructs reads the Go syntax tree synchronously.
+beforeAll(() => loadGrammar('go'));
 
 /**
  * GORM v2 field permissions. `-:migration` only keeps AutoMigrate from creating

@@ -47,6 +47,8 @@ const IGNORED = [
   '**/tests/fixtures/**',
   '**/test/fixtures/**',
   '**/__fixtures__/**',
+  // Claude Code agent worktrees repeat this repository's own manifests.
+  '**/.claude/worktrees/**',
 ] as const;
 
 export async function scanSupplyChain(root: string): Promise<SupplyChainReport> {
