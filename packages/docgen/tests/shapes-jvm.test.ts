@@ -131,12 +131,14 @@ describe('Java shape fields', () => {
 
   it('applies @JsonNaming, stops at inheritance cycles and marks polymorphic bases incomplete', async () => {
     const entries = await endpoints({
-      'w/C.java': 'package w;\n@RestController class C { @PostMapping("/a") void a(@RequestBody Snake s) {} @PostMapping("/b") void b(@RequestBody Loop l) {} @PostMapping("/c") void c(@RequestBody Animal a) {} }',
+      'w/C.java': 'package w;\n@RestController class C { @PostMapping("/a") void a(@RequestBody Snake s) {} @PostMapping("/b") void b(@RequestBody Loop l) {} @PostMapping("/c") void c(@RequestBody Animal a) {} @PostMapping("/d") void d(@RequestBody Upper u) {} }',
+      'w/Upper.java': 'package w;\n@JsonNaming(PropertyNamingStrategies.UpperSnakeCaseStrategy.class)\nclass Upper { String firstName; }',
       'w/Snake.java': 'package w;\n@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)\nclass Snake { String firstName; @JsonProperty("Z") String lastName; }',
       'w/Loop.java': 'package w;\nclass Loop extends Pool { Loop next; }\nclass Pool extends Loop { String p; }',
       'w/Animal.java': 'package w;\n@JsonTypeInfo(use = JsonTypeInfo.Id.NAME)\n@JsonSubTypes({})\nabstract class Animal { String name; @JsonUnwrapped Extra extra; }',
     });
     expect(find(entries, 'POST', '/a').requestShape?.fields?.map((field) => field.name)).toEqual(['first_name', 'Z']);
+    expect(find(entries, 'POST', '/d').requestShape?.fields?.map((field) => field.name)).toEqual(['FIRST_NAME']);
     const loop = find(entries, 'POST', '/b').requestShape;
     expect(loop?.fields?.map((field) => field.name)).toEqual(['p', 'next']);
     expect(loop?.fields?.[1]).toMatchObject({ shape: 'Loop' });

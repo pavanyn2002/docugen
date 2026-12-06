@@ -256,8 +256,9 @@ function namingStrategy(annotations: readonly DtoAnnotation[]): ((name: string) 
   const text = annotations.find((item) => item.name === 'JsonNaming')?.args[0]?.text;
   if (text === undefined) return undefined;
   const words = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(' ');
-  if (/SnakeCase|SNAKE_CASE/.test(text)) return (name) => words(name).join('_').toLowerCase();
+  // Upper snake first: `SnakeCase` would also match `UpperSnakeCase`.
   if (/UpperSnakeCase|UPPER_SNAKE_CASE/.test(text)) return (name) => words(name).join('_').toUpperCase();
+  if (/SnakeCase|SNAKE_CASE/.test(text)) return (name) => words(name).join('_').toLowerCase();
   if (/KebabCase|KEBAB_CASE/.test(text)) return (name) => words(name).join('-').toLowerCase();
   if (/LowerDotCase|LOWER_DOT_CASE/.test(text)) return (name) => words(name).join('.').toLowerCase();
   if (/UpperCamelCase|UPPER_CAMEL_CASE/.test(text)) return (name) => name.charAt(0).toUpperCase() + name.slice(1);
