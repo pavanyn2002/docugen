@@ -53,6 +53,8 @@ export function shapeLinks(result: EndpointsResult, outDir: string): ShapeLinks 
     ...(notRead > 0
       ? [`${notRead} other shape${notRead === 1 ? ' is' : 's are'} named by endpoints, but ${notRead === 1 ? 'its declaration was' : 'their declarations were'} not read.`]
       : []),
+    // A blank line before the first shape's heading.
+    '',
     '',
   ].join('\n');
   for (const { key, shape } of read) {

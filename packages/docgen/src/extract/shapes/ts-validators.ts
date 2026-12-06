@@ -380,6 +380,8 @@ function readJsonSchema(module: TsModule, object: ts.ObjectLiteralExpression): R
     const items = get(schema, 'items');
     const itemType = items !== undefined && ts.isObjectLiteralExpression(items) ? literalString(get(items, 'type')) ?? literalString(get(items, '$ref')) : undefined;
     const type = ref ?? (list ? `${itemType ?? 'unknown'}[]` : named.join(' | ') || 'unknown');
+    // No `type` or `$ref` (an `allOf`/`oneOf`/`anyOf` or a computed schema): not guessed.
+    if (ref === undefined && named.length === 0) complete = false;
     fields.push({ name, type, ...(requiredNames.has(name) ? {} : { optional: true }), ...(nullable ? { nullable: true } : {}), ...(list ? { list: true } : {}) });
   }
   return { fields, complete, kind: 'json-schema', source: sourceOf(module, object) };

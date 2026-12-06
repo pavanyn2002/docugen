@@ -280,6 +280,11 @@ export class DeleteDto extends createZodDto({ force: z.boolean().optional() }) {
     const json = (await read('jsonBody', 'fastify-schema')).entry.requestShape;
     expect(json?.kind).toBe('json-schema');
     expect(brief(json)).toEqual(['title:string', 'count:integer? null', 'tags:string[]? []']);
+    expect(json?.fieldsComplete).toBe(true);
+    const composed = (await resolve({ 'src/s.ts': "export const body = { type: 'object', properties: { a: { $ref: 'Item#' }, b: { oneOf: [{ type: 'string' }, { type: 'number' }] } } };\n" },
+      'src/s.ts', { name: 'body', kind: 'fastify-schema' })).entry.requestShape;
+    expect(composed).toMatchObject({ fieldsComplete: false });
+    expect(brief(composed)).toEqual(['a:Item#?', 'b:unknown?']);
   });
 
   it('follows imports through barrels, tsconfig aliases and workspace packages', async () => {
