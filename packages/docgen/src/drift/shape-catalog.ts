@@ -1,4 +1,4 @@
-import type { EndpointEntry, ShapeRef } from '../types/entries.js';
+import type { EndpointEntry, ShapeField, ShapeRef } from '../types/entries.js';
 import { compareStrings } from '../util/sort.js';
 
 /**
@@ -52,23 +52,61 @@ function better(a: ShapeRef, b: ShapeRef): ShapeRef {
 }
 
 /**
+ * Two readings of the same declaration, both with fields. Some readers read a
+ * shape once per direction, because "may be absent" depends on it (a Go field
+ * a request may leave out is always written to a response, unless
+ * `omitempty`). The snapshot keeps one entry per declaration, so the readings
+ * are joined in a way that stays true of both: a field is optional when it may
+ * be absent either way, nullable when it may be null either way, and optional
+ * when only one reading lists it. The result is complete only when both are.
+ * Identical readings (TypeScript, Python) come back unchanged.
+ */
+function merged(a: ShapeRef, b: ShapeRef): ShapeRef {
+  const base = better(a, b);
+  const other = base === a ? b : a;
+  if (JSON.stringify(base.fields) === JSON.stringify(other.fields) && base.fieldsComplete === other.fieldsComplete) return base;
+  const otherByName = new Map((other.fields ?? []).map((field) => [field.name, field]));
+  const baseNames = new Set((base.fields ?? []).map((field) => field.name));
+  const join = (field: ShapeField, peer: ShapeField | undefined): ShapeField => {
+    const optional = peer === undefined || field.optional === true || peer.optional === true;
+    const nullable = field.nullable === true || peer?.nullable === true;
+    const { optional: _optional, nullable: _nullable, ...rest } = field;
+    return { ...rest, ...(optional ? { optional: true } : {}), ...(nullable ? { nullable: true } : {}) };
+  };
+  const fields = [
+    ...(base.fields ?? []).map((field) => join(field, otherByName.get(field.name))),
+    ...(other.fields ?? []).filter((field) => !baseNames.has(field.name)).map((field) => join(field, undefined)),
+  ];
+  return { ...base, fields, fieldsComplete: base.fieldsComplete === true && other.fieldsComplete === true };
+}
+
+/**
  * Catalogue the request and response shapes of `entries`, plus `extra`
  * (shapes only referenced from other shapes' fields, which readers list on
  * `EndpointsResult.shapes`).
  */
 export function catalogShapes(entries: readonly EndpointEntry[], extra: readonly ShapeRef[] = []): ShapeCatalog {
-  const byIdentity = new Map<string, ShapeRef>();
+  // Every distinct reading of each declaration, joined once in a fixed order
+  // so the result never depends on the order endpoints were read in.
+  const readings = new Map<string, Map<string, ShapeRef>>();
   const add = (shape: ShapeRef | undefined): void => {
     if (shape === undefined) return;
     const id = identity(shape);
-    const known = byIdentity.get(id);
-    byIdentity.set(id, known === undefined ? shape : better(known, shape));
+    const known = readings.get(id) ?? new Map<string, ShapeRef>();
+    known.set(JSON.stringify(shape), shape);
+    readings.set(id, known);
   };
   for (const entry of entries) {
     add(entry.requestShape);
     add(entry.responseShape);
   }
   for (const shape of extra) add(shape);
+  const byIdentity = new Map<string, ShapeRef>();
+  for (const [id, known] of readings) {
+    const sorted = [...known.entries()].sort(([a], [b]) => compareStrings(a, b)).map(([, shape]) => shape);
+    const read = sorted.filter((shape) => shape.fields !== undefined);
+    byIdentity.set(id, read.length > 0 ? read.reduce(merged) : sorted.reduce(better));
+  }
 
   const byName = new Map<string, ShapeRef[]>();
   for (const shape of byIdentity.values()) {

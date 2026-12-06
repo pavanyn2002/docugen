@@ -214,7 +214,7 @@ export async function extractAspNetEndpoints(args: { root: string; exclude: read
 
 /** `.csproj` and `Directory.Build.props` contents: they set the nullable context shapes are read in. */
 async function readProjectFiles(args: { root: string; exclude: readonly string[] }): Promise<Map<string, string>> {
-  const files = (await fg([...PROJECT_FILE_GLOBS], { cwd: args.root, ignore: [...args.exclude, ...CSHARP_IGNORE_GLOBS], onlyFiles: true }))
+  const files = (await fg([...PROJECT_FILE_GLOBS], { cwd: args.root, ignore: [...args.exclude, ...CSHARP_TREE_IGNORE_GLOBS], onlyFiles: true }))
     .map(toPosix)
     .sort(compareStrings);
   const out = new Map<string, string>();

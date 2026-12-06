@@ -292,3 +292,46 @@ describe('api.md shapes section', () => {
     expect(page).toContain('| `POST` | `/orders` | — | `CreateOrderDto` |');
   });
 });
+
+describe('one declaration read once per direction', () => {
+  const source = { file: 'main.go', line: 3 };
+  const endpoint = (method: 'POST' | 'PUT', requestShape: ShapeRef, responseShape: ShapeRef): EndpointEntry =>
+    ({ method, path: '/users', source, requestShape, responseShape }) as unknown as EndpointEntry;
+  // A Go struct: a request may leave out `email`, a response always writes it.
+  const asRequest: ShapeRef = {
+    kind: 'go', name: 'User', source,
+    fields: [{ name: 'name', type: 'string' }, { name: 'email', type: '*string', optional: true, nullable: true }],
+    fieldsComplete: true,
+  };
+  const asResponse: ShapeRef = {
+    kind: 'go', name: 'User', source,
+    fields: [{ name: 'name', type: 'string' }, { name: 'email', type: '*string', nullable: true }, { name: 'id', type: 'int' }],
+    fieldsComplete: true,
+  };
+
+  it('joins the readings into one entry that is true of both', async () => {
+    const { catalogShapes } = await import('../src/drift/shape-catalog.js');
+    const [only, ...rest] = catalogShapes([endpoint('POST', asRequest, asResponse)]).shapes;
+    expect(rest).toEqual([]);
+    // The fuller reading's order; `id`, only in the response, may be absent from a request.
+    expect(only?.shape.fields).toEqual([
+      { name: 'name', type: 'string' },
+      { name: 'email', type: '*string', optional: true, nullable: true },
+      { name: 'id', type: 'int', optional: true },
+    ]);
+    expect(only?.shape.fieldsComplete).toBe(true);
+  });
+
+  it('gives the same result whatever order the endpoints come in', async () => {
+    const { catalogShapes } = await import('../src/drift/shape-catalog.js');
+    const a = catalogShapes([endpoint('POST', asRequest, asResponse), endpoint('PUT', asResponse, asRequest)]).shapes;
+    const b = catalogShapes([endpoint('PUT', asResponse, asRequest), endpoint('POST', asRequest, asResponse)]).shapes;
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+  });
+
+  it('is complete only when every reading is', async () => {
+    const { catalogShapes } = await import('../src/drift/shape-catalog.js');
+    const [only] = catalogShapes([endpoint('POST', asRequest, { ...asResponse, fieldsComplete: false })]).shapes;
+    expect(only?.shape.fieldsComplete).toBe(false);
+  });
+});
