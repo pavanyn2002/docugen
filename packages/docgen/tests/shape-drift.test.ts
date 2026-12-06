@@ -60,7 +60,24 @@ describe('shape field rules', () => {
     expect(diffSnapshots(snapshot('request', fields), snapshot('request', [...fields].reverse())).changes).toEqual([]);
   });
 
-  it('never claims breaking on partial knowledge: fields not fully read on either side downgrade to info', () => {
+  it('judges `X | None`, `Optional[X]` and `X | null` by the nullable rule, not again as a type change', () => {
+    const was: ShapeFieldFacts = { name: 'id', type: 'UUID4' };
+    for (const type of ['UUID4 | None', 'Optional[UUID4]', 'UUID4 | null']) {
+      expect(brief(diffSnapshots(snapshot('response', [was]), snapshot('response', [{ ...was, type, nullable: true }]))))
+        .toEqual(['breaking shape changed Order.id .nullable']);
+    }
+    expect(brief(diffSnapshots(snapshot('response', [was]), snapshot('response', [{ ...was, type: 'int | None', nullable: true }]))))
+      .toEqual(['breaking shape changed Order.id .nullable', 'breaking shape changed Order.id .type']);
+  });
+
+  it('names a direction only when the outcome depends on it', () => {
+    const [type] = diffSnapshots(snapshot('both', [id]), snapshot('both', [{ ...id, type: 'number' }])).changes;
+    expect(type?.message).toMatch(/^Field Order\.id type changed from string to number\. Used by/);
+    const [removed] = diffSnapshots(snapshot('both', [id]), snapshot('both', [])).changes;
+    expect(removed?.message).toMatch(/^Response field Order\.id was removed .* used in both requests and responses; the stricter outcome is reported\./);
+  });
+
+  it('never claims breaking on partial knowledge:fields not fully read on either side downgrade to info', () => {
     const before = [id, { name: 'note', type: 'string' }];
     const after = [id];
     for (const [wasComplete, nowComplete] of [[false, true], [true, false], [false, false]] as const) {

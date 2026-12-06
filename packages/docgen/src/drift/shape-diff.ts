@@ -115,6 +115,17 @@ interface FieldVerdict {
 
 const flag = (value: true | undefined): boolean => value === true;
 
+/**
+ * The type text without the part that only says "may be null or absent"
+ * (`X | None`, `Optional[X]`, `X | null`, `X | undefined`): those are judged
+ * by the optional and nullable rules, not again as a type change.
+ */
+function bareType(type: string): string {
+  const optional = /^Optional\[(.*)\]$/s.exec(type.trim());
+  const inner = optional === null ? type : (optional[1] as string);
+  return inner.split('|').map((part) => part.trim()).filter((part) => !/^(None|null|undefined)$/.test(part)).join(' | ');
+}
+
 /** The field-level verdicts of one field present on either side. */
 function fieldVerdicts(was: ShapeFieldFacts | undefined, now: ShapeFieldFacts | undefined): FieldVerdict[] {
   if (was === undefined && now !== undefined) {
@@ -148,7 +159,7 @@ function fieldVerdicts(was: ShapeFieldFacts | undefined, now: ShapeFieldFacts | 
     const says = `changed from ${shape(flag(was.list))} to ${shape(flag(now.list))} (${was.type} → ${now.type})`;
     out.push({ change: 'changed', field: 'list', before: String(flag(was.list)), after: String(flag(now.list)),
       impact: { request: 'breaking', response: 'breaking' }, says: { request: says, response: says } });
-  } else if (was.type !== now.type) {
+  } else if (was.type !== now.type && bareType(was.type) !== bareType(now.type)) {
     const says = `type changed from ${was.type} to ${now.type}`;
     out.push({ change: 'changed', field: 'type', before: was.type, after: now.type,
       impact: { request: 'breaking', response: 'breaking' }, says: { request: says, response: says } });
@@ -236,7 +247,11 @@ export function compareShapes(before: Snapshot, after: Snapshot): ShapeChange[] 
         let impact = verdict.impact[role];
         const downgraded = partial && impact === 'breaking';
         if (downgraded) impact = 'info';
-        const both = roles.length === 2 ? ` ${now.name} is used in both requests and responses; the stricter outcome is reported.` : '';
+        const differ = roles.length === 2 && verdict.impact.request !== verdict.impact.response;
+        const both = differ ? ` ${now.name} is used in both requests and responses; the stricter outcome is reported.` : '';
+        // Used both ways with the same outcome and wording: name no direction.
+        const label = roles.length === 2 && !differ && verdict.says.request === verdict.says.response ? 'Field'
+          : role === 'request' ? 'Request field' : 'Response field';
         out.push({
           change: verdict.change,
           subject: subjectOf(key, now, name),
@@ -244,7 +259,7 @@ export function compareShapes(before: Snapshot, after: Snapshot): ShapeChange[] 
           ...(verdict.before === undefined ? {} : { before: verdict.before }),
           ...(verdict.after === undefined ? {} : { after: verdict.after }),
           impact,
-          message: `${role === 'request' ? 'Request' : 'Response'} field ${now.name}.${name} ${verdict.says[role]}.${both}` +
+          message: `${label} ${now.name}.${name} ${verdict.says[role]}.${both}` +
             `${downgraded ? ' Not reported as breaking: the fields of this shape were not fully read.' : ''} ${tail}`,
           shape: key,
           endpoints,
