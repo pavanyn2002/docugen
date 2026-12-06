@@ -12,8 +12,8 @@ import { GoConstantTable, goConstantsOf } from './go-constants.js';
 import type { GoConstantFile } from './go-constants.js';
 import { frameworkFamilyOfImport } from './go-frameworks.js';
 import type { GoFramework } from './go-frameworks.js';
-import { goDirOf, importAliases } from './go-packages.js';
-import { compareGaps, evaluateGoRouteGraph } from './go-routes.js';
+import { GoDirResolver, goDirOf, importAliases } from './go-packages.js';
+import { compareGaps, evaluateGoRouteGraph, provenWrapperDirs } from './go-routes.js';
 import type { GoFileAnalysis, RawGoRoute } from './go-routes.js';
 import { goFileModel } from './go-syntax.js';
 
@@ -60,21 +60,42 @@ interface ParsedGoFile {
   readonly analysis?: GoFileAnalysis;
   readonly constants: GoConstantFile;
   readonly packageName: string | undefined;
+  readonly imports: readonly string[];
 }
 
-function parseTree(file: string, root: SyntaxNode): ParsedGoFile {
+/**
+ * How a file that imports no router is read once wrapper types are proven:
+ * `user` — it imports a wrapper's package, so it may register routes through
+ * it (read and audited like a router file); `support` — it sits in a
+ * wrapper's package, so its types and methods (a combo) are needed for
+ * lookups only.
+ */
+type WrapperRole = 'user' | 'support';
+
+function parseTree(file: string, root: SyntaxNode, role?: WrapperRole): ParsedGoFile {
   const model = goFileModel(file, root);
   const constants = goConstantsOf(model);
   const frameworks = detectFrameworks(model.imports, root);
+  const imports = model.imports.map((item) => item.path);
+  if (frameworks.length === 0 && role === 'user') {
+    const syntaxGap = syntaxErrorGap('endpoints', file, root, 'Endpoints');
+    return {
+      constants,
+      packageName: model.packageName,
+      imports,
+      analysis: { file, dir: goDirOf(file), packageName: model.packageName, model, frameworks, ...(syntaxGap === undefined ? {} : { syntaxGap }) },
+    };
+  }
   if (frameworks.length === 0) {
     // Handlers kept apart from the routes (`func (h *Handler) list(w http.ResponseWriter, ...)`).
-    if (!model.imports.some((item) => item.path === 'net/http')) return { constants, packageName: model.packageName };
-    return { constants, packageName: model.packageName, analysis: { file, dir: goDirOf(file), packageName: model.packageName, model, frameworks, support: true } };
+    if (role === undefined && !model.imports.some((item) => item.path === 'net/http')) return { constants, packageName: model.packageName, imports };
+    return { constants, packageName: model.packageName, imports, analysis: { file, dir: goDirOf(file), packageName: model.packageName, model, frameworks, support: true } };
   }
   const syntaxGap = syntaxErrorGap('endpoints', file, root, 'Endpoints');
   return {
     constants,
     packageName: model.packageName,
+    imports,
     analysis: {
       file,
       dir: goDirOf(file),
@@ -196,6 +217,8 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
   // package that imports no router, yet names the prefix of the whole API.
   const constants: GoConstantFile[] = [];
   const packageNames = new Map<string, string>();
+  // Files read without an analysis, with their imports, in case a wrapper type is proven.
+  const unread: { relative: string; imports: readonly string[] }[] = [];
   for (const relative of files) {
     let contents: string;
     try {
@@ -207,14 +230,17 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
     if (!WORTH_PARSING.test(contents)) {
       const packageName = /^package\s+([A-Za-z_]\w*)/m.exec(contents)?.[1];
       if (packageName !== undefined && !packageNames.has(dir)) packageNames.set(dir, packageName);
+      unread.push({ relative, imports: importPathsOf(contents) });
       continue;
     }
     const parsed = withTreeSync('go', contents, (root) => parseTree(relative, root));
     if (parsed.packageName !== undefined && !packageNames.has(dir)) packageNames.set(dir, parsed.packageName);
     if (parsed.analysis !== undefined) analyses.push(parsed.analysis);
+    else unread.push({ relative, imports: parsed.imports });
     constants.push(parsed.constants);
   }
   if (!analyses.some((analysis) => analysis.support !== true)) return EMPTY;
+  await readWrapperFiles(args.root, analyses, constants, packageNames, unread);
 
   // Import aliases are resolved again with every package's real name.
   const { entries, gaps } = evaluateGoRoutes(analyses, constants, packageNames);
@@ -224,6 +250,52 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
 
   const frameworks = [...new Set(analyses.flatMap((analysis) => analysis.frameworks.map((id) => FRAMEWORK_LABELS[id])))].sort(compareStrings);
   return { found: true, entries, gaps, frameworks };
+}
+
+/**
+ * Once router wrapper types are proven (go-wrappers.ts), files that import a
+ * wrapper's package register routes through it without importing any router,
+ * and the wrapper's own package may keep needed types (a combo) in files with
+ * no router import. Read those too: the first as router files, the second for
+ * lookups. A support file (`net/http` only) that imports a wrapper's package
+ * becomes a router file.
+ */
+async function readWrapperFiles(
+  root: string,
+  analyses: GoFileAnalysis[],
+  constants: readonly GoConstantFile[],
+  packageNames: ReadonlyMap<string, string>,
+  unread: readonly { relative: string; imports: readonly string[] }[],
+): Promise<void> {
+  const dirs = provenWrapperDirs(analyses, constants, packageNames);
+  if (dirs.size === 0) return;
+  const resolver = new GoDirResolver(packageNames.keys());
+  const usesWrapper = (imports: readonly string[]): boolean => imports.some((importPath) => dirs.has(resolver.resolve(importPath) ?? '\u0000'));
+  analyses.forEach((analysis, index) => {
+    if (analysis.support !== true || !usesWrapper(analysis.model.imports.map((item) => item.path))) return;
+    const { support: _support, ...rest } = analysis;
+    analyses[index] = rest;
+  });
+  for (const item of unread) {
+    const role: WrapperRole | undefined = usesWrapper(item.imports) ? 'user' : dirs.has(goDirOf(item.relative)) ? 'support' : undefined;
+    if (role === undefined) continue;
+    let contents: string;
+    try {
+      contents = await fs.readFile(path.join(root, item.relative), 'utf8');
+    } catch {
+      continue;
+    }
+    const parsed = withTreeSync('go', contents, (tree) => parseTree(item.relative, tree, role));
+    if (parsed.analysis !== undefined) analyses.push(parsed.analysis);
+  }
+}
+
+/** The import paths of a Go file, read from its import declarations without parsing it. */
+function importPathsOf(contents: string): string[] {
+  const found: string[] = [];
+  for (const match of contents.matchAll(/^import\s*\(([\s\S]*?)\)/gm)) for (const item of (match[1] ?? '').matchAll(/"([^"\n]+)"/g)) found.push(item[1] as string);
+  for (const match of contents.matchAll(/^import\s+(?:[\w.]+\s+)?"([^"\n]+)"/gm)) found.push(match[1] as string);
+  return found;
 }
 
 /**

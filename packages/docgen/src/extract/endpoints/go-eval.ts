@@ -3,6 +3,8 @@ import { baseTypeName, dottedName } from './go-syntax.js';
 import type { GoExpr, GoFunctionModel, GoParam, GoStmt } from './go-syntax.js';
 import { auditCall } from './go-audit.js';
 import { builderCall, routerCall } from './go-register.js';
+import { comboCall } from './go-wrapper-calls.js';
+import { typeKey } from './go-wrapper-types.js';
 import { calleeTouchingShared, fnKey, MAX_DEPTH, MAX_EVALUATIONS, sharedKey } from './go-routes.js';
 import type { Env, Frame, FuncValue, GoFileAnalysis, Located, RouteGraph, RouterState, Value } from './go-routes.js';
 
@@ -34,10 +36,10 @@ export function prescanSharedRouters(graph: RouteGraph): void {
         if (item.embedded) {
           const key = sharedKey(analysis.dir, `.${item.name}`);
           graph.embeddedRouters.set(key, { struct: struct.name, source: { file: analysis.file, line: item.line } });
-          graph.shared.set(key, embeddedRouter(graph, key, graph.freshRouter(framework, false, true)));
+          graph.shared.set(key, embeddedRouter(graph, key, graph.freshRouter(framework, false, true, graph.wrapperOfType(analysis, item.type))));
           continue;
         }
-        const state = graph.freshRouter(framework, false, baseTypeName(item.type) === 'echo.Echo');
+        const state = graph.routerOfType(analysis, item.type, false) as RouterState;
         state.shared = true;
         state.root.untraced = {
           kind: 'go-route-group-unresolved',
@@ -65,9 +67,8 @@ export function prescanSharedRouters(graph: RouteGraph): void {
         continue;
       }
       if (item.type === undefined) continue;
-      const framework = graph.routerTypeFramework(analysis, item.type);
-      if (framework === undefined) continue;
-      const state = graph.freshRouter(framework, false, baseTypeName(item.type) === 'echo.Echo');
+      const state = graph.routerOfType(analysis, item.type, false);
+      if (state === undefined) continue;
       state.shared = true;
       state.root.untraced = {
         kind: 'go-route-group-unresolved',
@@ -236,11 +237,14 @@ export function evaluateFunction(graph: RouteGraph, item: Located, env: Env, con
     env,
     locals: new Set(),
     singleAssigned: singleAssignedOf(item.fn),
+    deferred: [],
   };
   const receiver: GoParam[] =
     item.fn.receiverName === undefined ? [] : [{ name: item.fn.receiverName, type: item.fn.receiverType ?? '', variadic: false }];
   declareParams(graph, frame, [...receiver, ...item.fn.params]);
   evaluateStatements(graph, frame, item.fn.body);
+  // A deferred literal nothing visibly called still declares its routes, read where it was written.
+  for (const fn of frame.deferred ?? []) if (!fn.invoked) invoke(graph, frame, fn, []);
 
   // `return r`: whoever calls this function gets the router built here.
   const returned = frame.returned;
@@ -321,7 +325,7 @@ function bindLocal(frame: Frame, name: string, value: AnyValue | undefined): voi
 }
 
 function assign(graph: RouteGraph, frame: Frame, stmt: Extract<GoStmt, { kind: 'assign' }>): void {
-  const values = stmt.values.map((value) => evaluateExpression(graph, frame, value));
+  const values = stmt.values.map((value, index) => deferredLiteral(frame, stmt.targets[index], value) ?? evaluateExpression(graph, frame, value));
   stmt.targets.forEach((target, index) => {
     const valueExpr = stmt.values.length === stmt.targets.length ? stmt.values[index] : undefined;
     let value = stmt.values.length === stmt.targets.length ? values[index] : index === 0 ? values[0] : undefined;
@@ -353,6 +357,35 @@ function assign(graph: RouteGraph, frame: Frame, stmt: Extract<GoStmt, { kind: '
       graph.shared.set(sharedKey(frame.analysis.dir, `.${target.field}`), value);
     }
   });
+}
+
+const argumentNamesCache = new WeakMap<GoFunctionModel, ReadonlySet<string>>();
+
+/** Names passed as a call argument anywhere in the function, closures included. */
+function argumentNames(fn: GoFunctionModel): ReadonlySet<string> {
+  let found = argumentNamesCache.get(fn);
+  if (found !== undefined) return found;
+  const names = new Set<string>();
+  visitStatements(fn.body, () => undefined, (expr) => {
+    if (expr.kind === 'call') for (const arg of expr.args) if (arg.kind === 'ident') names.add(arg.name);
+  });
+  found = names;
+  argumentNamesCache.set(fn, found);
+  return found;
+}
+
+/**
+ * `f := func() {...}` where `f` is later passed as an argument: kept as a
+ * deferred value instead of being walked here, so a wrapper's prefix-stack
+ * group it is handed to (`m.Group("/actions", f)`) runs it under its prefix.
+ */
+function deferredLiteral(frame: Frame, target: GoExpr | undefined, value: GoExpr): FuncValue | undefined {
+  if (value.kind !== 'func' || value.params.length > 0 || target?.kind !== 'ident' || frame.deferred === undefined) return undefined;
+  if (!argumentNames(frame.owner.fn).has(target.name)) return undefined;
+  funcIds += 1;
+  const fn: FuncValue = { kind: 'func', id: funcIds, literal: value, closure: frame, walked: false, invoked: false, deferred: true };
+  frame.deferred.push(fn);
+  return fn;
 }
 
 /** Is this identifier an import alias here, not shadowed by a local? */
@@ -498,6 +531,7 @@ function evaluateCall(graph: RouteGraph, frame: Frame, call: CallExpr): AnyValue
     const router = receiver?.kind === 'router' ? receiver : promotedRouter(graph, frame, operand, callee.field, receiver);
     if (router !== undefined) return routerCall(graph, frame, call, router, callee.field);
     if (receiver?.kind === 'route') return builderCall(graph, frame, call, receiver, callee.field);
+    if (receiver?.kind === 'combo') return comboCall(graph, frame, call, receiver, callee.field);
     return methodCall(graph, frame, call, callee.field, receiver);
   }
   if (callee.kind === 'ident') return functionCall(graph, frame, call, callee.name);
@@ -588,7 +622,7 @@ function methodCall(graph: RouteGraph, frame: Frame, call: CallExpr, name: strin
 }
 
 /** Call a function value: bind the arguments to its parameters and evaluate its body. */
-function invoke(graph: RouteGraph, frame: Frame, fn: FuncValue, values: readonly (AnyValue | undefined)[]): AnyValue | undefined {
+export function invoke(graph: RouteGraph, frame: Frame, fn: FuncValue, values: readonly (AnyValue | undefined)[]): AnyValue | undefined {
   if (fn.literal !== undefined && fn.closure !== undefined) {
     if (fn.walked) return undefined;
     const key = `literal:${fn.id}`;
@@ -614,12 +648,12 @@ function invoke(graph: RouteGraph, frame: Frame, fn: FuncValue, values: readonly
  */
 function walkUninvoked(graph: RouteGraph, frame: Frame, values: readonly (AnyValue | undefined)[], label: string, call: CallExpr): void {
   for (const value of values) {
-    if (value?.kind !== 'func' || value.walked || value.invoked || value.literal === undefined || value.closure === undefined) continue;
+    if (value?.kind !== 'func' || value.walked || value.invoked || value.deferred === true || value.literal === undefined || value.closure === undefined) continue;
     value.invoked = true;
     const bindings = new Map<string, AnyValue>();
     for (const param of value.literal.params) {
-      const framework = graph.routerTypeFramework(value.closure.analysis, param.type);
-      if (framework !== undefined && param.name !== '') bindings.set(param.name, graph.freshRouter(framework, false, false));
+      const state = param.name === '' ? undefined : graph.routerOfType(value.closure.analysis, param.type, false);
+      if (state !== undefined) bindings.set(param.name, { ...state, isRoot: false });
     }
     const before = graph.pending.length + graph.builders.length;
     evaluateLiteral(graph, value.closure, value.literal, bindings);
@@ -650,7 +684,7 @@ function callRepositoryFunction(
   values: readonly (AnyValue | undefined)[],
   receiver: AnyValue | undefined,
 ): AnyValue | undefined {
-  const passesRouter = values.some((value) => value?.kind === 'router' || value?.kind === 'route' || (value?.kind === 'func' && !value.walked));
+  const passesRouter = values.some((value) => value?.kind === 'router' || value?.kind === 'route' || (value?.kind === 'func' && !value.walked && value.deferred !== true));
   if (passesRouter) {
     const result = followRegistration(graph, frame, call, targets, label, values, receiver);
     walkUninvoked(graph, frame, values, label, call);
@@ -658,11 +692,25 @@ function callRepositoryFunction(
   }
   const only = targets.length === 1 ? targets[0] : undefined;
   if (only !== undefined) {
+    // `web.NewRouter()`: a proven wrapper constructor gives a new router at every call.
+    const constructed = graph.wrappers.constructors.get(typeKey(only.analysis.dir, only.fn.name));
+    const constructedSpec = constructed === undefined ? undefined : graph.wrappers.wrappers.get(constructed);
+    if (constructedSpec !== undefined && only.fn.receiverType === undefined) return graph.freshRouter(constructedSpec.framework, true, true, constructedSpec);
     // `r := NewRouter()` where NewRouter builds and returns a router.
     const result = only.fn.results[0];
     const framework = result === undefined ? undefined : graph.routerTypeFramework(only.analysis, result);
     if (framework !== undefined && !only.fn.params.some((param) => graph.routerTypeFramework(only.analysis, param.type) !== undefined)) {
-      return { kind: 'router', root: graph.resultRootOf(only), prefix: '', middleware: [], resolved: true, framework, isRoot: baseTypeName(result ?? '') === 'echo.Echo' };
+      const wrapper = graph.wrapperOfType(only.analysis, result ?? '');
+      return {
+        kind: 'router',
+        root: graph.resultRootOf(only),
+        prefix: '',
+        middleware: [],
+        resolved: true,
+        framework,
+        isRoot: wrapper !== undefined || baseTypeName(result ?? '') === 'echo.Echo',
+        ...(wrapper === undefined ? {} : { wrapper, stackPrefix: '' }),
+      };
     }
   }
   if (graph.sharedTouchers.size > 0 && frame.depth < MAX_DEPTH) {
@@ -727,7 +775,7 @@ function follow(
     if (value === undefined || param === undefined || param.name === '' || param.variadic) return;
     if (value.kind === 'router') {
       child.set(param.name, value);
-      signature.push(`${index}:${graph.rootId(graph.find(value.root))}:${value.prefix}`);
+      signature.push(`${index}:${graph.rootId(graph.find(value.root))}:${value.prefix}:${value.stackPrefix ?? ''}`);
       bound += 1;
     } else if (value.kind === 'func' || value.kind === 'route') {
       child.set(param.name, value as Value);

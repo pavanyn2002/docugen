@@ -88,6 +88,8 @@ export type GoStmt =
       /** `:=`, `=`, `+=`, ... */
       readonly operator: string;
       readonly line: number;
+      /** For the loop variables of `for k, v := range x`: the ranged expression `x` (`values` is empty). */
+      readonly range?: GoExpr;
     }
   | {
       readonly kind: 'var';
@@ -390,10 +392,21 @@ function statement(node: SyntaxNode, out: GoStmt[]): void {
           optionalExpression(field(child, 'condition'), out);
           optionalStatement(field(child, 'update'), out);
         } else if (child.type === 'range_clause') {
-          optionalExpression(field(child, 'right'), out);
-          // `for _, g := range groups`: the loop variables are locals of unknown value.
+          const right = field(child, 'right');
+          optionalExpression(right, out);
+          // `for _, g := range groups`: the loop variables are locals of unknown value;
+          // what they range over is kept for readers that need it.
           const left = field(child, 'left');
-          if (left !== undefined) out.push({ kind: 'assign', targets: listOf(left), values: [], operator: ':=', line: lineOf(child) });
+          if (left !== undefined) {
+            out.push({
+              kind: 'assign',
+              targets: listOf(left),
+              values: [],
+              operator: ':=',
+              line: lineOf(child),
+              ...(right === undefined || right.type === 'expression_list' ? {} : { range: expression(right) }),
+            });
+          }
         } else if (child.type === 'block') {
           statement(child, out);
         } else {

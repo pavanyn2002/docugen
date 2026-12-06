@@ -10,6 +10,9 @@ import { baseTypeName } from './go-syntax.js';
 import type { GoExpr, GoFileModel, GoFunctionModel, GoStructModel } from './go-syntax.js';
 import { evaluateFunction, prescanSharedRouters } from './go-eval.js';
 import { finalizeBuilders } from './go-register.js';
+import { EMPTY_PROOF, proveGoWrappers } from './go-wrappers.js';
+import { typeKey } from './go-wrapper-types.js';
+import type { ComboSpec, WrapperProof, WrapperSpec } from './go-wrapper-types.js';
 import { joinPath } from './paths.js';
 
 /**
@@ -115,6 +118,24 @@ export interface RouterState {
   isRoot?: boolean;
   /** gorilla/mux: methods a `Methods(...).Subrouter()` restricts every route of this router to. */
   methods?: readonly string[];
+  /** A value of a proven router wrapper type of the repository (go-wrappers.ts); calls go through its methods. */
+  wrapper?: WrapperSpec;
+  /**
+   * The wrapper's group prefix, concatenated exactly as the wrapper does
+   * (`r.prefix + p`). Mutable on purpose: a prefix-stack group pushes onto it
+   * while its function runs and restores it afterwards.
+   */
+  stackPrefix?: string;
+}
+
+/** What a wrapper's combo method returns (`m.Combo("/x")`): routes at one path, one call per method. */
+export interface ComboValue {
+  readonly kind: 'combo';
+  readonly router: RouterState;
+  readonly spec: ComboSpec;
+  readonly pathArg?: GoExpr;
+  /** Handler and middleware arguments the combo keeps for every route. */
+  readonly handlers: readonly GoExpr[];
 }
 
 /** A gorilla/mux `*Route` being built by a chain such as `r.Path(p).Methods("GET").HandlerFunc(h)`. */
@@ -159,6 +180,12 @@ export interface FuncValue {
   /** Takes no router: a literal's body was already walked where it was written. */
   readonly walked: boolean;
   invoked: boolean;
+  /**
+   * A literal taking nothing, assigned to a local that is later passed as an
+   * argument (`f := func() {...}; m.Group("/x", f)`): walked where it is
+   * called, or at the end of the function if nothing visible calls it.
+   */
+  readonly deferred?: boolean;
 }
 
 /** net/http `http.StripPrefix(prefix, router)`: a router handed over under a prefix. */
@@ -168,7 +195,7 @@ export interface StripValue {
   readonly router: RouterState;
 }
 
-export type Value = RouterState | RouteBuilder | TypedValue | StringValue | SliceValue | FuncValue | StripValue;
+export type Value = RouterState | RouteBuilder | TypedValue | StringValue | SliceValue | FuncValue | StripValue | ComboValue;
 
 /** A type as written, and where it is declared when that is in the repository. */
 export interface GoTypeRef {
@@ -216,6 +243,8 @@ export interface Frame {
   /** Locals assigned exactly once in the function: a string one is a constant. */
   readonly singleAssigned: ReadonlySet<string>;
   returned?: Value | undefined;
+  /** Deferred literals of the function being evaluated (shared with its literals' frames). */
+  readonly deferred?: FuncValue[];
 }
 
 export const MAX_DEPTH = 12;
@@ -248,11 +277,14 @@ export class RouteGraph {
   private defaultMuxState: RouterState | undefined;
   private readonly rootIds = new Map<RouterRoot, number>();
   private readonly byName = new Map<string, Located[]>();
+  private readonly byType = new Map<string, Located[]>();
   private readonly structs = new Map<string, { struct: GoStructModel; file: string }>();
   private readonly aliasCache = new Map<GoFileAnalysis, ReadonlyMap<string, string>>();
   private readonly packageNames = new Map<string, string>();
   readonly resolver: GoDirResolver;
   readonly all: readonly Located[];
+  /** Router wrapper types of the repository, proven from their source. */
+  readonly wrappers: WrapperProof;
 
   constructor(
     readonly analyses: readonly GoFileAnalysis[],
@@ -267,11 +299,17 @@ export class RouteGraph {
       for (const fn of analysis.model.functions) {
         const key = `${analysis.dir}\u0000${fn.name}`;
         this.byName.set(key, [...(this.byName.get(key) ?? []), { analysis, fn }]);
+        if (fn.receiverType !== undefined) {
+          const typed = typeKey(analysis.dir, fn.receiverType);
+          this.byType.set(typed, [...(this.byType.get(typed) ?? []), { analysis, fn }]);
+        }
       }
       for (const struct of analysis.model.structs) this.structs.set(`${analysis.dir}\u0000${struct.name}`, { struct, file: analysis.file });
     }
     this.resolver = new GoDirResolver(dirs);
     this.all = analyses.flatMap((analysis) => analysis.model.functions.map((fn) => ({ analysis, fn })));
+    this.wrappers = EMPTY_PROOF;
+    this.wrappers = proveGoWrappers(this);
   }
 
   // ── names and packages ─────────────────────────────────────────────────────
@@ -304,8 +342,28 @@ export class RouteGraph {
     return importPath === undefined ? undefined : this.resolver.resolve(importPath);
   }
 
-  /** The framework whose router type this is (`*gin.RouterGroup` → gin), or undefined. */
+  /**
+   * The framework a router type belongs to: a framework's own router type
+   * (`*gin.RouterGroup` → gin) or a proven wrapper of one (`*web.Router` → chi).
+   */
   routerTypeFramework(analysis: GoFileAnalysis, type: string): GoFramework | undefined {
+    return this.frameworkRouterType(analysis, type) ?? this.wrapperOfType(analysis, type)?.framework;
+  }
+
+  /** The proven wrapper type a type names (`*web.Router`, or `*Router` inside its own package). */
+  wrapperOfType(analysis: GoFileAnalysis, type: string): WrapperSpec | undefined {
+    if (this.wrappers.wrappers.size === 0) return undefined;
+    const base = baseTypeName(type);
+    const qualified = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(base);
+    if (qualified !== null) {
+      const dir = this.dirOfAlias(analysis, qualified[1] as string);
+      return dir === undefined ? undefined : this.wrappers.wrappers.get(typeKey(dir, qualified[2] as string));
+    }
+    return /^[A-Za-z_]\w*$/.test(base) ? this.wrappers.wrappers.get(typeKey(analysis.dir, base)) : undefined;
+  }
+
+  /** The framework whose own router type this is (`*gin.RouterGroup` → gin), wrappers aside. */
+  frameworkRouterType(analysis: GoFileAnalysis, type: string): GoFramework | undefined {
     const match = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(baseTypeName(type));
     if (match === null) return undefined;
     const framework = this.frameworkOfAlias(analysis, match[1] as string);
@@ -336,6 +394,11 @@ export class RouteGraph {
 
   struct(dir: string, name: string): { struct: GoStructModel; file: string } | undefined {
     return this.structs.get(`${dir}\u0000${name}`);
+  }
+
+  /** Methods declared on the type `name` of package `dir`. */
+  methodsOfType(dir: string, name: string): readonly Located[] {
+    return this.byType.get(typeKey(dir, name)) ?? [];
   }
 
   /** Plain functions named `name` in `dir`. */
@@ -390,8 +453,33 @@ export class RouteGraph {
     return this.defaultMuxState;
   }
 
-  freshRouter(framework: GoFramework | undefined, resolved: boolean, isRoot: boolean): RouterState {
-    return { kind: 'router', root: this.newRoot(), prefix: '', middleware: [], resolved, ...(framework === undefined ? {} : { framework }), isRoot };
+  freshRouter(framework: GoFramework | undefined, resolved: boolean, isRoot: boolean, wrapper?: WrapperSpec): RouterState {
+    return {
+      kind: 'router',
+      root: this.newRoot(),
+      prefix: '',
+      middleware: [],
+      resolved,
+      ...(framework === undefined ? {} : { framework }),
+      isRoot,
+      ...(wrapper === undefined ? {} : { wrapper, stackPrefix: '' }),
+    };
+  }
+
+  /** A fresh router for a value declared with a router type, a wrapper type included. */
+  routerOfType(analysis: GoFileAnalysis, type: string, resolved: boolean): RouterState | undefined {
+    const framework = this.routerTypeFramework(analysis, type);
+    if (framework === undefined) return undefined;
+    const wrapper = this.wrapperOfType(analysis, type);
+    return this.freshRouter(framework, resolved, wrapper !== undefined || baseTypeName(type) === 'echo.Echo', wrapper);
+  }
+
+  /** A method of a wrapper or combo type: library code of the wrapper, not an entry point. */
+  isWrapperMethod(item: Located): boolean {
+    const type = item.fn.receiverType;
+    if (type === undefined) return false;
+    const key = typeKey(item.analysis.dir, type);
+    return this.wrappers.wrappers.has(key) || this.wrappers.combos.has(key);
   }
 
   // ── reporting ──────────────────────────────────────────────────────────────
@@ -450,7 +538,8 @@ export function evaluateGoRouteGraph(
   };
 
   // A support file's function is an entry only when it works on a shared router.
-  const entries = graph.all.filter((item) => item.analysis.support !== true || graph.sharedTouchers.has(fnKey(item)));
+  // Methods of a proven wrapper are the wrapper's own code: their calls are replayed where they are made.
+  const entries = graph.all.filter((item) => !graph.isWrapperMethod(item) && (item.analysis.support !== true || graph.sharedTouchers.has(fnKey(item))));
 
   // Entry points first: any function with no router parameter may create an engine.
   for (const item of entries) if (!takesRouter(item) && !calledInOrder.has(fnKey(item))) asEntry(item, new Map());
@@ -464,9 +553,8 @@ export function evaluateGoRouteGraph(
     const env: Env = new Map();
     const signature: string[] = [];
     item.fn.params.forEach((param, index) => {
-      const framework = graph.routerTypeFramework(item.analysis, param.type);
-      if (framework === undefined || param.name === '') return;
-      const state = graph.freshRouter(framework, false, baseTypeName(param.type) === 'echo.Echo');
+      const state = param.name === '' ? undefined : graph.routerOfType(item.analysis, param.type, false);
+      if (state === undefined) return;
       env.set(param.name, state);
       signature.push(`${index}:${graph.rootId(state.root)}:`);
     });
@@ -495,6 +583,16 @@ export function evaluateGoRouteGraph(
 
   finalizeBuilders(graph);
   return { routes: composeRoutes(graph), gaps: graph.gaps };
+}
+
+/** Directories of the router wrapper types the analysed files prove. */
+export function provenWrapperDirs(
+  analyses: readonly GoFileAnalysis[],
+  constants: readonly import('./go-constants.js').GoConstantFile[],
+  packageNames: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const graph = new RouteGraph(analyses, new GoConstantTable(constants), packageNames);
+  return new Set([...graph.wrappers.wrappers.values()].map((spec) => spec.dir));
 }
 
 function calledInOrderSet(graph: RouteGraph): ReadonlySet<string> {
