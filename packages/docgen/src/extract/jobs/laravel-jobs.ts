@@ -115,18 +115,15 @@ export async function extractLaravelJobs(args: {
       .map(toPosix)
       .sort(compareStrings);
 
-    const read: LaravelJobFile[] = [];
+    const texts = new Map<string, string>();
     for (const file of files) {
-      let contents: string;
       try {
-        contents = await fs.readFile(path.join(args.root, file), 'utf8');
+        texts.set(file, await fs.readFile(path.join(args.root, file), 'utf8'));
       } catch {
-        continue;
+        // Unreadable files are simply absent.
       }
-      // A queued class names ShouldQueue or extends a class that does; most of app/ is neither.
-      if (!/\bShouldQueue\b|\bextends\b|\bSchedule\b|\$schedule\b/.test(contents)) continue;
-      read.push(readLaravelJobFile(file, contents));
     }
+    const read = readQueuedAndScheduled(texts);
 
     const bases = queuedBasesOf(read.flatMap((item) => item.classes));
     for (const item of read) {
@@ -145,6 +142,33 @@ export async function extractLaravelJobs(args: {
         (a.source?.line ?? 0) - (b.source?.line ?? 0),
     ),
   };
+}
+
+/**
+ * Parse only the files that can matter: those naming `ShouldQueue` or a
+ * schedule, then, round by round, those that extend a class already known to
+ * be queued (a text test first, so most of app/ is never parsed).
+ */
+function readQueuedAndScheduled(texts: ReadonlyMap<string, string>): readonly LaravelJobFile[] {
+  const read = new Map<string, LaravelJobFile>();
+  const parse = (file: string): void => {
+    if (!read.has(file)) read.set(file, readLaravelJobFile(file, texts.get(file) as string));
+  };
+  for (const [file, contents] of texts) if (/\bShouldQueue\b|\bSchedule\b|\$schedule\b/.test(contents)) parse(file);
+  for (let round = 0; round < texts.size; round += 1) {
+    const bases = [...queuedBasesOf([...read.values()].flatMap((item) => item.classes)).keys()];
+    if (bases.length === 0) break;
+    // `extends Base`, `extends \App\Jobs\Base`, `extends Jobs\Base`.
+    const extendsBase = new RegExp(String.raw`\bextends\s+\\?(?:[\w\\]*\\)?(?:${bases.map(escapeRegExp).join('|')})\b`);
+    const before = read.size;
+    for (const [file, contents] of texts) if (!read.has(file) && extendsBase.test(contents)) parse(file);
+    if (read.size === before) break;
+  }
+  return [...read.keys()].sort(compareStrings).map((file) => read.get(file) as LaravelJobFile);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** Two events for the same command are both real; the line tells them apart. */

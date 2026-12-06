@@ -413,8 +413,8 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     name: 'Symfony',
     category: 'web-framework',
     dependencies: ['symfony/framework-bundle'],
-    covers: ['endpoints'],
-    unsupportedNote: 'Doctrine entities and console commands are not extracted.',
+    covers: ['endpoints', 'schema', 'jobs'],
+    unsupportedNote: 'Console commands are not extracted; Doctrine XML and YAML mapping files are reported, not read.',
   },
   {
     id: 'quarkus',

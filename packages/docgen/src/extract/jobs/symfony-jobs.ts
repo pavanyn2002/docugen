@@ -19,6 +19,7 @@ import {
   stringOf,
 } from '../php-tree.js';
 import type { PhpAttribute, PhpEvalContext } from '../php-tree.js';
+import { composerAppsRequiring } from '../php-composer.js';
 
 /**
  * Background work in a Symfony application, read from the PHP syntax tree.
@@ -35,7 +36,9 @@ import type { PhpAttribute, PhpEvalContext } from '../php-tree.js';
  *   `RecurringMessage::cron(...)` / `RecurringMessage::every(...)` in a
  *   schedule provider. The schedule is kept as written.
  *
- * Anything that looks like one of these but cannot be read is a gap.
+ * Applications are found by their composer.json requiring `symfony/messenger`
+ * or `symfony/scheduler`. Anything that looks like one of these but cannot be
+ * read is a gap.
  */
 
 export interface SymfonyJobsResult {
@@ -52,7 +55,10 @@ export type MessengerRouting = ReadonlyMap<string, readonly string[]>;
 
 export async function extractSymfonyJobs(args: { root: string; exclude: readonly string[] }): Promise<SymfonyJobsResult> {
   const ignore = [...args.exclude, ...PHP_TREE_IGNORE_GLOBS];
-  const files = (await fg(['**/*.php'], { cwd: args.root, ignore, onlyFiles: true })).map(toPosix).sort(compareStrings);
+  // Only applications that depend on Messenger or Scheduler are walked.
+  const apps = await composerAppsRequiring(args.root, ignore, ['symfony/messenger', 'symfony/scheduler']);
+  if (apps.length === 0) return { entries: [], gaps: [] };
+  const files = (await fg(apps.map((app) => `${app}**/*.php`), { cwd: args.root, ignore, onlyFiles: true })).map(toPosix).sort(compareStrings);
   const entries: JobEntry[] = [];
   const gaps: Gap[] = [];
   let routing: MessengerRouting | undefined;

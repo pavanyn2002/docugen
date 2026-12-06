@@ -111,6 +111,7 @@ describe('Symfony jobs from a repository', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'docgen-symfony-jobs-'));
     created.push(root);
     const files: Record<string, string> = {
+      'composer.json': '{"require": {"symfony/messenger": "^7.0"}}',
       'config/packages/messenger.yaml': "framework:\n  messenger:\n    routing:\n      '*': async\n",
       'src/MessageHandler/A.php': php('#[AsMessageHandler]\nclass A { public function __invoke(SendEmail $m) {} }'),
       'src/MessageHandler/Broken.php': php('#[AsMessageHandler]\nclass Broken { public function __invoke(SendEmail $m) {'),

@@ -282,6 +282,7 @@ describe('Doctrine provider', () => {
 
   it('assumes the Symfony recipe naming without configuration, says so, and reports mapping files and test entities', async () => {
     const root = await repo({
+      'composer.json': '{"require": {"doctrine/orm": "^3.0"}}',
       'src/Entity/BlogPost.php': `${HEADER}#[ORM\\Entity]\nclass BlogPost { #[ORM\\Id, ORM\\Column] private int $id; #[ORM\\Column] private string $title2Line; }`,
       'tests/Entity/Fake.php': `${HEADER}#[ORM\\Entity]\nclass Fake { #[ORM\\Id, ORM\\Column] private int $id; }`,
       'config/doctrine/Legacy.orm.xml': '<doctrine-mapping/>',

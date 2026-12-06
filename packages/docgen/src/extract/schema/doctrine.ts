@@ -6,6 +6,7 @@ import { loadGrammar } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { PHP_TREE_IGNORE_GLOBS } from '../php-tree.js';
+import { composerAppsRequiring } from '../php-composer.js';
 import { buildDoctrineSchema } from './doctrine-build.js';
 import { doctrineNaming, readNamingConfig } from './doctrine-naming.js';
 import type { DoctrineNamingId, NamingConfig } from './doctrine-naming.js';
@@ -23,6 +24,9 @@ export { doctrineNaming, readNamingConfig } from './doctrine-naming.js';
  * Doctrine), read from the PHP syntax tree: `#[ORM\...]` attributes and the
  * legacy `@ORM\...` docblock annotations.
  *
+ * Applications are found by their composer.json requiring `doctrine/orm` or
+ * `doctrine/doctrine-bundle`; only their PHP files are read.
+ *
  * The entities are the declaration. Doctrine migrations are generated from
  * them (`doctrine:migrations:diff`) and replay history, so they are not read;
  * XML and YAML mapping files are reported, not read.
@@ -33,13 +37,18 @@ export { doctrineNaming, readNamingConfig } from './doctrine-naming.js';
  * configuration is found, the Symfony recipe's `underscore_number_aware` is
  * assumed and a gap says so.
  */
+const DOCTRINE_PACKAGES: readonly string[] = Object.freeze(['doctrine/orm', 'doctrine/doctrine-bundle']);
+
 export const doctrineProvider: SchemaProvider = {
   id: 'doctrine',
   name: 'Doctrine entities',
 
   async run(context: SchemaProviderContext): Promise<SchemaProviderResult> {
     const ignore = [...context.exclude, ...PHP_TREE_IGNORE_GLOBS];
-    const files = (await fg(['**/*.php'], { cwd: context.root, ignore, onlyFiles: true })).map(toPosix).sort(compareStrings);
+    // Only applications that depend on Doctrine ORM are walked.
+    const apps = await composerAppsRequiring(context.root, ignore, DOCTRINE_PACKAGES);
+    if (apps.length === 0) return EMPTY_RESULT;
+    const files = (await fg(apps.map((app) => `${app}**/*.php`), { cwd: context.root, ignore, onlyFiles: true })).map(toPosix).sort(compareStrings);
     if (files.length === 0) return EMPTY_RESULT;
 
     const classes: DoctrineClass[] = [];
