@@ -85,9 +85,21 @@ const normalisePath = (value) => value
   .replace(/\/+$/, '') || '/';
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
+/**
+ * gRPC checks score one kind of entry each: `grpc-rpcs` the RPC methods,
+ * `grpc-http-bindings` the HTTP routes transcoded from google.api.http
+ * options (their source is the .proto file). Other kinds score every entry.
+ */
+const NON_HTTP = new Set(['RPC', 'WS', 'EVENT']);
+const KIND_SCOPE = {
+  'grpc-rpcs': (facts) => facts.method === 'RPC',
+  'grpc-http-bindings': (facts) => !NON_HTTP.has(facts.method) && facts.file.endsWith('.proto'),
+};
+
 function measureEndpoints(snapshot, expected, check) {
   const inScope = Object.values(snapshot.endpoints ?? {})
-    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles));
+    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles))
+    .filter(KIND_SCOPE[check.kind] ?? (() => true));
   // An OpenAPI document describes only what its server publishes: routes under
   // its base path that the code does not hide from it. Routes the code itself
   // marks hidden (@ApiExcludeEndpoint, include_in_schema=False, ...) and routes
