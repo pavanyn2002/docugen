@@ -225,6 +225,9 @@ function evaluateApplication(app: Application): { routes: readonly LaravelRoute[
   const readFile = (file: string): string | undefined =>
     app.files.get(file) ?? app.files.get(byLowerCase.get(file.toLowerCase()) ?? '') ?? app.classes.read(file);
   const skipMethods = new Set<string>();
+  // Broadcast::routes() may be called by both bootstrap/app.php (`channels:`)
+  // and a BroadcastServiceProvider; the second registration replaces the first.
+  const frameworkRoutes = new Set<string>();
 
   const evaluate = (file: string, scope: Partial<LaravelScope>, isRouteFile: boolean): void => {
     const contents = readFile(file);
@@ -261,9 +264,6 @@ function evaluateApplication(app: Application): { routes: readonly LaravelRoute[
     for (const mount of mounts.mounts) applyMount(mount);
   }
 
-  // Broadcast::routes() may be called by both bootstrap/app.php (`channels:`)
-  // and a BroadcastServiceProvider; the second registration replaces the first.
-  const frameworkRoutes = new Set<string>();
   function applyMount(mount: Mount): void {
     if (mount.kind === 'route') {
       const key = `${mount.route.method} ${mount.route.path}`;
