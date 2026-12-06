@@ -9,7 +9,7 @@
  * - Targets are cloned into the cache directory and never built, installed or run.
  * - docgen runs with --no-config-exec, so no config file from a target executes.
  * - Truth scripts are this repository's own files, run with `python3 -I`; they
- *   parse the target with Python's `ast` and never import it.
+ *   parse the target with Python's `ast` (or read it as text) and never import it.
  *
  * Exit code 1 when any measured value is below the manifest's minimum.
  */
@@ -166,7 +166,7 @@ for (const repo of manifest.repositories) {
   log(`  extracted in ${seconds.toFixed(1)}s`);
   for (const check of repo.checks) {
     const expected = truth(check, dir, repo);
-    const measured = check.kind === 'sqlalchemy-columns'
+    const measured = check.kind === 'sqlalchemy-columns' || check.kind === 'efcore-snapshot-columns'
       ? measureColumns(snapshot, expected)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
     const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));

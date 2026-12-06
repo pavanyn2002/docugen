@@ -85,6 +85,21 @@
           "minimum": { "endpoints.recall": 0.85, "endpoints.precision": 0.86 }
         }
       ]
+    },
+    {
+      "name": "jellyfin",
+      "url": "https://github.com/jellyfin/jellyfin.git",
+      "commit": "4acaa56026f3d2cd18452751e0e776f936186d77",
+      "stack": "ASP.NET Core, EF Core",
+      "checks": [
+        {
+          "kind": "efcore-snapshot-columns",
+          "truth": ["efcore_snapshot_columns.py", "src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/Migrations/JellyfinDbModelSnapshot.cs"],
+          "measure": ["columns"],
+          "$comment": "Truth is the model snapshot EF Core writes with each migration, read as text. Table recall is below 1 because HomeSection has no DbSet: EF Core finds it through the DisplayPreferences.HomeSections navigation, which docgen does not follow. Every column of the 30 tables docgen finds matches the snapshot.",
+          "minimum": { "tables.recall": 0.96, "columns.precision": 1, "columns.recall": 0.98 }
+        }
+      ]
     }
   ]
 }
