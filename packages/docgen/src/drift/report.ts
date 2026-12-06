@@ -23,7 +23,7 @@ export function renderSemanticChanges(comparison: SnapshotComparison, options: {
   const summary = CHANGE_IMPACTS.map((impact) => `${counts[impact]} ${impact}`).join(', ');
   lines.push('', `Semantic changes (${changes.length}): ${summary}`);
   if (changes.length === 0) {
-    lines.push(`  ${c.dim('no change to endpoints, routes, tables, configuration, jobs, packages or coverage; only the rendering differs')}`);
+    lines.push(`  ${c.dim('no change to endpoints, shapes, routes, tables, configuration, jobs, packages or coverage; only the rendering differs')}`);
   }
   const limit = options.limit ?? changes.length;
   for (const change of changes.slice(0, limit)) {
