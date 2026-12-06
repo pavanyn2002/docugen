@@ -67,13 +67,27 @@ function truth(check, dir) {
 }
 
 const normalisePath = (value) => value.replace(/:(\w+)\??/g, '{}').replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '') || '/';
+/** Rails optional segments: `/(/locale/:locale)/api/x` is served as `/api/x` too. */
+const withoutOptional = (value) => {
+  let previous;
+  let current = value;
+  do {
+    previous = current;
+    current = current.replace(/\([^()]*\)/g, '');
+  } while (current !== previous);
+  return current.replace(/\/{2,}/g, '/');
+};
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
 function measureEndpoints(snapshot, expected, check) {
+  // `optionalSegments: "omit"` compares Rails routes in the form without their optional groups;
+  // `endpointPaths` keeps only extracted routes under a path prefix (the part of the app a spec covers).
+  const pathOf = (value) => normalisePath(check.optionalSegments === 'omit' ? withoutOptional(value) : value);
   const extracted = Object.values(snapshot.endpoints ?? {})
-    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles));
+    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles))
+    .filter((facts) => check.endpointPaths === undefined || pathOf(facts.path).startsWith(check.endpointPaths));
   const got = new Map();
-  for (const facts of extracted) got.set(`${facts.method} ${normalisePath(facts.path)}`, facts);
+  for (const facts of extracted) got.set(`${facts.method} ${pathOf(facts.path)}`, facts);
   const want = new Map(expected.map((item) => [`${item.method} ${normalisePath(item.path)}`, item]));
   const matched = [...want.keys()].filter((key) => got.has(key));
   const result = {

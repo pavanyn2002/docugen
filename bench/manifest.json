@@ -36,6 +36,23 @@
           "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.94 }
         }
       ]
+    },
+    {
+      "name": "forem",
+      "url": "https://github.com/forem/forem.git",
+      "commit": "7ce788240491ba7fbb56fc8597fb99586a1911bf",
+      "stack": "Ruby on Rails",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_operations.py", "swagger/v1/api_v1.json"],
+          "measure": ["endpoints"],
+          "endpointPaths": "/api/",
+          "optionalSegments": "omit",
+          "$comment": "The rswag spec documents part of /api: Rails gives every update both PATCH and PUT and the spec lists one, and display_ads, listings, feature_flags and the docs mount are real but undocumented, so precision is below 1 (151 of 190). The 12 missed operations are instances of two regex-constrained pattern routes (/users/:id/:role, me(/:status)) that docgen lists as the pattern, so recall is below 1 (151 of 163). Both pinned at the measured values.",
+          "minimum": { "endpoints.recall": 0.92, "endpoints.precision": 0.79 }
+        }
+      ]
     }
   ]
 }
