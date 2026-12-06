@@ -9,7 +9,8 @@
  * - Targets are cloned into the cache directory and never built, installed or run.
  * - docgen runs with --no-config-exec, so no config file from a target executes.
  * - Truth scripts are this repository's own files, run with `python3 -I`; they
- *   parse the target with Python's `ast` and never import it.
+ *   parse the target with Python's `ast` (or read it as text) and never import it
+ *   (sqlite_columns.py opens a committed SQLite file read-only and reads its schema).
  *
  * Exit code 1 when any measured value is below the manifest's minimum.
  */
@@ -107,7 +108,8 @@ function measureEndpoints(snapshot, expected, check) {
   // marks hidden (@ApiExcludeEndpoint, include_in_schema=False, ...) and routes
   // outside the base path cannot be in the spec, so they are counted
   // separately instead of being scored as false positives.
-  const specBase = check.kind === 'openapi-operations' ? (check.truth[2] ?? '') : '';
+  // The spec's base path: openapi_operations.py takes `<spec> [base]`, openapi_union.py `<base> <spec>...`.
+  const specBase = check.kind !== 'openapi-operations' ? '' : (check.truth[0] === 'openapi_union.py' ? check.truth[1] : check.truth[2]) ?? '';
   const outsideBase = (facts) => specBase !== '' && facts.path !== specBase && !facts.path.startsWith(`${specBase}/`);
   const hidden = check.kind === 'openapi-operations' ? inScope.filter((facts) => facts.specExcluded === true && !outsideBase(facts)) : [];
   const outside = check.kind === 'openapi-operations' ? inScope.filter(outsideBase) : [];
@@ -142,8 +144,18 @@ function measureEndpoints(snapshot, expected, check) {
   return result;
 }
 
-function measureColumns(snapshot, expected) {
-  const tables = new Map(Object.values(snapshot.tables ?? {}).map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
+/** Checks scored by `measureColumns`: their truth is `{ tables: { name: [column, ...] } }`. */
+const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns', 'sqlite-columns', 'efcore-snapshot-columns', 'rails-annotate-columns']);
+
+/**
+ * `tableFiles` limits the measured tables to those read from files under that
+ * prefix (the ORM's model sources), so a table docgen also reads from the very
+ * SQL file used as truth cannot stand in for one the model reader missed.
+ */
+function measureColumns(snapshot, expected, check) {
+  const tables = new Map(Object.values(snapshot.tables ?? {})
+    .filter((facts) => check.tableFiles === undefined || facts.file.startsWith(check.tableFiles))
+    .map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
   let truthColumns = 0;
   let found = 0;
   let extractedOnTruthTables = 0;
@@ -181,8 +193,8 @@ for (const repo of manifest.repositories) {
   log(`  extracted in ${seconds.toFixed(1)}s`);
   for (const check of repo.checks) {
     const expected = truth(check, dir, repo);
-    const measured = check.kind === 'sqlalchemy-columns'
-      ? measureColumns(snapshot, expected)
+    const measured = COLUMN_KINDS.has(check.kind)
+      ? measureColumns(snapshot, expected, check)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
     const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));
     if (below.length > 0) failed = true;

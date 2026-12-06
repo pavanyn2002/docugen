@@ -3,29 +3,24 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
-import {
-  annotationArguments,
-  annotationsAfter,
-  arrayElements,
-  enclosingType,
-  readJavaSource,
-  stringLiteral,
-} from '../java-source.js';
-import type { JavaAnnotation, JavaSource } from '../java-source.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
+import { elementsOf, evaluateName, loadJvmGrammars, nestedAnnotations, readJvmFile } from '../jvm-tree.js';
+import type { JvmAnnotation, JvmFile, JvmValue } from '../jvm-tree.js';
 import { JVM_TEST_GLOBS } from '../test-sources.js';
+import { buildQuartzJobs, QUARTZ_HINT, readQuartzFacts } from './quartz-jobs.js';
+import type { QuartzFacts } from './quartz-jobs.js';
 
 /**
- * Background work in a Spring application: `@Scheduled` methods and message
- * listeners.
+ * Background work in a Spring application: `@Scheduled` methods, message
+ * listeners, and Quartz jobs (quartz-jobs.ts), read from the Java and Kotlin
+ * syntax trees.
  *
- * Read heuristically (there is no Java parser here) and marked low certainty.
  * A schedule is recorded exactly as written — Spring cron has six fields with
  * seconds first, and rewriting it to five would change its meaning. A value
- * that comes from a property or a constant is never resolved by guesswork: the
- * placeholder is shown as the trigger, or the trigger is left out, and a gap
- * says which.
+ * that comes from a property is shown as the placeholder with a gap; one that
+ * is neither a literal nor a constant of the same file is left out, and a gap
+ * says so.
  */
 
 export interface SpringJobsResult {
@@ -56,7 +51,7 @@ const TIME_UNIT_SUFFIX: Readonly<Record<string, string>> = Object.freeze({
   DAYS: 'd',
 });
 
-const JOB_ANNOTATION = /@(?:Scheduled|Schedules|KafkaListener|RabbitListener|JmsListener|SqsListener)\b/;
+const JOB_ANNOTATION = /@(?:[\w.]+\.)?(?:Scheduled|Schedules|KafkaListener|RabbitListener|JmsListener|SqsListener)\b/;
 /** Methods a class-level listener dispatches to, by payload type. */
 const HANDLER_ANNOTATIONS: ReadonlySet<string> = new Set(['KafkaHandler', 'RabbitHandler']);
 
@@ -82,6 +77,8 @@ export async function extractSpringJobs(args: {
 
   const declared: Declared[] = [];
   const gaps: Gap[] = [];
+  const quartz: QuartzFacts[] = [];
+  let loaded = false;
   for (const file of files) {
     let contents: string;
     try {
@@ -89,17 +86,38 @@ export async function extractSpringJobs(args: {
     } catch {
       continue;
     }
-    if (!JOB_ANNOTATION.test(contents)) continue;
-    const parsed = readSpringJobs(file, contents);
+    const hasAnnotations = JOB_ANNOTATION.test(contents);
+    const hasQuartz = QUARTZ_HINT.test(contents);
+    if (!hasAnnotations && !hasQuartz) continue;
+    if (!loaded) {
+      await loadJvmGrammars();
+      loaded = true;
+    }
+    const parsed = readFile(file, contents, hasQuartz);
     declared.push(...parsed.declared);
     gaps.push(...parsed.gaps);
+    if (parsed.quartz !== undefined) quartz.push(parsed.quartz);
   }
-  return { entries: withDistinctIds(declared), gaps };
+  const quartzJobs = buildQuartzJobs(quartz);
+  return {
+    entries: [...withDistinctIds(declared), ...quartzJobs.entries],
+    gaps: [...gaps, ...quartzJobs.gaps],
+  };
 }
 
+/** One file's Spring jobs. Synchronous: the Java and Kotlin grammars must be loaded ({@link loadJvmGrammars}). */
 export function parseSpringJobs(file: string, contents: string): SpringJobsResult {
-  const parsed = readSpringJobs(file, contents);
-  return { entries: withDistinctIds(parsed.declared), gaps: parsed.gaps };
+  const parsed = readFile(file, contents, QUARTZ_HINT.test(contents));
+  const quartzJobs = buildQuartzJobs(parsed.quartz === undefined ? [] : [parsed.quartz]);
+  return { entries: [...withDistinctIds(parsed.declared), ...quartzJobs.entries], gaps: [...parsed.gaps, ...quartzJobs.gaps] };
+}
+
+function readFile(file: string, contents: string, withQuartz: boolean): { declared: Declared[]; gaps: Gap[]; quartz?: QuartzFacts } {
+  const source = readJvmFile(file, contents, { extractor: 'jobs', what: 'Jobs' }, withQuartz ? readQuartzFacts : undefined);
+  const { declared, gaps } = readSpringJobs(source);
+  if (source.syntaxGap !== undefined) gaps.push(source.syntaxGap);
+  const quartz = source.extra === undefined ? undefined : { ...source.extra, file, classes: source.classes, imports: source.imports };
+  return { declared, gaps, ...(quartz === undefined ? {} : { quartz }) };
 }
 
 /**
@@ -134,116 +152,63 @@ function withDistinctIds(declared: readonly Declared[]): readonly JobEntry[] {
   });
 }
 
-function readSpringJobs(file: string, contents: string): { declared: Declared[]; gaps: Gap[] } {
-  const source = readJavaSource(file, contents);
-  const declared: Declared[] = [];
-  const entries = {
-    push(owner: string, entry: JobEntry): void {
-      declared.push({ entry, owner });
-    },
-  };
-  const gaps: Gap[] = [];
-
-  for (const annotation of source.annotations) {
-    const listener = LISTENERS[annotation.name];
-    const isSchedule = annotation.name === 'Scheduled' || annotation.name === 'Schedules';
-    if (!isSchedule && listener === undefined) continue;
-
-    const position = { file, line: annotation.line };
-
-    // A listener on the class itself consumes through its @KafkaHandler /
-    // @RabbitHandler methods. Without one it does nothing, so it is not listed.
-    const listenerClass =
-      listener === undefined ? undefined : source.types.find((type) => type.annotations.includes(annotation));
-    if (listener !== undefined && listenerClass !== undefined) {
-      const dispatches = source.annotations.some(
-        (candidate) =>
-          HANDLER_ANNOTATIONS.has(candidate.name) && enclosingType(source, candidate.start) === listenerClass,
-      );
-      if (dispatches) {
-        readListener({
-          listener,
-          args: annotationArguments(annotation.args),
-          qualified: listenerClass.name,
-          position,
-          entries,
-          gaps,
-        });
-      }
-      continue;
-    }
-
-    const method = annotatedMethod(source, annotation);
-    // On a class or an annotation definition there is no method to name.
-    if (method === undefined) continue;
-    const owner = enclosingType(source, annotation.start)?.name;
-    const qualified = owner === undefined ? method : `${owner}.${method}`;
-
-    if (listener !== undefined) {
-      readListener({ listener, args: annotationArguments(annotation.args), qualified, position, entries, gaps });
-      continue;
-    }
-
-    // `@Schedules({ @Scheduled(...), @Scheduled(...) })` is several schedules on one method.
-    const schedules =
-      annotation.name === 'Schedules' ? nestedAnnotationArgs(annotation.args ?? '', 'Scheduled') : [annotation.args];
-    for (const scheduleArgs of schedules) {
-      readScheduled({ args: annotationArguments(scheduleArgs), qualified, position, entries, gaps });
-    }
-  }
-
-  return { declared, gaps };
-}
-
 /** Collects entries with the method or class that declared them. */
 interface EntrySink {
   push(owner: string, entry: JobEntry): void;
 }
 
-/**
- * The argument text of every `@name(...)` nested in an annotation's arguments.
- * Parentheses inside a string literal (a cron expression has none, but a
- * SpEL value can) do not count.
- */
-function nestedAnnotationArgs(args: string, name: string): readonly string[] {
-  const found: string[] = [];
-  const opener = new RegExp(`@(?:[\\w.]+\\.)?${name}\\s*\\(`, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = opener.exec(args)) !== null) {
-    const open = match.index + match[0].length - 1;
-    let depth = 0;
-    let inString = false;
-    for (let index = open; index < args.length; index += 1) {
-      const char = args[index];
-      if (inString) {
-        if (char === '\\') index += 1;
-        else if (char === '"') inString = false;
-      } else if (char === '"') inString = true;
-      else if (char === '(') depth += 1;
-      else if (char === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          found.push(args.slice(open + 1, index));
-          opener.lastIndex = index + 1;
-          break;
+function readSpringJobs(source: JvmFile): { declared: Declared[]; gaps: Gap[] } {
+  const declared: Declared[] = [];
+  const entries: EntrySink = { push: (owner, entry) => declared.push({ entry, owner }) };
+  const gaps: Gap[] = [];
+  // Quarkus' `io.quarkus.scheduler.Scheduled` shares the annotation's simple name.
+  const quarkus = source.imports.some((name) => name.startsWith('io.quarkus.scheduler'));
+  const context: ReadContext = { file: source.file, constants: source.constants, entries, gaps, quarkus };
+
+  for (const type of source.classes) {
+    // A listener on the class itself consumes through its @KafkaHandler /
+    // @RabbitHandler methods. Without one it does nothing, so it is not listed.
+    const dispatches = type.methods.some((method) => method.annotations.some((annotation) => HANDLER_ANNOTATIONS.has(annotation.name)));
+    for (const annotation of type.annotations) {
+      const listener = LISTENERS[annotation.name];
+      if (listener !== undefined && dispatches) readListener(context, listener, annotation, type.name);
+    }
+
+    for (const method of type.methods) {
+      const qualified = `${type.name}.${method.name}`;
+      for (const annotation of method.annotations) {
+        const listener = LISTENERS[annotation.name];
+        if (listener !== undefined) {
+          readListener(context, listener, annotation, qualified);
+          continue;
+        }
+        if (annotation.name === 'Scheduled') readScheduled(context, annotation.args, qualified, annotation.line);
+        // `@Schedules({ @Scheduled(...), @Scheduled(...) })` is several schedules on one method.
+        if (annotation.name === 'Schedules') {
+          for (const nested of nestedAnnotations(annotation.args.get('value'), 'Scheduled')) {
+            readScheduled(context, nested.args, qualified, annotation.line);
+          }
         }
       }
     }
   }
-  return found;
+  return { declared, gaps };
 }
 
-function readScheduled(input: {
-  args: ReadonlyMap<string, string>;
-  qualified: string;
-  position: { file: string; line: number };
-  entries: EntrySink;
-  gaps: Gap[];
-}): void {
-  const { args, qualified, position, entries, gaps } = input;
-  const trigger = readSchedule(args);
+interface ReadContext {
+  /** The file uses Quarkus' scheduler: `every = "10s"`, `{config.key}` placeholders. */
+  readonly quarkus: boolean;
+  readonly file: string;
+  readonly constants: ReadonlyMap<string, string>;
+  readonly entries: EntrySink;
+  readonly gaps: Gap[];
+}
+
+function readScheduled(context: ReadContext, args: ReadonlyMap<string, JvmValue>, qualified: string, line: number): void {
+  const position = { file: context.file, line };
+  const trigger = readSchedule(args, context.constants, context.quarkus);
   if (trigger.gap !== undefined) {
-    gaps.push({
+    context.gaps.push({
       extractor: 'jobs',
       kind: trigger.gap,
       message:
@@ -255,30 +220,17 @@ function readScheduled(input: {
       source: position,
     });
   }
-  entries.push(qualified, {
-    id: `job:spring:${qualified}`,
+  context.entries.push(qualified, {
+    id: `job:${context.quarkus ? 'quarkus' : 'spring'}:${qualified}`,
     source: position,
-    extractionMethod: 'regex',
-    certainty: 'low',
+    extractionMethod: 'ast',
+    certainty: 'high',
     name: qualified,
     kind: trigger.isCron ? 'cron' : 'scheduled-task',
     ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
     handler: position,
-    runtime: 'spring-scheduled',
+    runtime: context.quarkus ? 'quarkus-scheduler' : 'spring-scheduled',
   });
-}
-
-/** Name of the method an annotation sits on, past the other annotations beside it. */
-function annotatedMethod(source: JavaSource, annotation: JavaAnnotation): string | undefined {
-  const run = annotationsAfter(source, annotation.start);
-  const end = run.length === 0 ? annotation.end : (run[run.length - 1] as JavaAnnotation).end;
-  const declaration = /^[^;{}=]*?([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(source.flat.slice(end, end + 600));
-  const name = declaration?.[1];
-  // `class Foo(` is a Kotlin primary constructor, not a method.
-  if (name === undefined || /\b(?:class|interface|record|enum|object)\s+[A-Za-z_]\w*\s*$/.test(declaration?.[0].slice(0, -1).trimEnd() ?? '')) {
-    return undefined;
-  }
-  return name;
 }
 
 interface Schedule {
@@ -288,39 +240,47 @@ interface Schedule {
   readonly raw: string;
 }
 
-function readSchedule(args: ReadonlyMap<string, string>): Schedule {
-  const cron = args.get('cron');
+function readSchedule(args: ReadonlyMap<string, JvmValue>, constants: ReadonlyMap<string, string>, quarkus = false): Schedule {
+  const placeholder = (value: string): boolean => isPlaceholder(value) || (quarkus && /\{[^}]+\}/.test(value));
+  const cron = args.get('cron') ?? (quarkus ? args.get('value') : undefined);
+  const every = quarkus ? args.get('every') : undefined;
+  if (cron === undefined && every !== undefined) {
+    const value = evaluateName(every, constants);
+    if (value === undefined) return { isCron: false, gap: 'spring-schedule-unresolved', raw: every.text };
+    if (placeholder(value)) return { schedule: value, isCron: false, gap: 'spring-schedule-from-property', raw: every.text };
+    return { schedule: `every ${value}`, isCron: false, raw: every.text };
+  }
   if (cron !== undefined) {
-    const literal = stringLiteral(cron);
-    if (literal === undefined) return { isCron: true, gap: 'spring-schedule-unresolved', raw: cron };
+    const value = evaluateName(cron, constants);
+    if (value === undefined) return { isCron: true, gap: 'spring-schedule-unresolved', raw: cron.text };
     return {
-      schedule: literal,
+      schedule: value,
       isCron: true,
-      raw: cron,
-      ...(isPlaceholder(literal) ? { gap: 'spring-schedule-from-property' as const } : {}),
+      raw: cron.text,
+      ...(placeholder(value) ? { gap: 'spring-schedule-from-property' as const } : {}),
     };
   }
 
-  const unitName = /([A-Z_]+)\s*$/.exec(args.get('timeUnit') ?? 'MILLISECONDS')?.[1] ?? '';
+  const unitName = /([A-Z_]+)\s*$/.exec(args.get('timeUnit')?.text ?? 'MILLISECONDS')?.[1] ?? '';
   const unit = TIME_UNIT_SUFFIX[unitName];
 
   for (const key of ['fixedRate', 'fixedDelay']) {
     const numeric = args.get(key);
     if (numeric !== undefined) {
-      const digits = /^(\d[\d_]*)[lL]?$/.exec(numeric.trim())?.[1];
-      if (digits === undefined || unit === undefined) return { isCron: false, gap: 'spring-schedule-unresolved', raw: numeric };
-      return { schedule: `every ${digits.replace(/_/g, '')}${unit}`, isCron: false, raw: numeric };
+      const digits = /^(\d[\d_]*)[lL]?$/.exec(numeric.text.trim())?.[1];
+      if (digits === undefined || unit === undefined) return { isCron: false, gap: 'spring-schedule-unresolved', raw: numeric.text };
+      return { schedule: `every ${digits.replace(/_/g, '')}${unit}`, isCron: false, raw: numeric.text };
     }
 
     const text = args.get(`${key}String`);
     if (text !== undefined) {
-      const literal = stringLiteral(text);
-      if (literal === undefined) return { isCron: false, gap: 'spring-schedule-unresolved', raw: text };
-      if (isPlaceholder(literal)) return { schedule: literal, isCron: false, gap: 'spring-schedule-from-property', raw: text };
+      const value = evaluateName(text, constants);
+      if (value === undefined) return { isCron: false, gap: 'spring-schedule-unresolved', raw: text.text };
+      if (isPlaceholder(value)) return { schedule: value, isCron: false, gap: 'spring-schedule-from-property', raw: text.text };
       // A plain number is in the annotation's time unit; anything else is an
       // ISO-8601 duration such as PT5M, shown as written.
-      const interval = /^\d+$/.test(literal) && unit !== undefined ? `${literal}${unit}` : literal;
-      return { schedule: `every ${interval}`, isCron: false, raw: text };
+      const interval = /^\d+$/.test(value) && unit !== undefined ? `${value}${unit}` : value;
+      return { schedule: `every ${interval}`, isCron: false, raw: text.text };
     }
   }
 
@@ -331,19 +291,14 @@ function isPlaceholder(value: string): boolean {
   return value.includes('${') || value.includes('#{');
 }
 
-function readListener(input: {
-  listener: ListenerSpec;
-  args: ReadonlyMap<string, string>;
-  qualified: string;
-  position: { file: string; line: number };
-  entries: EntrySink;
-  gaps: Gap[];
-}): void {
-  const { listener, args, qualified, position, entries, gaps } = input;
-  const expression = listener.keys.map((key) => args.get(key)).find((value) => value !== undefined);
+function readListener(context: ReadContext, listener: ListenerSpec, annotation: JvmAnnotation, qualified: string): void {
+  const position = { file: context.file, line: annotation.line };
+  const { gaps, entries } = context;
+  const expression = listener.keys.map((key) => annotation.args.get(key)).find((value) => value !== undefined);
   // A consumer group is part of who is consuming: two groups on one topic each
   // receive every message.
-  const group = stringLiteral(args.get('groupId') ?? '');
+  const groupValue = annotation.args.get('groupId');
+  const group = groupValue === undefined ? undefined : evaluateName(groupValue, context.constants);
 
   if (expression === undefined) {
     gaps.push({
@@ -351,20 +306,20 @@ function readListener(input: {
       kind: 'spring-listener-destination-unresolved',
       message:
         `${qualified} is a message listener whose destination is not given as a literal name ` +
-        `(arguments: ${[...args.keys()].join(', ') || 'none'}), so what it consumes is not documented.`,
+        `(arguments: ${[...annotation.args.keys()].join(', ') || 'none'}), so what it consumes is not documented.`,
       source: position,
     });
     return;
   }
 
-  for (const element of arrayElements(expression)) {
-    const destination = stringLiteral(element);
+  for (const element of elementsOf(expression)) {
+    const destination = evaluateName(element, context.constants);
     if (destination === undefined) {
       gaps.push({
         extractor: 'jobs',
         kind: 'spring-listener-destination-unresolved',
         message:
-          `${qualified} listens on '${element.slice(0, 60)}', which is not a literal, so what it ` +
+          `${qualified} listens on '${element.text.slice(0, 60)}', which is not a literal, so what it ` +
           'consumes is not documented.',
         source: position,
       });
@@ -383,8 +338,8 @@ function readListener(input: {
     entries.push(qualified, {
       id: `job:${listener.runtime}:${destination}${group === undefined || group === '' ? '' : `:${group}`}`,
       source: position,
-      extractionMethod: 'regex',
-      certainty: 'low',
+      extractionMethod: 'ast',
+      certainty: 'high',
       name: destination,
       kind: 'queue-consumer',
       channel: destination,

@@ -1,7 +1,7 @@
 import type { SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
 import { pluralize, underscore } from '../inflect.js';
-import { phpClassConstant, phpString, phpStringList, splitPhpArgs } from '../php-source.js';
-import type { PhpCall, PhpSource } from '../php-source.js';
+import { evaluate, stringListOf, stringOf } from '../php-tree.js';
+import type { PhpArgument, PhpEvalContext } from '../php-tree.js';
 
 /**
  * One `$table->...` statement of a Laravel migration, applied to a table.
@@ -11,7 +11,16 @@ import type { PhpCall, PhpSource } from '../php-source.js';
  * columns. Each is applied here exactly as the framework documents it. A method
  * outside that vocabulary — a macro, a package helper — returns `false`, and
  * the caller reports the statement instead of guessing what it creates.
+ *
+ * Statements come from the PHP syntax tree (`laravel-migrations.ts`); their
+ * arguments are nodes, valid only while that tree is alive.
  */
+
+/** One link of a `$table->a(...)->b(...)` chain. */
+export interface BlueprintCall {
+  readonly name: string;
+  readonly args: readonly PhpArgument[];
+}
 
 export interface TableState {
   name: string;
@@ -107,23 +116,33 @@ const MORPHS: Readonly<Record<string, { idType: string; nullable: boolean }>> = 
  */
 export function applyBlueprintStatement(
   table: TableState,
-  source: PhpSource,
-  calls: readonly PhpCall[],
+  context: PhpEvalContext,
+  calls: readonly BlueprintCall[],
   report: (kind: string, message: string) => void = () => undefined,
 ): boolean {
   const head = calls[0];
   if (head === undefined) return false;
   const modifiers = calls.slice(1);
-  const args = splitPhpArgs(source.masked, head.args).map((span) => source.code.slice(span.start, span.end));
-  const firstName = args[0] === undefined ? undefined : phpString(args[0]);
-  const listOf = (index: number): readonly string[] | undefined => {
-    const span = splitPhpArgs(source.masked, head.args)[index];
-    return span === undefined ? undefined : phpStringList(source, span);
+  // A spread hides which value is which. Named arguments (`length: 100`) never
+  // carry a column or table name in Blueprint's signatures that are read here.
+  if (head.args.some((arg) => arg.spread)) return false;
+  const args = head.args.filter((arg) => arg.name === undefined).map((arg) => arg.value);
+  const stringAt = (index: number): string | undefined => {
+    const node = args[index];
+    return node === undefined ? undefined : stringOf(evaluate(node, context));
   };
-  const modifier = (name: string): PhpCall | undefined => modifiers.find((call) => call.name === name);
-  const modifierArg = (call: PhpCall | undefined): string | undefined => {
-    const span = call === undefined ? undefined : splitPhpArgs(source.masked, call.args)[0];
-    return span === undefined ? undefined : source.code.slice(span.start, span.end);
+  const firstName = stringAt(0);
+  const listOf = (index: number): readonly string[] | undefined => {
+    const node = args[index];
+    return node === undefined ? undefined : stringListOf(evaluate(node, context));
+  };
+  const isArrayAt = (index: number): boolean => args[index]?.type === 'array_creation_expression';
+  const modifier = (name: string): BlueprintCall | undefined => modifiers.find((call) => call.name === name);
+  /** The first argument of a modifier, as written. */
+  const modifierArg = (call: BlueprintCall | undefined): string | undefined => call?.args[0]?.value.text;
+  const modifierString = (call: BlueprintCall | undefined): string | undefined => {
+    const node = call?.args[0]?.value;
+    return node === undefined ? undefined : stringOf(evaluate(node, context));
   };
 
   const setField = (field: SchemaField): void => {
@@ -169,7 +188,7 @@ export function applyBlueprintStatement(
     return true;
   }
   if (head.name === 'renameColumn') {
-    const to = args[1] === undefined ? undefined : phpString(args[1]);
+    const to = stringAt(1);
     if (firstName === undefined || to === undefined) return false;
     // Renaming a column the folded schema lacks means an earlier change was
     // missed or misapplied; carrying on silently hides that the table is wrong.
@@ -222,8 +241,7 @@ export function applyBlueprintStatement(
   }
   if (head.name === 'foreign') {
     const columns = listOf(0);
-    const target = modifierArg(modifier('on'));
-    const targetTable = target === undefined ? undefined : phpString(target);
+    const targetTable = modifierString(modifier('on'));
     // The column exists either way; only a readable target becomes a relation.
     if (columns !== undefined && targetTable !== undefined) {
       for (const column of columns) setRelation(table, column, targetTable);
@@ -233,7 +251,7 @@ export function applyBlueprintStatement(
   if (head.name === 'dropForeign') {
     const columns = listOf(0);
     if (columns === undefined) return false;
-    const isArray = /^\s*(?:\[|array\s*\()/.test(args[0] ?? '');
+    const isArray = isArrayAt(0);
     const names = isArray
       ? columns
       : // A string is the constraint's name, `<table>_<column>_foreign` by convention.
@@ -250,7 +268,7 @@ export function applyBlueprintStatement(
       return true;
     }
     if (written === undefined) return false;
-    const isArray = /^\s*(?:\[|array\s*\()/.test(args[0] ?? '');
+    const isArray = isArrayAt(0);
     const suffix = head.name === 'dropUnique' ? 'unique' : 'index';
     const matches = (index: SchemaIndex): boolean =>
       isArray
@@ -281,9 +299,10 @@ export function applyBlueprintStatement(
   let conventionalTarget: string | undefined;
 
   if (head.name === 'foreignIdFor') {
-    const model = args[0] === undefined ? undefined : phpClassConstant(args[0])?.split('\\').pop();
+    const modelValue = args[0] === undefined ? undefined : evaluate(args[0], context);
+    const model = modelValue?.kind === 'class' ? modelValue.name.split('\\').pop() : undefined;
     if (model === undefined) return false;
-    const explicit = args[1] === undefined ? undefined : phpString(args[1]);
+    const explicit = stringAt(1);
     name = explicit ?? `${underscore(model)}_id`;
     type = 'foreignId';
     conventionalTarget = pluralize(underscore(model));
@@ -323,14 +342,13 @@ export function applyBlueprintStatement(
   const constrained = modifier('constrained');
   if (constrained !== undefined) {
     const written = modifierArg(constrained);
-    const explicit = written === undefined ? undefined : phpString(written);
+    const explicit = modifierString(constrained);
     // `constrained()` with no table means the plural of the column minus `_id`.
     const target =
       written === undefined ? (conventionalTarget ?? pluralize(name.replace(/_id$/, ''))) : explicit;
     if (target !== undefined) setRelation(table, name, target);
   }
-  const on = modifierArg(modifier('on'));
-  const onTable = on === undefined ? undefined : phpString(on);
+  const onTable = modifierString(modifier('on'));
   if (modifier('references') !== undefined && onTable !== undefined) setRelation(table, name, onTable);
 
   return true;
