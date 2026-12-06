@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createJiti } from 'jiti';
+import { readStaticConfig, StaticConfigError } from './static-config.js';
 import { docgenConfigSchema, ALWAYS_EXCLUDE } from './schema.js';
 import { readGitignore } from './gitignore.js';
 import type { ResolvedConfig } from './schema.js';
@@ -56,21 +57,38 @@ export async function findConfigFile(root: string): Promise<string | undefined> 
   return found[0];
 }
 
-/** Set to `1` (or `--no-config-exec`) to refuse to execute a JS/TS config. */
+/** Set to `1` (or `--no-config-exec`) to refuse to execute a JS/TS config, even with --allow-config-exec. */
 export const NO_CONFIG_EXEC_ENV = 'DOCGEN_NO_CONFIG_EXEC';
+/** Set to `1` (or `--allow-config-exec`) to let docgen execute a JS/TS config it cannot read statically. */
+export const ALLOW_CONFIG_EXEC_ENV = 'DOCGEN_ALLOW_CONFIG_EXEC';
 
-export function configExecutionDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[NO_CONFIG_EXEC_ENV]?.trim().toLowerCase();
+function envSwitch(env: NodeJS.ProcessEnv, name: string): boolean {
+  const value = env[name]?.trim().toLowerCase();
   return value !== undefined && value !== '' && value !== '0' && value !== 'false';
 }
 
+/** True when executing a config module is forbidden outright. */
+export function configExecutionDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return envSwitch(env, NO_CONFIG_EXEC_ENV);
+}
+
 /**
- * Import a config module. `.ts` is handled by jiti so target repos can write a
- * typed config without needing a build step of their own.
+ * True when the user has opted in to executing a config module. Since 2.0 this
+ * is off by default: docgen never runs code from the repository it analyzes
+ * unless asked to, and `--no-config-exec` overrides the opt-in.
+ */
+export function configExecutionAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return envSwitch(env, ALLOW_CONFIG_EXEC_ENV) && !configExecutionDisabled(env);
+}
+
+/**
+ * Load a config module.
  *
- * That evaluates the file, so it runs code from the repository being analyzed.
- * With DOCGEN_NO_CONFIG_EXEC set, only docgen.config.json is accepted, which is
- * the setting to use on a repository you do not trust.
+ * JSON is parsed. A JS/TS module is read **statically** (static-config.ts):
+ * the plain-object configs almost everyone writes are evaluated from the
+ * syntax tree and nothing in the file runs. A module that is not a plain
+ * literal is refused, unless the user opted in with --allow-config-exec, in
+ * which case it is imported through jiti, which executes it.
  */
 async function importConfigModule(file: string): Promise<unknown> {
   if (file.endsWith('.json')) {
@@ -78,7 +96,7 @@ async function importConfigModule(file: string): Promise<unknown> {
     try {
       // A UTF-8 byte-order mark is not part of the JSON text. Windows PowerShell
       // 5.1 and several editors write one, and JSON.parse rejects it.
-      return JSON.parse(raw.replace(/^\uFEFF/, ''));
+      return JSON.parse(raw.replace(/^﻿/, ''));
     } catch (cause) {
       throw new DocgenError({
         code: 'config-unparseable',
@@ -90,15 +108,26 @@ async function importConfigModule(file: string): Promise<unknown> {
     }
   }
 
-  if (configExecutionDisabled()) {
-    throw new DocgenError({
-      code: 'config-exec-refused',
-      message: `${path.basename(file)} is a code module, and executing repository code is disabled (--no-config-exec / ${NO_CONFIG_EXEC_ENV}).`,
-      remedy:
-        'Nothing was run. Move the settings to docgen.config.json, or rerun without --no-config-exec ' +
-        'if you trust this repository.',
-      file,
-    });
+  if (!configExecutionAllowed()) {
+    const text = (await fs.readFile(file, 'utf8')).replace(/^﻿/, '');
+    try {
+      return readStaticConfig(file, text);
+    } catch (cause) {
+      if (!(cause instanceof StaticConfigError)) throw cause;
+      const forbidden = configExecutionDisabled();
+      throw new DocgenError({
+        code: 'config-exec-refused',
+        message:
+          `${path.basename(file)} cannot be read without executing it: ${cause.message}. ` +
+          'docgen does not run code from the repository it analyzes' +
+          (forbidden ? ` (--no-config-exec / ${NO_CONFIG_EXEC_ENV} is set).` : ' unless you allow it.'),
+        remedy: forbidden
+          ? 'Nothing was run. Make the config a plain object literal, or move the settings to docgen.config.json.'
+          : 'Nothing was run. Make the config a plain object literal, move the settings to docgen.config.json, ' +
+            `or rerun with --allow-config-exec (${ALLOW_CONFIG_EXEC_ENV}=1) if you trust this repository.`,
+        file,
+      });
+    }
   }
 
   const jiti = createJiti(import.meta.url, { interopDefault: true });

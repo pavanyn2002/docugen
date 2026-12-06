@@ -25,7 +25,7 @@ import { runIndexGraphCommand } from './commands/index-graph.js';
 import { runImpactCommand } from './commands/impact.js';
 import { runDiffCommand } from './commands/diff.js';
 import { runTrafficCommand } from './commands/traffic.js';
-import { NO_CONFIG_EXEC_ENV } from './config/load.js';
+import { ALLOW_CONFIG_EXEC_ENV, NO_CONFIG_EXEC_ENV } from './config/load.js';
 import {
   runFeatureAddCommand,
   runFeatureListCommand,
@@ -152,18 +152,22 @@ export function buildCli(): Command {
     // The actual decision is made in main(), before any coloured string exists.
     .option('--no-color', 'disable ANSI colour')
     .option('--color', 'force ANSI colour')
-    .option('--no-config-exec', 'never execute a JS/TS docgen config; use docgen.config.json (also DOCGEN_NO_CONFIG_EXEC=1)')
+    .option('--allow-config-exec', 'let docgen execute a JS/TS docgen config it cannot read as a plain literal (also DOCGEN_ALLOW_CONFIG_EXEC=1); off by default')
+    .option('--no-config-exec', 'never execute a JS/TS docgen config, even with --allow-config-exec (also DOCGEN_NO_CONFIG_EXEC=1)')
     .showHelpAfterError()
     .configureHelp({
       // Only the root command's list is grouped; subcommand help is unchanged.
       formatHelp: (cmd, helper) => (cmd.parent === null ? groupedRootHelp(cmd, helper) : Help.prototype.formatHelp.call(helper, cmd, helper)),
     });
 
-  // A JS/TS config is evaluated as a module, which runs code from the analyzed
-  // repository. The flag is carried in the environment so every command, and
-  // every loadConfig call inside it, honours it without a parameter on each.
+  // A JS/TS config is read statically; executing it (which runs code from the
+  // analyzed repository) needs --allow-config-exec. The flags are carried in the
+  // environment so every command, and every loadConfig call inside it, honours
+  // them without a parameter on each.
   program.hook('preAction', () => {
-    if (program.opts<{ configExec?: boolean }>().configExec === false) process.env[NO_CONFIG_EXEC_ENV] = '1';
+    const execOptions = program.opts<{ configExec?: boolean; allowConfigExec?: boolean }>();
+    if (execOptions.configExec === false) process.env[NO_CONFIG_EXEC_ENV] = '1';
+    if (execOptions.allowConfigExec === true) process.env[ALLOW_CONFIG_EXEC_ENV] = '1';
   });
 
   program
