@@ -16,6 +16,7 @@ import { extractRailsJobs } from './rails-jobs.js';
 import { extractLaravelJobs } from './laravel-jobs.js';
 import { extractDotnetJobs } from './dotnet-jobs.js';
 import { extractSymfonyJobs } from './symfony-jobs.js';
+import { extractGoJobs } from './go-jobs.js';
 import { compareStrings } from '../../util/sort.js';
 
 /**
@@ -111,6 +112,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
       await extractLaravelJobs({ root: context.root, exclude }),
       await extractDotnetJobs({ root: context.root, exclude }),
       await extractSymfonyJobs({ root: context.root, exclude }),
+      await extractGoJobs({ root: context.root, exclude }),
     ]) {
       for (const entry of other.entries) {
         if (entry.runtime !== undefined) detected.add(entry.runtime);

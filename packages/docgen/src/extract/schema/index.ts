@@ -10,6 +10,7 @@ import { typeormProvider, sequelizeProvider } from './decorated-orm.js';
 import { pythonModelsProvider } from './python-models.js';
 import { jpaProvider } from './jpa.js';
 import { gormProvider } from './gorm.js';
+import { entProvider } from './ent.js';
 import { drizzleGeneratedMigrationGlobs, drizzleProvider } from './drizzle.js';
 import { knexProvider } from './knex.js';
 import { mikroOrmProvider } from './mikro-orm.js';
@@ -45,6 +46,7 @@ const PROVIDERS: readonly SchemaProvider[] = Object.freeze([
   pythonModelsProvider,
   jpaProvider,
   gormProvider,
+  entProvider,
   laravelMigrationsProvider,
   efCoreProvider,
   doctrineProvider,

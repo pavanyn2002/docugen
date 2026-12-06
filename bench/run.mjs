@@ -129,7 +129,7 @@ function measureEndpoints(snapshot, expected, check) {
 }
 
 /** Checks scored by `measureColumns`: their truth is `{ tables: { name: [column, ...] } }`. */
-const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns', 'sqlite-columns', 'efcore-snapshot-columns']);
+const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns', 'sqlite-columns', 'efcore-snapshot-columns', 'rails-annotate-columns']);
 
 /**
  * `tableFiles` limits the measured tables to those read from files under that

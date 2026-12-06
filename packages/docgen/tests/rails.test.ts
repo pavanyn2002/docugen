@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import { evaluateRailsRoutes, extractRailsEndpoints } from '../src/extract/endpoints/rails.js';
 import { resolveDuplicates } from '../src/extract/endpoints/index.js';
 import { parseRailsSchema, railsSchemaProvider } from '../src/extract/schema/rails-schema.js';
@@ -258,6 +259,9 @@ describe('Rails endpoints from a repository', () => {
 });
 
 describe('Rails schema.rb', () => {
+  // parseRailsSchema reads the Ruby syntax tree synchronously.
+  beforeAll(() => loadGrammar('ruby'));
+
   it('reads tables, columns, keys and indexes', async () => {
     const result = await railsSchemaProvider.run({ root: FIXTURE, exclude: [] });
     const articles = result.entries.find((entry) => entry.name === 'articles');
