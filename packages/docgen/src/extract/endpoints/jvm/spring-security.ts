@@ -97,6 +97,10 @@ interface Env {
   readonly securityMatchers: Matcher[];
   securityMatchersUnreadable: boolean;
   readonly gaps: Gap[];
+  /** Helper methods read because a chain passed them its HttpSecurity (shared by all chains). */
+  readonly inlined: Set<string>;
+  /** Methods being read on this path, to stop recursion. */
+  readonly expanding: ReadonlySet<string>;
   /** Inside a branch or a loop docgen could not unroll. */
   readonly uncertain?: string;
 }
@@ -104,6 +108,8 @@ interface Env {
 export function readSecurityConfig(program: JvmProgram): SecurityConfig {
   const chains: SecurityChain[] = [];
   const gaps: Gap[] = [];
+  const helpers: { file: JvmFile; type: JvmType; method: JvmMethod }[] = [];
+  const inlined = new Set<string>();
   for (const file of program.files) {
     for (const type of file.types) {
       const isAdapter = type.supertypes.includes('WebSecurityConfigurerAdapter');
@@ -113,17 +119,26 @@ export function readSecurityConfig(program: JvmProgram): SecurityConfig {
         const returnsChain = CHAIN_TYPES.has((method.returnType ?? '').split('.').pop() ?? '');
         const adapterConfigure = isAdapter && method.name === 'configure';
         if (!returnsChain && !adapterConfigure) {
-          gaps.push(notRead(file, method.line, `'${type.name}.${method.name}' takes an HttpSecurity but is neither a SecurityFilterChain bean nor WebSecurityConfigurerAdapter.configure, so the rules it adds are not read.`));
+          helpers.push({ file, type, method });
           continue;
         }
-        chains.push(readChain(program, file, type, method, httpParam.name, adapterConfigure, gaps));
+        chains.push(readChain(program, file, type, method, httpParam.name, adapterConfigure, gaps, inlined));
       }
     }
+  }
+  // A helper a chain passes its HttpSecurity to was read as part of that chain.
+  for (const { file, type, method } of helpers) {
+    if (inlined.has(methodKey(file, type, method))) continue;
+    gaps.push(notRead(file, method.line, `'${type.name}.${method.name}' takes an HttpSecurity but is neither a SecurityFilterChain bean nor WebSecurityConfigurerAdapter.configure, nor called with a chain's HttpSecurity, so the rules it adds are not read.`));
   }
   return { chains, gaps };
 }
 
-function readChain(program: JvmProgram, file: JvmFile, type: JvmType, method: JvmMethod, httpName: string, adapter: boolean, gaps: Gap[]): SecurityChain {
+function methodKey(file: JvmFile, type: JvmType, method: JvmMethod): string {
+  return `${file.file}#${type.nestedName}.${method.name}#${method.line}`;
+}
+
+function readChain(program: JvmProgram, file: JvmFile, type: JvmType, method: JvmMethod, httpName: string, adapter: boolean, gaps: Gap[], inlined: Set<string>): SecurityChain {
   const scope: Scope = { file, type };
   const env: Env = {
     program,
@@ -136,6 +151,8 @@ function readChain(program: JvmProgram, file: JvmFile, type: JvmType, method: Jv
     securityMatchers: [],
     securityMatchersUnreadable: false,
     gaps,
+    inlined,
+    expanding: new Set([methodKey(file, type, method)]),
   };
   readStatements(env, method.body ?? []);
 
@@ -225,12 +242,48 @@ function readExpr(env: Env, expr: Expr): Result {
     readKotlinDsl(env, first.lambda);
     return walkCalls(env, { kind: 'http' }, chain.calls.slice(1));
   }
+  if (chain.calls.length === 1 && readHelper(env, first, chain.root)) return { kind: 'other' };
   if (chain.root === undefined) return { kind: 'other' };
   const rootName = chain.root.kind === 'name' && chain.root.path.length === 1 ? (chain.root.path[0] as string) : undefined;
   if (rootName !== undefined && env.http.has(rootName)) return walkCalls(env, { kind: 'http' }, chain.calls);
   const style = rootName === undefined ? undefined : env.registries.get(rootName);
   if (style !== undefined) return walkCalls(env, { kind: 'registry', style }, chain.calls);
   return { kind: 'other' };
+}
+
+/**
+ * `ConfigUtils.apply(http, ...)` / `this.rules(http)`: a method of the
+ * repository that the chain hands its HttpSecurity to is read as part of the
+ * chain, its parameter bound to the HttpSecurity. True when it was read.
+ */
+function readHelper(env: Env, call: CallExpr, root: Expr | undefined): boolean {
+  const httpIndex = call.args.findIndex((arg) => arg.value.kind === 'name' && arg.value.path.length === 1 && env.http.has(arg.value.path[0] as string));
+  if (httpIndex === -1) return false;
+  const rootName = root === undefined ? undefined : lastName(root);
+  const owner = root === undefined || rootName === 'this'
+    ? env.scope.type === undefined ? undefined : { file: env.scope.file, type: env.scope.type }
+    : root.kind === 'name' && rootName !== undefined ? env.program.resolveType(rootName, env.scope) : undefined;
+  if (owner === undefined) return false;
+  const candidates = owner.type.methods.filter((method) => method.name === call.name && method.params.length === call.args.length && method.body !== undefined);
+  if (candidates.length !== 1) return false;
+  const method = candidates[0] as JvmMethod;
+  const param = method.params[httpIndex];
+  if (param === undefined || !HTTP_TYPES.has((param.type ?? '').split('.').pop() ?? '')) return false;
+  const key = methodKey(owner.file, owner.type, method);
+  if (env.expanding.has(key)) return false;
+  env.inlined.add(key);
+  const inner: Env = {
+    ...env,
+    scope: { file: owner.file, type: owner.type },
+    file: owner.file,
+    http: new Set([param.name]),
+    registries: new Map(),
+    strings: new Map(),
+    expanding: new Set([...env.expanding, key]),
+  };
+  readStatements(inner, method.body ?? []);
+  if (inner.securityMatchersUnreadable) env.securityMatchersUnreadable = true;
+  return true;
 }
 
 interface Pending {

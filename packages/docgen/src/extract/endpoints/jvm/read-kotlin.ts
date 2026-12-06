@@ -88,6 +88,9 @@ export function readKotlin(root: SyntaxNode, keepBodies: boolean): KotlinRead {
       visitTop(node);
       const own = types[before];
       if (own !== undefined) types[before] = { ...own, annotations: [...stray, ...own.annotations] };
+    } else if (stray.length > 0 && node.type === 'function_declaration') {
+      const own = readFunction(node, keepBodies);
+      functions.push({ ...own, annotations: [...stray, ...own.annotations] });
     } else if (node.type !== 'line_comment' && node.type !== 'block_comment') {
       visitTop(node);
     } else {
@@ -102,7 +105,9 @@ export function readKotlin(root: SyntaxNode, keepBodies: boolean): KotlinRead {
  * The Kotlin grammar mis-reads `@Resource("/a")\nclass A()` followed by a
  * comment: the annotation becomes a top-level `annotated_expression` holding
  * `@Resource` and a parenthesized `("/a")`, and the class loses it. The
- * annotation is rebuilt here and given back to the class that follows.
+ * annotation is rebuilt here and given back to the class or function that
+ * follows (`@OptIn(X::class)` on its own line before `fun main()`, in some
+ * files, does the same).
  */
 function strayAnnotations(node: SyntaxNode): JvmAnnotation[] {
   const parts = namedChildren(node);

@@ -62,7 +62,7 @@ function extract(dir) {
 
 function truth(check, dir) {
   const [script, ...rest] = check.truth;
-  const argv = ['-I', path.join(here, 'truth', script), ...(script === 'openapi_operations.py' ? [path.join(dir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
+  const argv = ['-I', path.join(here, 'truth', script), ...(script.startsWith('openapi_') ? [path.join(dir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
   return JSON.parse(run('python3', argv, here));
 }
 

@@ -88,7 +88,7 @@ function separateRouteCalls(contents: string): string {
  * are unchanged, and the reader folds it like a companion.
  */
 function respellCompanions(contents: string): string {
-  return contents.replace(/companion object(?=s*{)/g, 'object Companion');
+  return contents.replace(/\bcompanion object(?=\s*\{)/g, 'object Companion');
 }
 
 /** Node types a `.kt` file may hold at top level. Anything else is the grammar misreading a declaration. */
@@ -113,13 +113,13 @@ function misreadGap(file: string, root: SyntaxNode): Gap | undefined {
 }
 
 /**
- * `@Resource("/a")
-class A()` followed by a comment: the grammar detaches the
- * annotation into an expression before the class, and the Kotlin reader gives
- * it back (see `strayAnnotations`), so nothing is lost.
+ * `@Resource("/a")` on its own line before `class A()`, followed by a comment:
+ * the grammar detaches the annotation into an expression before the class or
+ * function, and the Kotlin reader gives it back (see `strayAnnotations`), so
+ * nothing is lost.
  */
 function isDetachedAnnotation(node: SyntaxNode, next: SyntaxNode | undefined): boolean {
-  if (node.type !== 'annotated_expression' || (next?.type !== 'class_declaration' && next?.type !== 'object_declaration')) return false;
+  if (node.type !== 'annotated_expression' || !['class_declaration', 'object_declaration', 'function_declaration'].includes(next?.type ?? '')) return false;
   return namedChildren(node).every((part) => part.type === 'annotation' || part.type === 'parenthesized_expression');
 }
 

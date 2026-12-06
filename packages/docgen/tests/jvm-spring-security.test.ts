@@ -201,4 +201,31 @@ describe('Spring Security configuration, interpreted', () => {
     });
     expect(guarded(result)[0]).toContain('@ConditionalOnProperty(name = "app.secure", havingValue = "true")');
   });
+
+  it('reads a helper method the chain hands its HttpSecurity to', async () => {
+    const result = await extract({
+      'src/main/java/app/Api.java': CONTROLLER,
+      'src/main/java/app/SecurityConfig.java': config(
+        '  @Bean SecurityFilterChain chain(HttpSecurity http) throws Exception {',
+        '    Rules.apply(http, true);',
+        '    return http.build();',
+        '  }',
+      ),
+      'src/main/java/app/Rules.java': src(
+        ...HEADER,
+        'class Rules {',
+        '  static void apply(HttpSecurity security, boolean flag) throws Exception {',
+        '    security.authorizeHttpRequests(a -> a.requestMatchers("/public/**").permitAll().anyRequest().authenticated());',
+        '  }',
+        '}',
+      ),
+    });
+    expect(guarded(result)).toEqual([
+      'GET /admin/users -> spring-security: authenticated',
+      'GET /orders/{id} -> spring-security: authenticated',
+      'GET /public/info -> spring-security: permitAll',
+      'POST /orders -> spring-security: authenticated',
+    ]);
+    expect(gapKinds(result)).toEqual([]);
+  });
 });

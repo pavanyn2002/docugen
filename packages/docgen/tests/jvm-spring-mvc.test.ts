@@ -211,9 +211,7 @@ describe('Spring MVC on syntax trees', () => {
     expect(gapKinds(result)).toContain('spring-mapping-outside-controller');
   });
 
-  it('reports a Kotlin file whose declarations the grammar misreads as expressions', async () => {
-    // A known tree-sitter-kotlin quirk: this file is valid Kotlin, but the
-    // grammar reads the class as an expression without any ERROR node.
+  it('recovers a class the grammar misreads because of a one-line companion object', async () => {
     const result = await extract({
       'src/main/kotlin/app/Users.kt': src(
         'package app',
@@ -224,6 +222,28 @@ describe('Spring MVC on syntax trees', () => {
         '  companion object { const val BASE = "/users" }',
         '  @GetMapping("/{id}")',
         '  fun get(@PathVariable id: Long): String = TODO()',
+        '}',
+      ),
+    });
+    expect(routes(result)).toEqual(['GET /users/{id}']);
+    expect(gapKinds(result)).toEqual([]);
+  });
+
+  it('reports a Kotlin file whose declarations the grammar misreads as expressions', async () => {
+    // A known tree-sitter-kotlin quirk: this file is valid Kotlin, but the
+    // grammar reads the class as an expression without any ERROR node.
+    const result = await extract({
+      'src/main/kotlin/app/Users.kt': src(
+        'package app',
+        'import org.springframework.web.bind.annotation.*',
+        '@RestController',
+        '@RequestMapping(Users.BASE)',
+        'class Users {',
+        '  object Holder { const val BASE = "/users" }',
+        '  @GetMapping("/{id}")',
+        '  fun get(@PathVariable id: Long): ResponseEntity<UserDto> = TODO()',
+        '  @PostMapping',
+        '  fun create(@RequestBody body: NewUser): UserDto = TODO()',
         '}',
       ),
     });
