@@ -198,6 +198,15 @@ function readSchemaTree(
     }
   }
 
+  // Scenic's `create_view "name", sql_definition: <<-SQL ... SQL`: the view is
+  // part of the schema, but its columns are whatever the SQL selects.
+  const views: { name: string; line: number }[] = [];
+  for (const call of calls) {
+    if (rubyMethodName(call) !== 'create_view' || !topLevel(call)) continue;
+    const name = rubyLiteral(rubyArgs(call).positional[0]);
+    if (name !== undefined && !tables.has(name)) views.push({ name, line: lineOf(call) });
+  }
+
   for (const call of calls) {
     const method = rubyMethodName(call);
     if ((method !== 'add_foreign_key' && method !== 'add_index') || !topLevel(call)) continue;
@@ -233,6 +242,30 @@ function readSchemaTree(
       relations: [...table.relations].sort((a, b) => compareStrings(a.field, b.field)),
     };
   });
+
+  for (const view of views) {
+    entries.push({
+      id: `schema:view:${view.name}`,
+      source: { file, line: view.line },
+      extractionMethod: 'schema',
+      certainty: 'high',
+      name: view.name,
+      kind: 'view',
+      fields: [],
+      indexes: [],
+      relations: [],
+    });
+  }
+  if (views.length > 0) {
+    gaps.push({
+      extractor: 'schema',
+      kind: 'rails-schema-view-columns-not-read',
+      message:
+        `${views.length} database view(s) are defined with SQL in the schema dump, so they are listed without their ` +
+        `columns: ${views.map((view) => view.name).sort(compareStrings).join(', ')}.`,
+      source: { file, line: (views[0] as { line: number }).line },
+    });
+  }
 
   if (implicitKeys.length > 0) {
     gaps.push({

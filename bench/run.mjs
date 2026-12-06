@@ -127,6 +127,9 @@ function measureEndpoints(snapshot, expected, check) {
   return result;
 }
 
+/** Checks whose truth is `{ tables: { name: [columns] } }`, measured against snapshot tables. */
+const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'rails-annotate-columns']);
+
 function measureColumns(snapshot, expected) {
   const tables = new Map(Object.values(snapshot.tables ?? {}).map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
   let truthColumns = 0;
@@ -166,7 +169,7 @@ for (const repo of manifest.repositories) {
   log(`  extracted in ${seconds.toFixed(1)}s`);
   for (const check of repo.checks) {
     const expected = truth(check, dir, repo);
-    const measured = check.kind === 'sqlalchemy-columns'
+    const measured = COLUMN_KINDS.has(check.kind)
       ? measureColumns(snapshot, expected)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
     const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));

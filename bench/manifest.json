@@ -85,6 +85,36 @@
           "minimum": { "endpoints.recall": 0.85, "endpoints.precision": 0.86 }
         }
       ]
+    },
+    {
+      "name": "mastodon",
+      "url": "https://github.com/mastodon/mastodon.git",
+      "commit": "ab887225484f536d617f6bce2fb209a550853a94",
+      "stack": "Rails, schema.rb",
+      "checks": [
+        {
+          "kind": "rails-annotate-columns",
+          "truth": ["rails_annotate_columns.py", "app/models"],
+          "measure": ["columns"],
+          "$comment": "Truth is the annotate gem's # == Schema Information comments, generated from the live database and committed in app/models; docgen reads db/schema.rb. Recall is below 1 because instances and user_ips are Scenic views (create_view with SQL): docgen lists them without columns and says so in a gap. Precision is below 1 by one column: users.skip_sign_in_token is in db/schema.rb (line 1514) but not in the committed annotation.",
+          "minimum": { "tables.recall": 1, "columns.precision": 0.999, "columns.recall": 0.995 }
+        }
+      ]
+    },
+    {
+      "name": "chatwoot",
+      "url": "https://github.com/chatwoot/chatwoot.git",
+      "commit": "c9204f1e8481c1b4268f26751048e1e8c897b675",
+      "stack": "Rails, schema.rb",
+      "checks": [
+        {
+          "kind": "rails-annotate-columns",
+          "truth": ["rails_annotate_columns.py", "app/models"],
+          "measure": ["columns"],
+          "$comment": "Truth is the annotate gem's # == Schema Information comments committed in app/models; docgen reads db/schema.rb. Precision is below 1 by five columns that recent migrations added to db/schema.rb without the annotations being regenerated: campaigns.whatsapp_cursor, categories.icon_color, channel_facebook_pages.provider_name, channel_tiktok.provider_name, users.device_trust_version.",
+          "minimum": { "tables.recall": 1, "columns.precision": 0.993, "columns.recall": 1 }
+        }
+      ]
     }
   ]
 }

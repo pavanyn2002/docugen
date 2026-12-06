@@ -44,6 +44,15 @@ describe('Rails schema.rb on the syntax tree', () => {
     expect(parsed.entries[0]?.indexes).toEqual([{ name: 'by_kind', fields: ['kind'], unique: true }]);
   });
 
+  it('lists a Scenic view without columns and says why', () => {
+    const parsed = parseRailsSchema(
+      'db/schema.rb',
+      'ActiveRecord::Schema[7.1].define(version: 1) do\n  create_view "user_ips", sql_definition: <<-SQL\n      SELECT 1 AS user_id\n  SQL\nend\n',
+    );
+    expect(parsed.entries.map((entry) => [entry.id, entry.kind, entry.fields.length])).toEqual([['schema:view:user_ips', 'view', 0]]);
+    expect(parsed.gaps.map((gap) => gap.kind)).toEqual(['rails-schema-view-columns-not-read']);
+  });
+
   it('reports a computed table name and a file that does not parse', () => {
     const parsed = parseRailsSchema('db/schema.rb', 'create_table table_name do |t|\n  t.string "a"\nend\ncreate_table "b" do |t|\n  t.string "c" ,,\nend\n');
     expect(parsed.gaps.map((gap) => gap.kind).sort()).toEqual([
