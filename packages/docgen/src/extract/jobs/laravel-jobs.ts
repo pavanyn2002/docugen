@@ -3,18 +3,21 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { children, descendants, field, lineOf, loadGrammar, namedChildren, syntaxErrorGap, walk, withTreeSync } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import {
-  PHP_IGNORE_GLOBS,
-  phpClassConstant,
-  phpLineOf,
-  phpNamespace,
-  phpString,
-  readPhpChain,
-  readPhpSource,
-  splitPhpArgs,
-} from '../php-source.js';
+  PHP_TREE_IGNORE_GLOBS,
+  argumentsOf,
+  evaluate,
+  importsOf,
+  namespaceOf,
+  staticCallChain,
+  stringOf,
+  variableCallChain,
+} from '../php-tree.js';
+import type { PhpCallLink, PhpEvalContext } from '../php-tree.js';
 
 /**
  * Background work in a Laravel application: queued classes and the scheduler.
@@ -24,6 +27,9 @@ import {
  * Laravel 11) and from `$schedule->` in the console kernel. A frequency is kept
  * exactly as the code writes it — `dailyAt('02:30')` — because turning Laravel's
  * frequency helpers into cron would mean re-implementing them.
+ *
+ * Read from the PHP syntax tree (tree-sitter): entries are `ast`, high
+ * certainty, and a file that does not parse completely is reported.
  */
 
 export interface LaravelJobsResult {
@@ -62,17 +68,40 @@ const NOT_A_FREQUENCY: ReadonlySet<string> = new Set([
 
 const SCHEDULE_TARGETS: ReadonlySet<string> = new Set(['command', 'job', 'exec', 'call']);
 
+/** What one PHP file says about queued classes. */
+export interface LaravelClassFacts {
+  readonly name: string;
+  readonly namespace: string;
+  readonly line: number;
+  readonly isAbstract: boolean;
+  /** Short name of the parent class, as written in `extends`. */
+  readonly parent?: string;
+  readonly implementsShouldQueue: boolean;
+  /** Line of an own `handle()` method. */
+  readonly handleLine?: number;
+  /** `public $queue = '...'` or `$this->onQueue('...')`. */
+  readonly queue?: string;
+}
+
+export interface LaravelJobFile {
+  readonly file: string;
+  readonly classes: readonly LaravelClassFacts[];
+  readonly schedule: LaravelJobsResult;
+  readonly gaps: readonly Gap[];
+}
+
 export async function extractLaravelJobs(args: {
   root: string;
   exclude: readonly string[];
 }): Promise<LaravelJobsResult> {
-  const ignore = [...args.exclude, ...PHP_IGNORE_GLOBS];
+  const ignore = [...args.exclude, ...PHP_TREE_IGNORE_GLOBS];
   const markers = (await fg(['artisan', '**/artisan'], { cwd: args.root, ignore, onlyFiles: true }))
     .map(toPosix)
     .sort(compareStrings);
 
   const entries: JobEntry[] = [];
   const gaps: Gap[] = [];
+  if (markers.length > 0) await loadGrammar('php');
 
   for (const marker of markers) {
     const appDir = path.posix.dirname(marker) === '.' ? '' : `${path.posix.dirname(marker)}/`;
@@ -86,25 +115,24 @@ export async function extractLaravelJobs(args: {
       .map(toPosix)
       .sort(compareStrings);
 
-    const sources = new Map<string, string>();
+    const read: LaravelJobFile[] = [];
     for (const file of files) {
+      let contents: string;
       try {
-        sources.set(file, await fs.readFile(path.join(args.root, file), 'utf8'));
+        contents = await fs.readFile(path.join(args.root, file), 'utf8');
       } catch {
-        // Unreadable files are simply absent.
+        continue;
       }
+      // A queued class names ShouldQueue or extends a class that does; most of app/ is neither.
+      if (!/\bShouldQueue\b|\bextends\b|\bSchedule\b|\$schedule\b/.test(contents)) continue;
+      read.push(readLaravelJobFile(file, contents));
     }
-    const queuedBases = queuedBaseClasses(sources.values());
 
-    for (const [file, contents] of sources) {
-      if (/\bShouldQueue\b/.test(contents) || (queuedBases.size > 0 && /\bextends\b/.test(contents))) {
-        entries.push(...parseLaravelQueuedClasses(file, contents, queuedBases));
-      }
-      if (/\bSchedule\s*::|\$schedule\s*->/.test(contents)) {
-        const parsed = parseLaravelSchedule(file, contents);
-        entries.push(...parsed.entries);
-        gaps.push(...parsed.gaps);
-      }
+    const bases = queuedBasesOf(read.flatMap((item) => item.classes));
+    for (const item of read) {
+      entries.push(...queuedEntries(item.file, item.classes, bases));
+      entries.push(...item.schedule.entries);
+      gaps.push(...item.schedule.gaps, ...item.gaps);
     }
   }
 
@@ -128,10 +156,72 @@ function disambiguate(entries: readonly JobEntry[]): JobEntry[] {
   );
 }
 
+/**
+ * Parse one file once and read both its classes and its schedule.
+ * Synchronous: the PHP grammar must be loaded (`await loadGrammar('php')`).
+ */
+export function readLaravelJobFile(file: string, contents: string): LaravelJobFile {
+  return withTreeSync('php', contents, (root) => {
+    const syntax = syntaxErrorGap('jobs', file, root, 'Jobs and schedules');
+    const context: PhpEvalContext = { file, appDir: '', namespace: namespaceOf(root), imports: importsOf(root), env: new Map() };
+    const classes = descendants(root, 'class_declaration').map((node) => classFacts(node, context.namespace));
+    const schedule = /\bSchedule\b|\$schedule\b/.test(contents) ? readSchedule(file, root, context) : { entries: [], gaps: [] };
+    // A syntax error only matters where there is something to read.
+    const relevant = classes.some((item) => item.implementsShouldQueue || item.parent !== undefined) || schedule.entries.length > 0 || schedule.gaps.length > 0;
+    return { file, classes, schedule, gaps: syntax !== undefined && relevant ? [syntax] : [] };
+  });
+}
+
+function shortName(written: string): string {
+  return written.replace(/^\\/, '').split('\\').pop() as string;
+}
+
+function classFacts(node: SyntaxNode, namespace: string): LaravelClassFacts {
+  const name = field(node, 'name')?.text ?? '';
+  const base = namedChildren(node).find((child) => child.type === 'base_clause');
+  const parentName = base === undefined ? undefined : namedChildren(base)[0]?.text;
+  const interfaces = namedChildren(node).find((child) => child.type === 'class_interface_clause');
+  const implementsShouldQueue =
+    interfaces !== undefined && namedChildren(interfaces).some((child) => shortName(child.text) === 'ShouldQueue');
+  const body = field(node, 'body');
+  const methods = body === undefined ? [] : namedChildren(body).filter((child) => child.type === 'method_declaration');
+  const handle = methods.find((method) => field(method, 'name')?.text === 'handle');
+  const queue = body === undefined ? undefined : queueOf(body);
+  return {
+    name,
+    namespace,
+    line: lineOf(node),
+    isAbstract: children(node).some((child) => child.type === 'abstract_modifier'),
+    ...(parentName === undefined ? {} : { parent: shortName(parentName) }),
+    implementsShouldQueue,
+    ...(handle === undefined ? {} : { handleLine: lineOf(handle) }),
+    ...(queue === undefined ? {} : { queue }),
+  };
+}
+
+/** `public $queue = 'billing';` first, then the first `$this->onQueue('billing')`. */
+function queueOf(body: SyntaxNode): string | undefined {
+  for (const property of namedChildren(body).filter((child) => child.type === 'property_declaration')) {
+    for (const element of namedChildren(property).filter((child) => child.type === 'property_element')) {
+      if (field(element, 'name')?.text !== '$queue') continue;
+      const value = field(element, 'default_value');
+      const literal = value?.type === 'string' || value?.type === 'encapsed_string' ? stringOf(evaluate(value, EMPTY_CONTEXT)) : undefined;
+      if (literal !== undefined) return literal;
+    }
+  }
+  for (const call of descendants(body, 'member_call_expression')) {
+    if (field(call, 'object')?.text !== '$this' || field(call, 'name')?.text !== 'onQueue') continue;
+    const [first] = argumentsOf(call);
+    const literal = first?.value.type === 'string' || first?.value.type === 'encapsed_string' ? stringOf(evaluate(first.value, EMPTY_CONTEXT)) : undefined;
+    if (literal !== undefined) return literal;
+  }
+  return undefined;
+}
+
+const EMPTY_CONTEXT: PhpEvalContext = Object.freeze({ file: '', appDir: '', namespace: '', imports: new Map(), env: new Map() });
+
 /** In-repo classes that are queued, by short name, and whether each defines `handle`. */
 export type QueuedBases = ReadonlyMap<string, { readonly hasHandle: boolean }>;
-
-const CLASS_DECLARATION = /\b(abstract\s+)?(?:final\s+)?(?:readonly\s+)?class\s+([A-Za-z_]\w*)\b([^{]*)\{/;
 
 /**
  * Classes that are queued by inheritance.
@@ -141,25 +231,9 @@ const CLASS_DECLARATION = /\b(abstract\s+)?(?:final\s+)?(?:readonly\s+)?class\s+
  * The base classes are found first, transitively, so the subclasses can be
  * recognised wherever they live.
  */
-export function queuedBaseClasses(contents: Iterable<string>): QueuedBases {
-  const declared: { name: string; parent?: string; queued: boolean; hasHandle: boolean }[] = [];
-  for (const raw of contents) {
-    if (!/\bclass\b/.test(raw)) continue;
-    const source = readPhpSource(raw);
-    const declaration = CLASS_DECLARATION.exec(source.masked);
-    if (declaration === null) continue;
-    const header = declaration[3] as string;
-    const parent = /\bextends\s+\\?(?:[\w\\]*\\)?([A-Za-z_]\w*)/.exec(header)?.[1];
-    declared.push({
-      name: declaration[2] as string,
-      ...(parent === undefined ? {} : { parent }),
-      queued: /\bimplements\b[^{]*\bShouldQueue\b/.test(header),
-      hasHandle: /\bfunction\s+handle\s*\(/.test(source.masked),
-    });
-  }
-
+function queuedBasesOf(declared: readonly LaravelClassFacts[]): QueuedBases {
   const bases = new Map<string, { hasHandle: boolean }>();
-  for (const entry of declared) if (entry.queued) bases.set(entry.name, { hasHandle: entry.hasHandle });
+  for (const entry of declared) if (entry.implementsShouldQueue) bases.set(entry.name, { hasHandle: entry.handleLine !== undefined });
   // Bounded by the number of classes: each pass adds at least one or stops.
   for (let pass = 0; pass < declared.length; pass += 1) {
     let changed = false;
@@ -167,7 +241,7 @@ export function queuedBaseClasses(contents: Iterable<string>): QueuedBases {
       if (bases.has(entry.name) || entry.parent === undefined) continue;
       const parent = bases.get(entry.parent);
       if (parent === undefined) continue;
-      bases.set(entry.name, { hasHandle: entry.hasHandle || parent.hasHandle });
+      bases.set(entry.name, { hasHandle: entry.handleLine !== undefined || parent.hasHandle });
       changed = true;
     }
     if (!changed) break;
@@ -175,70 +249,70 @@ export function queuedBaseClasses(contents: Iterable<string>): QueuedBases {
   return bases;
 }
 
-export function parseLaravelQueuedClasses(
-  file: string,
-  contents: string,
-  queuedBases: QueuedBases = new Map(),
-): readonly JobEntry[] {
-  const source = readPhpSource(contents);
-  const declaration = CLASS_DECLARATION.exec(source.masked);
-  if (declaration === null) return [];
-  // An abstract class is never dispatched; its concrete subclasses are the jobs.
-  if (declaration[1] !== undefined) return [];
-
-  const header = declaration[3] as string;
-  const parent = /\bextends\s+\\?(?:[\w\\]*\\)?([A-Za-z_]\w*)/.exec(header)?.[1];
-  const inherited = parent === undefined ? undefined : queuedBases.get(parent);
-  if (!/\bimplements\b[^{]*\bShouldQueue\b/.test(header) && inherited === undefined) return [];
-
-  const ownHandle = /\bfunction\s+handle\s*\(/.exec(source.masked);
-  // Without `handle` this is a queued mailable or notification, not a job class.
-  if (ownHandle === null && inherited?.hasHandle !== true) return [];
-  const handle = ownHandle ?? declaration;
-
-  const className = declaration[2] as string;
-  const namespace = phpNamespace(source);
-  const property = /\bpublic\s+(?:\??\w+\s+)?\$queue\s*=\s*('[^']*'|"[^"]*")/.exec(source.code)?.[1];
-  const onQueue = /\$this\s*->\s*onQueue\s*\(\s*('[^']*'|"[^"]*")\s*\)/.exec(source.code)?.[1];
-  const queue = phpString(property ?? onQueue ?? '');
-
-  return [
-    {
-      id: `job:laravel-queue:${namespace === '' ? className : `${namespace}\\${className}`}`,
-      source: { file, line: phpLineOf(source.code, declaration.index) },
-      extractionMethod: 'regex',
-      certainty: 'low',
-      name: className,
-      kind: 'queue-consumer',
-      ...(queue === undefined ? {} : { channel: queue }),
-      handler: { file, line: phpLineOf(source.code, handle.index) },
-      runtime: 'laravel-queue',
-    },
-  ];
+/** Queued base classes among the given files' contents. Synchronous: the PHP grammar must be loaded. */
+export function queuedBaseClasses(contents: Iterable<string>): QueuedBases {
+  return queuedBasesOf([...contents].flatMap((text, index) => readLaravelJobFile(`${index}.php`, text).classes));
 }
 
+function queuedEntries(file: string, classes: readonly LaravelClassFacts[], queuedBases: QueuedBases): readonly JobEntry[] {
+  const entries: JobEntry[] = [];
+  for (const declaration of classes) {
+    // An abstract class is never dispatched; its concrete subclasses are the jobs.
+    if (declaration.isAbstract) continue;
+    const inherited = declaration.parent === undefined ? undefined : queuedBases.get(declaration.parent);
+    if (!declaration.implementsShouldQueue && inherited === undefined) continue;
+    // Without `handle` this is a queued mailable or notification, not a job class.
+    if (declaration.handleLine === undefined && inherited?.hasHandle !== true) continue;
+    const qualified = declaration.namespace === '' ? declaration.name : `${declaration.namespace}\\${declaration.name}`;
+    entries.push({
+      id: `job:laravel-queue:${qualified}`,
+      source: { file, line: declaration.line },
+      extractionMethod: 'ast',
+      certainty: 'high',
+      name: declaration.name,
+      kind: 'queue-consumer',
+      ...(declaration.queue === undefined ? {} : { channel: declaration.queue }),
+      handler: { file, line: declaration.handleLine ?? declaration.line },
+      runtime: 'laravel-queue',
+    });
+  }
+  return entries;
+}
+
+/** Queued job classes declared in one file. Synchronous: the PHP grammar must be loaded. */
+export function parseLaravelQueuedClasses(file: string, contents: string, queuedBases: QueuedBases = new Map()): readonly JobEntry[] {
+  return queuedEntries(file, readLaravelJobFile(file, contents).classes, queuedBases);
+}
+
+/** Scheduled work declared in one file. Synchronous: the PHP grammar must be loaded. */
 export function parseLaravelSchedule(file: string, contents: string): LaravelJobsResult {
-  const source = readPhpSource(contents);
+  return readLaravelJobFile(file, contents).schedule;
+}
+
+/** A scheduled event: `Schedule::command(...)->...` or `$schedule->job(...)->...`. */
+function scheduleChain(node: SyntaxNode): readonly PhpCallLink[] | undefined {
+  const fromFacade = staticCallChain(node);
+  if (fromFacade !== undefined) {
+    return /^\\?(?:Illuminate\\Support\\Facades\\)?Schedule$/.test(fromFacade.scope) ? fromFacade.links : undefined;
+  }
+  const fromVariable = variableCallChain(node);
+  return fromVariable?.variable === 'schedule' ? fromVariable.links : undefined;
+}
+
+function readSchedule(file: string, root: SyntaxNode, context: PhpEvalContext): LaravelJobsResult {
   const entries: JobEntry[] = [];
   const gaps: Gap[] = [];
 
-  const pattern = /(?<![\w$>\\])(Schedule(?=\s*::)|\$schedule(?=\s*->))/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(source.masked)) !== null) {
-    const chain = readPhpChain(source.masked, match.index + (match[1] as string).length);
-    const target = chain.calls[0];
-    if (target === undefined || !SCHEDULE_TARGETS.has(target.name)) continue;
-    pattern.lastIndex = chain.end;
-    const line = phpLineOf(source.code, match.index);
+  walk(root, (node) => {
+    if (node.type !== 'member_call_expression' && node.type !== 'scoped_call_expression') return true;
+    const links = scheduleChain(node);
+    const target = links?.[0];
+    if (links === undefined || target === undefined || !SCHEDULE_TARGETS.has(target.name)) return true;
+    const line = lineOf(node);
 
-    const first = splitPhpArgs(source.masked, target.args)[0];
-    const written = first === undefined ? '' : source.code.slice(first.start, first.end).trim();
-    const name =
-      target.name === 'call'
-        ? `closure (${file}:${line})`
-        : (phpString(written) ??
-          phpClassConstant(written)?.split('\\').pop() ??
-          /^new\s+\\?(?:[\w\\]*\\)?([A-Za-z_]\w*)/.exec(written)?.[1]);
+    const first = target.args[0]?.value;
+    const written = first?.text.trim() ?? '';
+    const name = target.name === 'call' ? `closure (${file}:${line})` : first === undefined ? undefined : targetName(first, context);
     if (name === undefined) {
       gaps.push({
         extractor: 'jobs',
@@ -246,32 +320,50 @@ export function parseLaravelSchedule(file: string, contents: string): LaravelJob
         message: `A scheduled ${target.name}(${written.slice(0, 60)}) is not a literal command or class, so it is not listed.`,
         source: { file, line },
       });
-      continue;
+      return false;
     }
 
-    const frequency = chain.calls.slice(1).filter((call) => !NOT_A_FREQUENCY.has(call.name));
+    const frequency = links.slice(1).filter((call) => !NOT_A_FREQUENCY.has(call.name));
     const cron = frequency.find((call) => call.name === 'cron');
-    const cronExpression =
-      cron === undefined ? undefined : phpString(source.code.slice(cron.args.start, cron.args.end));
+    const cronValue = cron?.args[0]?.value;
+    const cronExpression = cronValue === undefined ? undefined : stringOf(evaluate(cronValue, context));
     const schedule =
       cronExpression ??
-      (frequency.length === 0
-        ? undefined
-        : frequency
-            .map((call) => `${call.name}(${source.code.slice(call.args.start, call.args.end).replace(/\s+/g, ' ').trim()})`)
-            .join('->'));
+      (frequency.length === 0 ? undefined : frequency.map((call) => `${call.name}(${argumentText(call)})`).join('->'));
 
     entries.push({
       id: `job:laravel-schedule:${name}`,
       source: { file, line },
-      extractionMethod: 'regex',
-      certainty: 'low',
+      extractionMethod: 'ast',
+      certainty: 'high',
       name,
       kind: cronExpression === undefined ? 'scheduled-task' : 'cron',
       ...(schedule === undefined ? {} : { schedule }),
       runtime: 'laravel-scheduler',
     });
-  }
+    // The arguments may hold closures with schedules of their own only in
+    // contrived code; one event is one chain.
+    return false;
+  });
 
   return { entries, gaps };
+}
+
+/** A literal command name, `X::class`, or `new X(...)`, as the short name. */
+function targetName(node: SyntaxNode, context: PhpEvalContext): string | undefined {
+  const value = evaluate(node, context);
+  const literal = stringOf(value);
+  if (literal !== undefined) return literal;
+  if (value.kind === 'class') return shortName(value.name);
+  if (node.type === 'object_creation_expression') {
+    const created = namedChildren(node).find((child) => child.type === 'name' || child.type === 'qualified_name');
+    return created === undefined ? undefined : shortName(created.text);
+  }
+  return undefined;
+}
+
+/** The arguments of a call as written, without the parentheses, whitespace collapsed. */
+function argumentText(call: PhpCallLink): string {
+  const list = field(call.node, 'arguments');
+  return (list?.text ?? '()').replace(/^\(|\)$/g, '').replace(/\s+/g, ' ').trim();
 }
