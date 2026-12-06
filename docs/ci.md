@@ -108,9 +108,18 @@ base branch's committed snapshot:
 
 `--fail-on` takes `breaking`, `security`, `additive`, `info` or `any`. `--json`
 gives the change list for a bot comment. The base branch needs a committed
-`docs/generated/snapshot.json` (written by `docgen sync` since this version);
+`docs/generated/snapshot.json` (written by `docgen sync` since 1.6.0);
 until then the command stops with `snapshot-missing-at-base`. See
 [`docgen diff`](commands.md#docgen-diff) for the classification rules.
+
+When you upgrade docgen, the base branch still holds a snapshot written by the
+older readers, so the first comparison also lists what the new readers see for
+the first time. Upgrade in a pull request of its own that regenerates and
+commits `docs/generated/`; see [Upgrading to 2.0](upgrading-to-2.md#step-3-ci-gates).
+
+Docgen itself runs no code from the pull request: since 2.0 a JS/TS config is
+read from its syntax tree without running it. Add `DOCGEN_NO_CONFIG_EXEC=1` to the job's environment to make sure no one
+turns execution back on with `--allow-config-exec`.
 
 ## Strict mode
 
@@ -198,17 +207,22 @@ The project CI runs the full source suite on Windows, Linux, and macOS using
 Node 22 and 24. Vitest 4's build toolchain requires Node 20.19 or newer, so a
 separate job builds the tarball with Node 22 and installs and executes that
 packed CLI on the declared minimum runtime, Node 20.11. Another package job
-installs the tarball into a clean consumer project. GitHub Release publication
-verifies that a `vX.Y.Z` tag matches `packages/docgen/package.json`, reruns
-validation, generates a CycloneDX SBOM, and publishes through npm with
-provenance-capable OIDC permissions.
+installs the tarball into a clean consumer project. The package job also reads a Spring
+controller with the bundled WebAssembly grammars from the installed tarball,
+and every CI run verifies the vendored grammars against their pinned SHA-256
+(`npm run grammars:check`).
 
-For the first publication, add a granular npm publishing token with bypass 2FA
-as the `NPM_TOKEN` secret in the protected GitHub `npm` environment. Once the
-package exists, configure `@pavanyn/docugen` trusted publishing for
-`.github/workflows/release.yml`, remove `NPM_TOKEN`, and use OIDC thereafter.
-The workflow pins npm 11.5.1, the minimum trusted-publishing client, and does
-not create tags or bypass release approval.
+GitHub Release publication verifies that a `vX.Y.Z` tag matches
+`packages/docgen/package.json`, verifies the grammars, reruns validation,
+generates a CycloneDX SBOM, and publishes through npm trusted publishing only.
+The job exchanges its GitHub OIDC token (`id-token: write`) for a short-lived
+publish credential. No long-lived npm token exists, and npm attaches
+provenance. The package's trusted publisher on npmjs.com must name this
+repository, `.github/workflows/release.yml` and the protected `npm`
+environment. The workflow pins npm 11.5.1, the minimum trusted-publishing
+client, and does not create tags or bypass release approval. The GitHub release
+notes are this version's section of `CHANGELOG.md`, from its `## <version>`
+heading to the next `## ` heading. A release without that section fails.
 
 ## Machine-readable output
 

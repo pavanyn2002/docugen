@@ -19,6 +19,44 @@ A recognised-but-unparsed stack is a coverage gap, not an empty repo. [Supported
 
 **Otherwise check your globs.** `docgen extract --verbose` shows which files were scanned. A stray `exclude` pattern or a source root the `include` globs do not reach is the usual cause.
 
+## `cannot be read without executing it` (`config-exec-refused`)
+
+```
+error docgen.config.ts cannot be read without executing it: an expression that is not a literal at line 2: `process.env.DOCS_DIR ?? 'docs/generated'`. docgen does not run code from the repository it analyzes unless you allow it.
+```
+
+Since 2.0, docgen reads a JS/TS config from its syntax tree and never runs it.
+Literals, arrays, objects, `defineConfig(...)`, `satisfies` / `as`, top-level
+`const`s holding literals and spreads of them are fine. Anything that needs code
+to compute, such as the `process.env` read above, is refused, and nothing in the
+file has run. In order of preference:
+
+1. Replace the computed value with a literal. To vary the output directory, pass
+   `docgen extract --out <dir>` instead.
+2. Move the settings to `docgen.config.json`, which is parsed, never run.
+3. If you trust the repository, rerun with `--allow-config-exec` (or
+   `DOCGEN_ALLOW_CONFIG_EXEC=1`). The file is then imported and its top-level
+   code runs.
+
+If the message ends with `(--no-config-exec / DOCGEN_NO_CONFIG_EXEC is set)`,
+execution is forbidden on this machine or runner, and `--allow-config-exec` has
+no effect: use option 1 or 2. See [Configuration](configuration.md#a-jsts-config-is-read-not-run).
+
+## `docgen check` or `docgen diff` reports many changes after upgrading to 2.0
+
+Expected once. The 2.0 readers see endpoints, guards, shapes, tables and jobs
+the 1.x readers could not. Run `docgen sync`, review and commit the result,
+including `snapshot.json`, in a pull request of its own. See
+[Upgrading to 2.0](upgrading-to-2.md).
+
+## `source-syntax-error` gaps
+
+A Java, Kotlin, Go, Ruby, PHP or C# file that the grammar could not fully parse.
+Everything that did parse in that file is still read; the gap names the line
+of the first parse error. It is usually a grammar limit on valid code, such as an `#if` inside
+a C# expression or a Kotlin call to a function named `dynamic`. Check the named
+line. If declarations there are missing from the pages, that is the cause.
+
 ## `No LLM backend is available`
 
 ```
