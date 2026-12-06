@@ -197,13 +197,24 @@ The snapshot records their protocol and streaming mode. `docgen diff` and
 
 ## Proposed `docs/supported-stacks.md` changes
 
-API endpoints row, add:
+Line 20, the "Persistent connections and RPC" row (marked
+`<!-- TODO(integrator): protocols -->`), append to the row's cell:
 
-> **gRPC:** `.proto` services (with `google.api.http` transcoding) and the Go,
-> Node (grpc-js, NestJS), Python, Java, Kotlin and C# servers that implement
-> them. **Realtime:** NestJS gateways, socket.io, ws, uWebSockets.js,
-> express-ws, Fastify and Hono websocket routes; FastAPI and Starlette
+> **gRPC (any language):** `.proto` services, with `google.api.http`
+> transcoding to HTTP routes, and the Go, Node (grpc-js, NestJS), Python,
+> Java, Kotlin and C# servers that implement them. **JavaScript /
+> TypeScript:** NestJS gateways, socket.io, `ws`, uWebSockets.js, express-ws,
+> Fastify and Hono websocket routes. **Python:** FastAPI and Starlette
 > websockets, Django Channels, python-socketio and Flask-SocketIO.
+
+In the per-language table (lines 78-87), add to the realtime column:
+"socket.io, ws, NestJS gateways, gRPC" for Node / TypeScript;
+"FastAPI / Starlette websockets, Channels, python-socketio, gRPC" for Python;
+"gRPC" for Go and for Java / Kotlin.
+
+The "Endpoints, 1.x reader → 2.0 reader" table (line 376), grpc/grpc-dotnet
+row: `5 → 128`, with "121 RPCs (8 declared only), 2 transcoded HTTP routes,
+previously 60 gaps".
 
 Auth / guards row, add:
 
@@ -228,8 +239,26 @@ Under "How each language is read", add:
 
 ## Proposed `docs/engineering/KNOWN-LIMITATIONS.md` changes
 
-Replace the row "gRPC, WebSocket and SignalR APIs are not read" with these
-rows:
+These target the 2.0.0 text merged from v2/docs, at the two rows marked
+`<!-- TODO(integrator): protocols -->` (lines 25 and 26).
+
+In line 25 ("Persistent connections and RPC are read for some stacks
+only"), replace "ASP.NET Core SignalR hubs and gRPC services, ... Other gRPC
+servers, socket.io, plain `ws` servers and code-first gRPC are not." with:
+
+> ASP.NET Core SignalR hubs, gRPC services from `.proto` contracts (Go, Node,
+> NestJS, Python, Java, Kotlin and ASP.NET servers), Go WebSocket upgrades,
+> Spring STOMP and WebSocket endpoints, Ktor `webSocket`, Rails ActionCable,
+> NestJS gateways, socket.io, `ws`, uWebSockets.js, express-ws, Fastify and
+> Hono websocket routes, FastAPI / Starlette websockets, Django Channels,
+> python-socketio and Flask-SocketIO are read. Code-first gRPC is not.
+
+Delete line 26 ("ASP.NET gRPC packages come from a small `.proto` scan"):
+the reconciliation tells such services apart by `csharp_namespace`, and
+`aspnet-grpc-package-unknown` is raised only when the repository has no
+`.proto` the full reader can match.
+
+Add these rows:
 
 | Limitation | Reported? |
 |---|---|
