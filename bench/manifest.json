@@ -36,6 +36,23 @@
           "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
         }
       ]
+    },
+    {
+      "name": "firefly-iii",
+      "url": "https://github.com/firefly-iii/firefly-iii.git",
+      "commit": "c7d1adf351856e843e08abed037b12169d177ca9",
+      "stack": "Laravel",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_yaml_operations.py", "dist/firefly-iii-v6.7.8-v1.yaml", "/api"],
+          "truthRepository": { "url": "https://github.com/firefly-iii/api-docs.git", "commit": "599501f4eb55b4078f4670d27bd9eebd370b8f31" },
+          "measure": ["endpoints"],
+          "endpointFiles": "routes/",
+          "$comment": "Truth is Firefly III's hand-maintained API documentation (firefly-iii/api-docs, the v6.7.8 spec, matching the pinned v6.7.8 tag), written separately from the routes and not generated from them. Precision is below 1 because routes/api.php serves 3 GET routes the spec does not document: /v1/insight/expense/subscription and /no-subscription (aliases of /bill and /no-bill, same actions) and /v1/preferences-list/{preferenceList}. All three are real, uncommented declarations. The 393 routes outside /api are the web UI, OAuth, /up and /broadcasting/auth.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.9878 }
+        }
+      ]
     }
   ]
 }

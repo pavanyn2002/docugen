@@ -407,8 +407,8 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     name: 'Symfony',
     category: 'web-framework',
     dependencies: ['symfony/framework-bundle'],
-    covers: [],
-    unsupportedNote: 'Routes, Doctrine entities, and commands are not extracted.',
+    covers: ['endpoints'],
+    unsupportedNote: 'Doctrine entities and console commands are not extracted.',
   },
   {
     id: 'quarkus',

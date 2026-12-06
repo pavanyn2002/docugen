@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { evaluateLaravelRoutes } from '../src/extract/endpoints/laravel-routes.js';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
+
+beforeAll(() => loadGrammar('php'));
 
 // koel registers its Subsonic API (routes/subsonic.php) from a `foreach` over
 // an array literal assigned at the top of the file, with the path interpolated
