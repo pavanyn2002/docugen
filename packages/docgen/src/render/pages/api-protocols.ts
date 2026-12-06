@@ -1,4 +1,4 @@
-import type { EndpointEntry } from '../../types/entries.js';
+import type { EndpointEntry, ShapeRef } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
 import { certaintyBadge, code, section, sourceLink, table } from '../markdown.js';
 
@@ -30,7 +30,12 @@ function applicationColumn(rows: readonly EndpointEntry[], label: (entry: Endpoi
 }
 
 /** gRPC methods grouped by service (`/<package>.<Service>/<Method>`), streaming marked. */
-export function renderGrpcServices(entries: readonly EndpointEntry[], outDir: string, label: (entry: EndpointEntry) => string): string {
+export function renderGrpcServices(
+  entries: readonly EndpointEntry[],
+  outDir: string,
+  label: (entry: EndpointEntry) => string,
+  shapeCell: (shape: ShapeRef | undefined) => string = (shape) => (shape === undefined ? '—' : code(shape.name)),
+): string {
   const rpcs = entries.filter((entry) => entry.method === 'RPC');
   if (rpcs.length === 0) return '';
   const byService = new Map<string, EndpointEntry[]>();
@@ -56,8 +61,8 @@ export function renderGrpcServices(entries: readonly EndpointEntry[], outDir: st
           `${code(entry.path.split('/')[2] ?? entry.path)}${entry.finalPathResolved === false ? ' _declared only_' : ''}`,
       },
       { header: 'Streaming', render: (entry: EndpointEntry) => (entry.streaming === undefined ? '—' : `\`${entry.streaming}\``) },
-      { header: 'Request', render: (entry: EndpointEntry) => (entry.requestShape === undefined ? '—' : code(entry.requestShape.name)) },
-      { header: 'Response', render: (entry: EndpointEntry) => (entry.responseShape === undefined ? '—' : code(entry.responseShape.name)) },
+      { header: 'Request', render: (entry: EndpointEntry) => shapeCell(entry.requestShape) },
+      { header: 'Response', render: (entry: EndpointEntry) => shapeCell(entry.responseShape) },
       { header: 'Middleware', render: guards },
       { header: 'Source', render: (entry: EndpointEntry) => where(entry, outDir) },
     ];

@@ -4,6 +4,8 @@ import { buildSnapshot, parseSnapshot, serialiseSnapshot, SNAPSHOT_FORMAT, SNAPS
 import type { ShapeFacts, ShapeFieldFacts, Snapshot } from '../src/drift/snapshot.js';
 import type { ExtractResult, ExtractorId } from '../src/types/core.js';
 import type { EndpointEntry, EndpointsResult, ShapeField, ShapeRef } from '../src/types/entries.js';
+import { renderApiPage } from '../src/render/pages/api.js';
+import type { StackReport } from '../src/detect/stack.js';
 
 const base = (parts: Partial<Snapshot>): Snapshot => ({ $generated: SNAPSHOT_MARKER, format: SNAPSHOT_FORMAT, gaps: {}, ...parts });
 const endpointFacts = { method: 'POST', path: '/orders', params: [], guards: [], resolved: true, certainty: 'high', file: 'a.ts' };
@@ -226,5 +228,50 @@ describe('snapshot shapes section', () => {
 
   it('rejects a shapes section that is not an object', () => {
     expect(() => parseSnapshot(JSON.stringify({ format: SNAPSHOT_FORMAT, gaps: {}, shapes: [] }))).toThrow(/shapes/);
+  });
+});
+
+describe('api.md shapes section', () => {
+  const stack: StackReport = { technologies: [], workspaces: [], unsupported: [] };
+  const entry = (method: EndpointEntry['method'], path: string, extra: Partial<EndpointEntry> = {}): EndpointEntry => ({
+    id: `${method}:${path}`, source: { file: 'src/orders.controller.ts', line: 4 }, extractionMethod: 'ast', certainty: 'high',
+    method, path, params: [], middleware: [], ...extra,
+  });
+  const render = (entries: EndpointEntry[], shapes?: ShapeRef[]): string => renderApiPage({
+    result: { extractor: 'endpoints', applicable: true, detected: ['nestjs'], entries, gaps: [], skips: [], durationMs: 0, ...(shapes === undefined ? {} : { shapes }) },
+    stack, context: { engineVersion: 'test' }, outDir: 'docs/generated', surfaces: [], surfaceNotes: [],
+  });
+  const create: ShapeRef = {
+    name: 'CreateOrderDto', kind: 'typescript', source: { file: 'src/dto.ts', line: 3 }, fieldsComplete: false,
+    fields: [
+      { name: 'customerId', type: 'string' },
+      { name: 'note', type: 'string | null', optional: true, nullable: true },
+      { name: 'lines', type: 'LineDto[]', list: true, shape: 'LineDto' },
+    ],
+  };
+  const line: ShapeRef = { name: 'LineDto', kind: 'typescript', source: { file: 'src/dto.ts', line: 12 }, fields: [{ name: 'sku', type: 'string' }], fieldsComplete: true };
+
+  it('lists each read shape once with its fields, links rows and nested types to it, and notes partial reads', () => {
+    const page = render([
+      entry('POST', '/orders', { requestShape: create, responseShape: { name: 'OrderDto', kind: 'typescript' } }),
+      entry('PUT', '/orders/:id', { requestShape: create }),
+    ], [line]);
+    expect(page).toContain('## Request and response shapes (2)');
+    expect(page.match(/### `CreateOrderDto`/g)).toHaveLength(1);
+    expect(page).toContain('| `POST` | `/orders` | — | [`CreateOrderDto`](#shape-typescript-createorderdto) | `OrderDto` |');
+    expect(page).toContain('| `note` | `string \\| null` | optional | yes | — |');
+    expect(page).toContain('| `lines` | `LineDto[]` → [`LineDto`](#shape-typescript-linedto) | required | — | yes |');
+    expect(page).toContain('<a id="shape-typescript-linedto"></a>');
+    expect(page).toContain('_Not every field could be read');
+    expect(page).toContain('1 other shape is named by endpoints, but its declaration was not read.');
+    const again = render([entry('POST', '/orders', { requestShape: create })], [line]);
+    expect(again).toBe(render([entry('POST', '/orders', { requestShape: create })], [line]));
+  });
+
+  it('adds nothing, not even a Response column, when no shape was read and no response is named', () => {
+    const page = render([entry('POST', '/orders', { requestShape: { name: 'CreateOrderDto', kind: 'typescript' } })]);
+    expect(page).not.toContain('Request and response shapes');
+    expect(page).not.toContain('| Response |');
+    expect(page).toContain('| `POST` | `/orders` | — | `CreateOrderDto` |');
   });
 });
