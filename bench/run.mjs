@@ -127,8 +127,18 @@ function measureEndpoints(snapshot, expected, check) {
   return result;
 }
 
-function measureColumns(snapshot, expected) {
-  const tables = new Map(Object.values(snapshot.tables ?? {}).map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
+/** Checks scored by `measureColumns`: their truth is `{ tables: { name: [column, ...] } }`. */
+const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns']);
+
+/**
+ * `tableFiles` limits the measured tables to those read from files under that
+ * prefix (the ORM's model sources), so a table docgen also reads from the very
+ * SQL file used as truth cannot stand in for one the model reader missed.
+ */
+function measureColumns(snapshot, expected, check) {
+  const tables = new Map(Object.values(snapshot.tables ?? {})
+    .filter((facts) => check.tableFiles === undefined || facts.file.startsWith(check.tableFiles))
+    .map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
   let truthColumns = 0;
   let found = 0;
   let extractedOnTruthTables = 0;
@@ -166,8 +176,8 @@ for (const repo of manifest.repositories) {
   log(`  extracted in ${seconds.toFixed(1)}s`);
   for (const check of repo.checks) {
     const expected = truth(check, dir, repo);
-    const measured = check.kind === 'sqlalchemy-columns'
-      ? measureColumns(snapshot, expected)
+    const measured = COLUMN_KINDS.has(check.kind)
+      ? measureColumns(snapshot, expected, check)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
     const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));
     if (below.length > 0) failed = true;

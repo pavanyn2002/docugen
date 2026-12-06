@@ -22,6 +22,22 @@
       ]
     },
     {
+      "name": "petclinic-rest",
+      "url": "https://github.com/spring-petclinic/spring-petclinic-rest.git",
+      "commit": "476026ae8bc519b197bc70d55f936b3c6449972d",
+      "stack": "Spring Boot, JPA (Hibernate)",
+      "checks": [
+        {
+          "kind": "sql-ddl-columns",
+          "truth": ["sql_ddl_columns.py", "src/main/resources/db/postgres/schema.sql"],
+          "measure": ["columns"],
+          "tableFiles": "src/main/java/",
+          "$comment": "The truth is the hand-written PostgreSQL schema the application initialises its database from (spring.sql.init), independent of the JPA entities. docgen also reads that SQL file, so only tables read from the entity sources (tableFiles) are scored: a table the JPA reader missed cannot be made up for by the SQL reader. vet_specialties is the @JoinTable of Vet.specialties.",
+          "minimum": { "tables.recall": 1, "columns.precision": 1, "columns.recall": 1 }
+        }
+      ]
+    },
+    {
       "name": "immich",
       "url": "https://github.com/immich-app/immich.git",
       "commit": "2998cfc4a802831abd3d8a2ccb422a570184f672",
