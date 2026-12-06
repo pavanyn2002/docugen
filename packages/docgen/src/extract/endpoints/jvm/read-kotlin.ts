@@ -170,7 +170,12 @@ function readType(node: SyntaxNode, outer: readonly string[], keepBodies: boolea
     for (const member of namedChildren(container)) {
       if (member.type === 'function_declaration') methods.push(readFunction(member, keepBodies));
       else if (member.type === 'property_declaration') fields.push(...readProperty(member));
-      else if (member.type === 'class_declaration' || member.type === 'object_declaration') nested.push(member);
+      else if (member.type === 'object_declaration' && field(member, 'name')?.text === 'Companion') {
+        // The parse retry respells `companion object` as `object Companion`
+        // (see parse.ts); fold it like the companion it is.
+        const companionBody = namedChildren(member).find((child) => child.type === 'class_body');
+        if (companionBody !== undefined) collect(companionBody);
+      } else if (member.type === 'class_declaration' || member.type === 'object_declaration') nested.push(member);
       else if (member.type === 'companion_object') {
         // `Owner.NAME` is how Kotlin refers to a companion constant, so its
         // members are folded into the owner.

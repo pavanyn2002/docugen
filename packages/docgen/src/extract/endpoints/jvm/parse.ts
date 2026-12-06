@@ -1,4 +1,6 @@
-import { loadGrammar, syntaxErrorGap, withTreeSync } from '../../../parse/tree-sitter.js';
+import type { Gap } from '../../../types/core.js';
+import type { SyntaxNode } from '../../../parse/tree-sitter.js';
+import { columnOf, lineOf, loadGrammar, namedChildren, syntaxErrorGap, withTreeSync } from '../../../parse/tree-sitter.js';
 import type { JvmFile } from './model.js';
 import { readJava } from './read-java.js';
 import { readKotlin } from './read-kotlin.js';
@@ -30,9 +32,9 @@ export function parseJvmFile(file: string, contents: string): JvmFile {
   if (isKotlinFile(file)) {
     const first = parseKotlin(file, contents, keepBodies);
     if (first.syntaxGap === undefined) return first;
-    const separated = separateRouteCalls(contents);
-    if (separated === contents) return first;
-    const second = parseKotlin(file, separated, keepBodies);
+    const respelled = respellCompanions(separateRouteCalls(contents));
+    if (respelled === contents) return first;
+    const second = parseKotlin(file, respelled, keepBodies);
     return second.syntaxGap === undefined ? second : first;
   }
   return parseJava(file, contents, keepBodies);
@@ -41,7 +43,7 @@ export function parseJvmFile(file: string, contents: string): JvmFile {
 function parseKotlin(file: string, contents: string, keepBodies: boolean): JvmFile {
   return withTreeSync('kotlin', contents, (root) => {
     const read = readKotlin(root, keepBodies);
-    const gap = syntaxErrorGap('endpoints', file, root, 'Endpoints');
+    const gap = syntaxErrorGap('endpoints', file, root, 'Endpoints') ?? (file.endsWith('.kt') ? misreadGap(file, root) : undefined);
     return { file, language: 'kotlin' as const, ...read, ...(gap === undefined ? {} : { syntaxGap: gap }) };
   });
 }
@@ -77,6 +79,48 @@ function separateRouteCalls(contents: string): string {
     lastCode = index;
   }
   return lines.join('\n');
+}
+
+/**
+ * A one-line `companion object { val X = ... }` in an annotated class makes
+ * the Kotlin grammar read the whole class as an expression, without any
+ * `ERROR` node. `object Companion` has the same length, so columns and lines
+ * are unchanged, and the reader folds it like a companion.
+ */
+function respellCompanions(contents: string): string {
+  return contents.replace(/companion object(?=s*{)/g, 'object Companion');
+}
+
+/** Node types a `.kt` file may hold at top level. Anything else is the grammar misreading a declaration. */
+const TOP_LEVEL = new Set([
+  'package_header', 'import_list', 'import', 'import_header', 'file_annotation', 'class_declaration', 'object_declaration',
+  'function_declaration', 'property_declaration', 'type_alias', 'line_comment', 'block_comment', 'shebang_line',
+]);
+
+/** A gap for a `.kt` file whose top level holds an expression (illegal in Kotlin), so a declaration was misread. */
+function misreadGap(file: string, root: SyntaxNode): Gap | undefined {
+  const nodes = namedChildren(root);
+  const odd = nodes.find((node, index) => !TOP_LEVEL.has(node.type) && !isDetachedAnnotation(node, nodes[index + 1]));
+  if (odd === undefined) return undefined;
+  return {
+    extractor: 'endpoints',
+    kind: 'source-syntax-error',
+    message:
+      `${file} does not parse completely (a declaration read as an expression at line ${lineOf(odd)}). Endpoints declared in ` +
+      'the misread part cannot be read and may be missing.',
+    source: { file, line: lineOf(odd), column: columnOf(odd) },
+  };
+}
+
+/**
+ * `@Resource("/a")
+class A()` followed by a comment: the grammar detaches the
+ * annotation into an expression before the class, and the Kotlin reader gives
+ * it back (see `strayAnnotations`), so nothing is lost.
+ */
+function isDetachedAnnotation(node: SyntaxNode, next: SyntaxNode | undefined): boolean {
+  if (node.type !== 'annotated_expression' || (next?.type !== 'class_declaration' && next?.type !== 'object_declaration')) return false;
+  return namedChildren(node).every((part) => part.type === 'annotation' || part.type === 'parenthesized_expression');
 }
 
 const ROUTE_CALL_LINE = /^(?:get|set)\s*(?:\(\s*"|\{|<)/;

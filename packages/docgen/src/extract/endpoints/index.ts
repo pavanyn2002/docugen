@@ -138,7 +138,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
 
     const spring = await extractSpringEndpoints({ root: context.root, exclude });
     if (spring.found) {
-      detected.push('spring');
+      detected.push(...(spring.frameworks !== undefined && spring.frameworks.length > 0 ? spring.frameworks : ['spring']));
       entries.push(...withOwnership(spring.entries, 'spring', workspaces));
       gaps.push(...spring.gaps);
     }
@@ -175,7 +175,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'endpoints',
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
-              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
+              'Flask route, Django urlconf, Spring, JAX-RS, Micronaut or Ktor route, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
               'route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
           ),
         ],

@@ -61,7 +61,7 @@ export function hiddenFromSpec(annotations: readonly JvmAnnotation[]): boolean {
     if (annotation.name === 'Hidden' || annotation.name === 'ApiIgnore') return true;
     if (annotation.name !== 'Operation' && annotation.name !== 'ApiOperation') return false;
     const hidden = annotationArg(annotation, 'hidden');
-    return hidden?.kind === 'name' && hidden.path.join('.') === 'true';
+    return hidden !== undefined && exprText(hidden) === 'true';
   });
 }
 
