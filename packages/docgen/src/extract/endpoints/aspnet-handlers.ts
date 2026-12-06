@@ -55,7 +55,7 @@ export function readHandler(
   if (handler === undefined) return NONE;
   const { model, auth, services } = context;
   if (handler.k === 'lambda') {
-    const response = lambdaResult(handler.body);
+    const response = (handler.returnType === undefined ? undefined : responseShape(handler.returnType, [])) ?? lambdaResult(handler.body);
     const request = minimalRequestShape(handler.params, method, routeParams, services);
     return {
       guards: guardLabels(handler.attributes, file, model, auth),

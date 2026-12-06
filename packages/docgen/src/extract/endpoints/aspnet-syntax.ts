@@ -48,6 +48,10 @@ class FileReader {
       if (child.type === 'global_statement') {
         programLine ??= lineOf(child);
         program.push(...this.statements(child));
+      } else if (child.type.endsWith('_statement')) {
+        // A top-level statement inside `#if` is not wrapped in a global_statement.
+        programLine ??= lineOf(child);
+        program.push(...statement(child));
       } else {
         this.declaration(child, namespace, []);
       }
@@ -488,7 +492,8 @@ function lambda(node: SyntaxNode): CsLambda {
       : bodyNode.type === 'block'
         ? { kind: 'block', statements: namedChildren(bodyNode).flatMap(statement) }
         : { kind: 'expr', expr: expr(bodyNode) };
-  return { k: 'lambda', params, attributes: attributesOf(node), body, line: lineOf(node) };
+  const returns = field(node, 'type');
+  return { k: 'lambda', params, ...(returns === undefined ? {} : { returnType: compactType(returns) }), attributes: attributesOf(node), body, line: lineOf(node) };
 }
 
 function anonymousObject(node: SyntaxNode): CsExpr {

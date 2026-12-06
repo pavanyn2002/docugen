@@ -43,6 +43,8 @@ export interface CsCall {
 export interface CsLambda {
   readonly k: 'lambda';
   readonly params: readonly CsParam[];
+  /** Explicit return type (`Results<Ok<T>, NotFound> (int id) => ...`), whitespace removed. */
+  readonly returnType?: string;
   readonly attributes: readonly CsAttribute[];
   readonly body: CsBody;
   readonly line: number;
