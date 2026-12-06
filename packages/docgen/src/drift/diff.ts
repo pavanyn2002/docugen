@@ -206,6 +206,11 @@ function compareEndpoint(out: SemanticChange[], key: string, before: EndpointFac
       after.resolved ? `${key} now has a statically resolved mount path.` : `${key} mount path can no longer be resolved statically.`,
       { field: 'resolved', before: String(before.resolved), after: String(after.resolved) });
   }
+  if ((before.specExcluded === true) !== (after.specExcluded === true)) {
+    push(out, 'endpoint', 'changed', key, 'info',
+      after.specExcluded === true ? `${key} is now hidden from the generated API spec.` : `${key} is now included in the generated API spec.`,
+      { field: 'specExcluded', before: String(before.specExcluded === true), after: String(after.specExcluded === true) });
+  }
   if (before.file !== after.file) {
     push(out, 'endpoint', 'changed', key, 'info', `${key} handler moved from ${before.file} to ${after.file}.`,
       { field: 'file', before: before.file, after: after.file });

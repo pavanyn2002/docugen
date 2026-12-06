@@ -27,6 +27,7 @@ export function renderApiPage(args: {
   const specChecked = result.detected.includes('openapi-spec');
   if (specChecked && result.openapi !== undefined) {
     const summary = result.openapi;
+    const hiddenFromSpec = result.entries.filter((entry) => entry.specExcluded === true && entry.specStatus !== undefined).length;
     body += section('OpenAPI comparison', table(
       [
         { header: 'Result', render: (row: { label: string; count: number }) => row.label },
@@ -35,6 +36,10 @@ export function renderApiPage(args: {
       [
         { label: 'Operations compared in an applicable runtime', count: summary.operationsCompared },
         { label: 'Code endpoints absent from the applicable spec', count: summary.codeEndpointsAbsent },
+        // Shown only when present, so pages of repositories without hidden routes do not change.
+        ...(hiddenFromSpec > 0
+          ? [{ label: 'Code endpoints hidden from the spec on purpose (`_hidden_` below)', count: hiddenFromSpec }]
+          : []),
         { label: 'Spec operations without handlers', count: summary.specOperationsWithoutHandlers },
         { label: 'Operations skipped because scope was ambiguous', count: summary.operationsSkippedAmbiguous },
         { label: 'Distinct ambiguous source documents', count: summary.ambiguousDocuments },
@@ -86,7 +91,9 @@ export function renderApiPage(args: {
     ...(specChecked ? [{
       header: 'In spec',
       render: (entry: EndpointEntry) =>
-        entry.specStatus === 'match' ? 'yes' : entry.specStatus === undefined ? '—' : '**no**',
+        entry.specStatus === 'match' ? 'yes'
+          : entry.specExcluded === true ? '_hidden_'
+          : entry.specStatus === undefined ? '—' : '**no**',
     }] : []),
     {
       header: 'Source',

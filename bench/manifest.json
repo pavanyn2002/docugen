@@ -32,8 +32,8 @@
           "truth": ["openapi_operations.py", "open-api/immich-openapi-specs.json", "/api"],
           "measure": ["endpoints"],
           "endpointFiles": "server/",
-          "$comment": "The spec omits routes served outside /api or marked @ApiExcludeEndpoint(); they are real, so precision is below 1 by design and pinned at the measured value.",
-          "minimum": { "endpoints.recall": 1, "endpoints.precision": 0.94 }
+          "$comment": "The spec omits 14 PATCH aliases marked @ApiExcludeEndpoint() and 3 routes served outside /api (/.well-known/immich, /.well-known/webauthn, /custom.css). Both are real routes; docgen marks the first specExcluded and the runner counts both separately (hiddenFromSpec, outsideSpecBase) instead of scoring them as false positives.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
         }
       ]
     }

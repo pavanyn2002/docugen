@@ -66,6 +66,13 @@ interface Registration {
   readonly callStyle?: boolean;
   /** The handler also carries an API-version decorator such as Polar's `@version(starting_from=...)`. */
   readonly versionGated?: boolean;
+  /** `include_in_schema=False`: served, but hidden from the generated OpenAPI document. */
+  readonly hidden?: boolean;
+}
+
+/** `include_in_schema=False` among a call's keyword arguments. */
+function hiddenFromSchema(argumentText: string): boolean {
+  return /(?:^|[,(\s])include_in_schema\s*=\s*False\b/.test(argumentText);
 }
 
 interface RouterDecl {
@@ -391,6 +398,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
       ...(versionGated ? { versionGated: true } : {}),
+      ...(hiddenFromSchema(argumentText) ? { hidden: true } : {}),
     });
   }
 
@@ -415,6 +423,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       line: lineOf(contents, match.index),
       handler: applied[1] as string,
       callStyle: true,
+      ...(hiddenFromSchema(contents.slice(argsStart, argsEnd - 1)) ? { hidden: true } : {}),
     });
   }
 
@@ -450,6 +459,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       ...(guards.length === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
       line,
       ...(endpoint !== undefined && /^[\w.]+$/.test(endpoint.trim()) ? { handler: endpoint.trim().split('.').pop() as string } : {}),
+      ...(hiddenFromSchema(argumentText) ? { hidden: true } : {}),
     });
   }
 
@@ -766,6 +776,7 @@ export async function extractFastApiEndpoints(args: {
             : { handler: { file: analysis.file, line: registration.line } }),
           // A versioned handler only matches the API versions it declares.
           ...(registration.versionGated === true ? { requestConstrained: true } : {}),
+          ...(registration.hidden === true ? { specExcluded: true } : {}),
         });
       }
     }

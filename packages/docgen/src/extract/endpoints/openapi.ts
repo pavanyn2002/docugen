@@ -168,7 +168,8 @@ export async function crossCheckAgainstSpec(args: {
     operationsCompared += operations.length;
     const specIdentity = [...new Set(applicable.map((document) => document.file))].sort(compareStrings).join(', ');
     const workspace = applicable[0]?.workspace ?? '';
-    const undeclared = codeEntries.filter((entry) => entry.specStatus === 'undeclared');
+    // A route the code deliberately hides from its spec is not an omission.
+    const undeclared = codeEntries.filter((entry) => entry.specStatus === 'undeclared' && entry.specExcluded !== true);
     codeEndpointsAbsent += undeclared.length;
     if (undeclared.length > 0) gaps.push({
       extractor: 'endpoints', kind: 'endpoint-not-in-spec',

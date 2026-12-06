@@ -160,6 +160,10 @@ export function parseNestController(
     // `@Controller({ version })` or `@Version()` selects the handler by API version,
     // so controllers sharing a path for different versions do not compete.
     const controllerVersioned = controllerDeclaresVersion(controller.arguments[0]);
+    // `@ApiExcludeController()` / `@ApiExcludeEndpoint()` hide routes from the
+    // generated OpenAPI document. They are still served, so they are documented,
+    // marked as deliberately absent from the spec.
+    const controllerHidden = hidesFromSpec(findDecorator(node, 'ApiExcludeController'));
 
     for (const member of node.members) {
       if (!ts.isMethodDeclaration(member) || !ts.isIdentifier(member.name)) continue;
@@ -195,6 +199,9 @@ export function parseNestController(
             middleware: [...new Set(middleware)].sort(),
             ...(controllerVersioned || findDecorator(member, 'Version') !== undefined
               ? { requestConstrained: true }
+              : {}),
+            ...(controllerHidden || hidesFromSpec(findDecorator(member, 'ApiExcludeEndpoint'))
+              ? { specExcluded: true }
               : {}),
             ...(bodyShape(member, source) === undefined
               ? {}
@@ -264,6 +271,16 @@ function bodyShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRe
     return { name: type, kind: 'typescript' };
   }
   return undefined;
+}
+
+/**
+ * True for `@ApiExcludeEndpoint()` / `@ApiExcludeController()`, whose optional
+ * argument defaults to `true`; `@ApiExcludeEndpoint(false)` hides nothing.
+ */
+function hidesFromSpec(decorator: ts.CallExpression | undefined): boolean {
+  if (decorator === undefined) return false;
+  const [argument] = decorator.arguments;
+  return argument === undefined || argument.kind !== ts.SyntaxKind.FalseKeyword;
 }
 
 function findDecorator(node: ts.Node, name: string): ts.CallExpression | undefined {

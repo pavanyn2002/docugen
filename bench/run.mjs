@@ -70,8 +70,18 @@ const normalisePath = (value) => value.replace(/:(\w+)\??/g, '{}').replace(/\{[^
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
 function measureEndpoints(snapshot, expected, check) {
-  const extracted = Object.values(snapshot.endpoints ?? {})
+  const inScope = Object.values(snapshot.endpoints ?? {})
     .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles));
+  // An OpenAPI document describes only what its server publishes: routes under
+  // its base path that the code does not hide from it. Routes the code itself
+  // marks hidden (@ApiExcludeEndpoint, include_in_schema=False, ...) and routes
+  // outside the base path cannot be in the spec, so they are counted
+  // separately instead of being scored as false positives.
+  const specBase = check.kind === 'openapi-operations' ? (check.truth[2] ?? '') : '';
+  const outsideBase = (facts) => specBase !== '' && facts.path !== specBase && !facts.path.startsWith(`${specBase}/`);
+  const hidden = check.kind === 'openapi-operations' ? inScope.filter((facts) => facts.specExcluded === true && !outsideBase(facts)) : [];
+  const outside = check.kind === 'openapi-operations' ? inScope.filter(outsideBase) : [];
+  const extracted = inScope.filter((facts) => !hidden.includes(facts) && !outside.includes(facts));
   const got = new Map();
   for (const facts of extracted) got.set(`${facts.method} ${normalisePath(facts.path)}`, facts);
   const want = new Map(expected.map((item) => [`${item.method} ${normalisePath(item.path)}`, item]));
@@ -84,6 +94,11 @@ function measureEndpoints(snapshot, expected, check) {
     'endpoints.recall': ratio(matched.length, want.size),
     missing: [...want.keys()].filter((key) => !got.has(key)).slice(0, 10),
     unexpected: [...got.keys()].filter((key) => !want.has(key)).slice(0, 10),
+    ...(check.kind === 'openapi-operations' ? {
+      'endpoints.hiddenFromSpec': hidden.length,
+      'endpoints.outsideSpecBase': outside.length,
+      ...(outside.length > 0 ? { outsideSpecBase: outside.map((facts) => `${facts.method} ${facts.path}`).sort().slice(0, 10) } : {}),
+    } : {}),
   };
   if (check.measure.includes('guards')) {
     const exact = matched.filter((key) => {
@@ -146,7 +161,7 @@ for (const repo of manifest.repositories) {
       if (typeof value === 'number') log(`  ${check.kind} ${key.padEnd(20)} ${Number.isInteger(value) ? value : value.toFixed(4)}${check.minimum[key] === undefined ? '' : `  (minimum ${check.minimum[key]})`}`);
     }
     for (const [key, minimum] of below) log(`  BELOW MINIMUM ${key}: ${measured[key]} < ${minimum}`);
-    for (const key of ['missing', 'unexpected', 'guardMismatches', 'differences']) {
+    for (const key of ['missing', 'unexpected', 'outsideSpecBase', 'guardMismatches', 'differences']) {
       if (Array.isArray(measured[key]) && measured[key].length > 0) log(`  ${key}: ${JSON.stringify(measured[key])}`);
     }
   }

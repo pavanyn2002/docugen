@@ -41,6 +41,8 @@ export interface EndpointFacts {
   readonly response?: string;
   /** False when a mounted prefix could not be established statically. */
   readonly resolved: boolean;
+  /** True when the code deliberately hides the endpoint from its generated API spec. */
+  readonly specExcluded?: boolean;
   readonly certainty: string;
   readonly file: string;
 }
@@ -142,6 +144,7 @@ export function buildSnapshot(results: ReadonlyMap<ExtractorId, ExtractResult>):
           ...(entry.requestShape === undefined ? {} : { request: entry.requestShape.name }),
           ...(entry.responseShape === undefined ? {} : { response: entry.responseShape.name }),
           resolved: entry.finalPathResolved !== false,
+          ...(entry.specExcluded === true ? { specExcluded: true } : {}),
           certainty: entry.certainty,
           file: entry.source.file,
         };
