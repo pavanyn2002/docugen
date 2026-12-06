@@ -30,6 +30,21 @@ class Jobs {
     expect(result.gaps.map((gap) => gap.kind)).toContain('spring-listener-destination-unresolved');
   });
 
+  it("reads Quarkus' @Scheduled(every) and {config} placeholders", () => {
+    const result = parseSpringJobs(
+      'TaskBean.java',
+      `import io.quarkus.scheduler.Scheduled;
+class TaskBean {
+    @Scheduled(every = "10s", identity = "task-job") void tick() {}
+    @Scheduled(cron = "{cron.expr}") void configured() {}
+}`,
+    );
+
+    expect(result.entries.find((entry) => entry.name === 'TaskBean.tick')).toMatchObject({ schedule: 'every 10s', runtime: 'quarkus-scheduler', kind: 'scheduled-task' });
+    expect(result.entries.find((entry) => entry.name === 'TaskBean.configured')?.schedule).toBe('{cron.expr}');
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(['spring-schedule-from-property']);
+  });
+
   it('resolves a destination given as a constant of the same file', () => {
     const result = parseSpringJobs(
       'Listeners.java',

@@ -161,7 +161,9 @@ function readSpringJobs(source: JvmFile): { declared: Declared[]; gaps: Gap[] } 
   const declared: Declared[] = [];
   const entries: EntrySink = { push: (owner, entry) => declared.push({ entry, owner }) };
   const gaps: Gap[] = [];
-  const context: ReadContext = { file: source.file, constants: source.constants, entries, gaps };
+  // Quarkus' `io.quarkus.scheduler.Scheduled` shares the annotation's simple name.
+  const quarkus = source.imports.some((name) => name.startsWith('io.quarkus.scheduler'));
+  const context: ReadContext = { file: source.file, constants: source.constants, entries, gaps, quarkus };
 
   for (const type of source.classes) {
     // A listener on the class itself consumes through its @KafkaHandler /
@@ -194,6 +196,8 @@ function readSpringJobs(source: JvmFile): { declared: Declared[]; gaps: Gap[] } 
 }
 
 interface ReadContext {
+  /** The file uses Quarkus' scheduler: `every = "10s"`, `{config.key}` placeholders. */
+  readonly quarkus: boolean;
   readonly file: string;
   readonly constants: ReadonlyMap<string, string>;
   readonly entries: EntrySink;
@@ -202,7 +206,7 @@ interface ReadContext {
 
 function readScheduled(context: ReadContext, args: ReadonlyMap<string, JvmValue>, qualified: string, line: number): void {
   const position = { file: context.file, line };
-  const trigger = readSchedule(args, context.constants);
+  const trigger = readSchedule(args, context.constants, context.quarkus);
   if (trigger.gap !== undefined) {
     context.gaps.push({
       extractor: 'jobs',
@@ -217,7 +221,7 @@ function readScheduled(context: ReadContext, args: ReadonlyMap<string, JvmValue>
     });
   }
   context.entries.push(qualified, {
-    id: `job:spring:${qualified}`,
+    id: `job:${context.quarkus ? 'quarkus' : 'spring'}:${qualified}`,
     source: position,
     extractionMethod: 'ast',
     certainty: 'high',
@@ -225,7 +229,7 @@ function readScheduled(context: ReadContext, args: ReadonlyMap<string, JvmValue>
     kind: trigger.isCron ? 'cron' : 'scheduled-task',
     ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
     handler: position,
-    runtime: 'spring-scheduled',
+    runtime: context.quarkus ? 'quarkus-scheduler' : 'spring-scheduled',
   });
 }
 
@@ -236,8 +240,16 @@ interface Schedule {
   readonly raw: string;
 }
 
-function readSchedule(args: ReadonlyMap<string, JvmValue>, constants: ReadonlyMap<string, string>): Schedule {
-  const cron = args.get('cron');
+function readSchedule(args: ReadonlyMap<string, JvmValue>, constants: ReadonlyMap<string, string>, quarkus = false): Schedule {
+  const placeholder = (value: string): boolean => isPlaceholder(value) || (quarkus && /\{[^}]+\}/.test(value));
+  const cron = args.get('cron') ?? (quarkus ? args.get('value') : undefined);
+  const every = quarkus ? args.get('every') : undefined;
+  if (cron === undefined && every !== undefined) {
+    const value = evaluateName(every, constants);
+    if (value === undefined) return { isCron: false, gap: 'spring-schedule-unresolved', raw: every.text };
+    if (placeholder(value)) return { schedule: value, isCron: false, gap: 'spring-schedule-from-property', raw: every.text };
+    return { schedule: `every ${value}`, isCron: false, raw: every.text };
+  }
   if (cron !== undefined) {
     const value = evaluateName(cron, constants);
     if (value === undefined) return { isCron: true, gap: 'spring-schedule-unresolved', raw: cron.text };
@@ -245,7 +257,7 @@ function readSchedule(args: ReadonlyMap<string, JvmValue>, constants: ReadonlyMa
       schedule: value,
       isCron: true,
       raw: cron.text,
-      ...(isPlaceholder(value) ? { gap: 'spring-schedule-from-property' as const } : {}),
+      ...(placeholder(value) ? { gap: 'spring-schedule-from-property' as const } : {}),
     };
   }
 

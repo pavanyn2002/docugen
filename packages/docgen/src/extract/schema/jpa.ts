@@ -164,6 +164,33 @@ interface Draft {
   relations: readonly SchemaRelation[];
 }
 
+/**
+ * Mapped superclasses that come from a library rather than the repository,
+ * with the columns the library declares. Quarkus' `PanacheEntity` holds the
+ * generated `Long id` key of every entity built on it; `PanacheEntityBase`
+ * holds nothing. Used only when the repository declares no class of that name.
+ */
+const LIBRARY_SUPERCLASSES: readonly JpaType[] = [
+  { name: 'PanacheEntity', fields: [{ name: 'id', type: 'Long', nullable: false, isPrimaryKey: true }], attributes: [{ attribute: 'id', column: 'id' }] },
+  { name: 'PanacheEntityBase', fields: [] },
+].map((library) => ({
+  file: '',
+  line: 0,
+  role: 'mapped-superclass' as const,
+  unresolvedNames: [],
+  indexes: [],
+  relations: [],
+  embedded: [],
+  elementCollections: [],
+  joinTables: [],
+  implicitJoins: [],
+  inverseSides: [],
+  foreignColumns: [],
+  ...library,
+}));
+
+/** Entities with one simple name can live in several modules; each keeps its own table. */
+const keyOf = (type: JpaType): string => `${type.file}:${type.line}`;
 const bySource = (a: JpaType, b: JpaType): number => compareStrings(a.file, b.file) || a.line - b.line;
 
 /** Turn scanned classes into tables, resolving what each inherits, embeds and refers to. */
@@ -172,11 +199,14 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
   // inside a single persistence unit; the first by path is used, deterministically.
   const byName = new Map<string, JpaType>();
   for (const type of [...types].sort(bySource)) if (!byName.has(type.name)) byName.set(type.name, type);
+  for (const library of LIBRARY_SUPERCLASSES) {
+    if (!byName.has(library.name) && types.some((type) => type.superclass === library.name)) byName.set(library.name, library);
+  }
 
   const gaps: Gap[] = [];
   const derivedTables: string[] = [];
   const derivedColumns = new Set<string>();
-  const unresolvedJoins: string[] = [];
+  const unresolvedJoins = new Set<string>();
 
   // Foreign keys declared from the other side. Typed as the owning class, the
   // same way an explicit @ManyToOne join column is.
@@ -242,7 +272,7 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
       const target = byName.get(join.target);
       const keys = target?.role === 'entity' ? keyColumns(target, byName) : [];
       if (keys.length !== 1) {
-        unresolvedJoins.push(`${entity.name}.${join.field}`);
+        unresolvedJoins.add(`${entity.name}.${join.field}`);
         continue;
       }
       const name = implicitJoinColumn(join.field, (keys[0] as JpaColumn).name);
@@ -277,7 +307,7 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
           fields: fields.map(({ isPrimaryKey: _key, ...column }) => ({ ...column, nullable: true })),
           relations,
         };
-        singleTableChildren.set(root.name, [...(singleTableChildren.get(root.name) ?? []), child]);
+        singleTableChildren.set(keyOf(root), [...(singleTableChildren.get(keyOf(root)) ?? []), child]);
         for (const joinTable of resolved.joinTables) joinTables.push({ owner: entity, ownerTable: tableOf(root), joinTable });
         continue;
       }
@@ -313,13 +343,13 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
     // An entity whose declared name could not be resolved is reported on its
     // own; listing it here would claim it declares no @Table name at all.
     if (entity.tableName === undefined && entity.tableNameUnresolved !== true) derivedTables.push(tableName);
-    drafts.set(entity.name, { entity, tableName, fields, relations });
+    drafts.set(keyOf(entity), { entity, tableName, fields, relations });
     for (const joinTable of resolved.joinTables) joinTables.push({ owner: entity, ownerTable: tableName, joinTable });
   }
 
   // Fold single-table subclasses into their root's table, with its discriminator.
-  for (const [rootName, children] of singleTableChildren) {
-    const draft = drafts.get(rootName);
+  for (const [rootKey, children] of singleTableChildren) {
+    const draft = drafts.get(rootKey);
     if (draft === undefined) continue;
     let fields = draft.fields;
     for (const child of [...children].sort((a, b) => bySource(a.entity, b.entity))) {
@@ -340,12 +370,12 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
 
   entries.push(...joinTableEntries(joinTables, byName, gaps, derivedColumns, derivedTables));
 
-  if (unresolvedJoins.length > 0) {
+  if (unresolvedJoins.size > 0) {
     gaps.push({
       extractor: 'schema',
       kind: 'jpa-join-column-unresolved',
       message:
-        `${unresolvedJoins.length} to-one relation(s) own a foreign-key column without naming it in @JoinColumn: ` +
+        `${unresolvedJoins.size} to-one relation(s) own a foreign-key column without naming it in @JoinColumn: ` +
         `${[...unresolvedJoins].sort(compareStrings).join(', ')}. JPA names it after the target's primary key, which ` +
         'is not a single column of an entity in this repository, so the column is not listed.',
     });

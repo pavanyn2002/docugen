@@ -208,3 +208,25 @@ describe('JPA provider', () => {
     });
   });
 });
+
+describe('JPA across modules and libraries', () => {
+  it('keeps one table per entity when two modules declare classes with the same name', () => {
+    const result = parseAll({
+      'a/src/main/java/Fruit.java': '@Entity class Fruit { @Id Integer id; String name; }',
+      'b/src/main/java/Fruit.java': '@Entity class Fruit { @Id Long id; String color; }',
+    });
+
+    expect(result.entries.map((entry) => entry.source.file).sort()).toEqual(['a/src/main/java/Fruit.java', 'b/src/main/java/Fruit.java']);
+  });
+
+  it("gives an entity built on Quarkus' PanacheEntity its generated id", () => {
+    const result = parseAll({
+      'Author.java': '@Entity class Author extends PanacheEntity { public String name; }',
+      'Book.java': '@Entity class Book extends PanacheEntity { public String title; @ManyToOne public Author author; }',
+    });
+
+    expect(field(table(result, 'author'), 'id')).toEqual({ name: 'id', type: 'Long', nullable: false, isPrimaryKey: true });
+    expect(names(table(result, 'book'))).toEqual(['author_id', 'id', 'title']);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('jpa-superclass-unresolved');
+  });
+});
