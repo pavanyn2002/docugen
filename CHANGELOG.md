@@ -107,8 +107,16 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
     response shapes are named when the handler shows one type.
   - A registration-shaped call on a receiver docgen cannot prove is a router
     is a `go-route-group-unresolved` gap. It no longer disappears.
-
-  <!-- TODO(integrator): go-wrappers -->
+  - **Router wrapper types.** A repository struct that holds one router in a
+    named field is read as a wrapper when its methods are proven, from their
+    own source, to forward to that router: prefix-stack groups
+    (`m.Group("/repos", func() {...}, reqToken())`), child groups, `Mount`,
+    `Any`, `Methods("GET, HEAD", ...)`, combos (`m.Combo("/x").Get(h).Post(h)`)
+    and `Use`-style methods. Files that only import the wrapper's package are
+    read too. A group method not proven to apply its middleware gives the new
+    gap `go-route-middleware-unproven`. Gitea: 7 → 1,634 endpoints and
+    1,027 → 7 Go gaps; against its generated Swagger document, API precision
+    0.94 and recall 0.96.
 - **Ruby endpoints from syntax trees, plus Grape and Sinatra.**
   - Rails routes follow ActionDispatch's scoping rules: `shallow`, `concern`,
     `with_options`, `constraints`, `draw`, loops over literal arrays and

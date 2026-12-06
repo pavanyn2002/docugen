@@ -93,8 +93,6 @@ does not read it.
 | Any | SQL migrations (DDL) | – | – | yes | – | – | own parser |
 | Any | GitHub Actions, Vercel and platform cron manifests | – | – | – | yes | – | config |
 
-<!-- TODO(integrator): go-wrappers -->
-
 ## How each language is read
 
 | Language | Method | Marked as |
@@ -210,9 +208,16 @@ not GraphQL, tRPC, WebSocket or gRPC entries.
   `go-route-group-unresolved` gap. These are gaps, or are listed without
   their mount prefix and marked unresolved:
   - routes whose path is built in a loop or at runtime;
-  - routes on a router the reader cannot follow: a repository wrapper type
-    such as Gitea's `web.Router`, a router kept in a map, or a struct served
-    from a hand-written `ServeHTTP`.
+  - routes on a router the reader cannot follow: a router kept in a map, a
+    struct served from a hand-written `ServeHTTP`, or a repository wrapper
+    type whose methods are not proven to forward to the router.
+
+  A repository type that wraps one router (Gitea's `web.Router`) is read when
+  its own source proves what each method does: verbs that pass their path to
+  the router, unchanged or behind a prefix field; prefix-stack or child
+  groups; `Mount`; `Use`-style methods; combos; constructors. A call of a
+  wrapper method that is not proven is a `go-route-group-unresolved` gap
+  naming the reason.
 
   A WebSocket upgrade is detected only in the handler's own body, not in a
   function it calls. GORM table names follow GORM's default pluralisation
@@ -220,7 +225,6 @@ not GraphQL, tRPC, WebSocket or gRPC entries.
   read. A cron schedule passed through a wrapper function or read from
   configuration is a gap. ent foreign-key columns and join tables derived
   from edges are not listed.
-  <!-- TODO(integrator): go-wrappers -->
 - **Django:** columns inherited from a base class outside the repository (for
   example `AbstractUser`) are not listed, and the page says so. DRF nested
   routers and `get_permissions()` are not followed.
