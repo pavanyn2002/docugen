@@ -81,6 +81,8 @@ export interface ExtractCacheOptions {
   readonly runStartedAt: number;
   /** Look up entries but never write them (`--dry-run`). */
   readonly readOnly?: boolean;
+  /** This docgen build's identity; defaults to {@link buildFingerprint} of the running build. Tests override it. */
+  readonly build?: string;
 }
 
 function sha256(text: string): string {
@@ -97,19 +99,26 @@ function canonical(value: unknown): string {
 
 let codeFingerprint: string | undefined;
 
-/**
- * Sizes and mtimes of every file of this docgen build (its compiled code or,
- * under the test runner, its sources) and its grammars. Cheap (a few hundred
- * stats, once per process) and enough to tell two builds of one version apart.
- */
+/** This docgen build's identity, computed once per process (see {@link buildFingerprint}). */
 function docgenCodeFingerprint(): string {
   if (codeFingerprint !== undefined) return codeFingerprint;
   const here = path.dirname(fileURLToPath(import.meta.url));
   // src/extract/cache or dist/extract/cache: the code directory is two up, the package three.
   const codeDir = path.resolve(here, '..', '..');
-  const packageDir = path.resolve(codeDir, '..');
+  const grammars = path.resolve(codeDir, '..', 'grammars');
+  codeFingerprint = buildFingerprint(ENGINE_VERSION, [codeDir, grammars], path.join(grammars, 'MANIFEST.json'));
+  return codeFingerprint;
+}
+
+/**
+ * Version, grammar MANIFEST digest, and the sizes and mtimes of every file of
+ * a docgen build (its compiled code or, under the test runner, its sources)
+ * and its vendored grammars. Cheap (one stat per file, once per process) and
+ * enough to tell two builds of one version apart.
+ */
+export function buildFingerprint(version: string, dirs: readonly string[], manifestFile: string): string {
   const lines: string[] = [];
-  for (const dir of [codeDir, path.join(packageDir, 'grammars')]) {
+  for (const dir of dirs) {
     let names: string[];
     try {
       names = fs.readdirSync(dir, { recursive: true, encoding: 'utf8' });
@@ -127,12 +136,11 @@ function docgenCodeFingerprint(): string {
   }
   let manifest = '';
   try {
-    manifest = fs.readFileSync(path.join(packageDir, 'grammars', 'MANIFEST.json'), 'utf8');
+    manifest = fs.readFileSync(manifestFile, 'utf8');
   } catch {
     manifest = '';
   }
-  codeFingerprint = sha256(`${ENGINE_VERSION}\n${sha256(manifest)}\n${lines.join('\n')}`);
-  return codeFingerprint;
+  return sha256(`${version}\n${sha256(manifest)}\n${lines.join('\n')}`);
 }
 
 export class ExtractCache {
@@ -159,7 +167,7 @@ export class ExtractCache {
             canonical({
               schema: EXTRACT_CACHE_SCHEMA_VERSION,
               engine: ENGINE_VERSION,
-              code: docgenCodeFingerprint(),
+              code: options.build ?? docgenCodeFingerprint(),
               config: canonical(options.config),
               workspaces: canonical(options.workspaces),
             }),

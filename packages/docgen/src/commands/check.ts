@@ -26,6 +26,8 @@ export interface CheckCommandOptions {
   readonly base?: string;
   readonly asOf?: string;
   readonly json?: boolean;
+  /** Reuse unchanged extractor results (`.docgen/cache/extract`). The CLI turns it on unless `--no-cache`. */
+  readonly cache?: boolean;
   readonly logger: Logger;
 }
 
@@ -51,6 +53,7 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
   const run = await runExtraction({
     config,
     logger: options.logger,
+    cache: options.cache === true ? 'read-write' : 'off',
     includeSymbols: (await loadFeatureRecords(config.root)).length > 0,
   });
   const expected = await computeExpectedFiles(run);

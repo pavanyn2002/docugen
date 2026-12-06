@@ -99,6 +99,23 @@ describe('glob emulation', () => {
   });
 });
 
+describe('reader imports', () => {
+  it('route every extractor and detector glob through the shared facade', async () => {
+    // A reader that imports fast-glob directly walks the tree again on every
+    // run and its walk is invisible to the extract cache's glob records.
+    const src = path.resolve(__dirname, '..', 'src');
+    const offenders: string[] = [];
+    for (const dir of ['extract', 'detect']) {
+      for (const file of await fs.readdir(path.join(src, dir), { recursive: true })) {
+        if (!file.endsWith('.ts')) continue;
+        const text = await fs.readFile(path.join(src, dir, file), 'utf8');
+        if (/from 'fast-glob'/.test(text)) offenders.push(`${dir}/${file}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+
 describe('RepoFiles', () => {
   it('answers globs inside a run exactly as fast-glob, and plain fast-glob outside one', async () => {
     const root = await makeRepo(TREE);
