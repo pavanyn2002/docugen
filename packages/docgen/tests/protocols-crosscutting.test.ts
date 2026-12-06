@@ -54,7 +54,9 @@ describe('diff rules for gRPC and realtime endpoints', () => {
 
   it('a changed streaming mode or protocol is breaking', () => {
     expect(impacts([chat], [{ ...chat, streaming: 'server' }])).toEqual(['breaking changed RPC /helloworld.Greeter/Chat streaming']);
-    expect(impacts([chat], [{ ...chat, streaming: undefined }])).toEqual(['breaking changed RPC /helloworld.Greeter/Chat streaming']);
+    const { streaming: _streaming, ...unary } = chat;
+    void _streaming;
+    expect(impacts([chat], [unary])).toEqual(['breaking changed RPC /helloworld.Greeter/Chat streaming']);
     expect(impacts([ws], [{ ...ws, protocol: 'websocket' }])).toEqual(['breaking changed WS /chat protocol']);
   });
 

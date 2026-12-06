@@ -24,6 +24,7 @@ import { extractTrpcEndpoints } from './trpc.js';
 import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
 import { applyGatewayPolicies } from '../gateway/index.js';
+import { extractJsRealtime } from './realtime-js.js';
 import { extractGrpc } from '../proto/index.js';
 import { buildGrpcEndpoints } from '../proto/endpoints.js';
 import { compareStrings } from '../../util/sort.js';
@@ -110,6 +111,15 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...result.gaps);
     }
 
+    // NestJS gateways, socket.io and plain WebSocket servers.
+    const realtime = await extractJsRealtime({ root: context.root, exclude, workspaces: workspaces.map((workspace) => workspace.dir) });
+    if (realtime.found) {
+      if (realtime.nest.entries.length > 0) detected.push('nestjs-websockets');
+      if (realtime.servers.entries.length > 0) detected.push('node-realtime');
+      entries.push(...withOwnership(realtime.nest.entries, 'nestjs', workspaces), ...withOwnership(realtime.servers.entries, 'realtime', workspaces));
+      gaps.push(...realtime.nest.gaps, ...realtime.servers.gaps);
+    }
+
     for (const [kind, extractOther] of [
       ['rails', extractRailsEndpoints],
       ['laravel', extractLaravelEndpoints],
@@ -194,7 +204,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
               'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails, Laravel or ' +
-              'Symfony route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
+              'Symfony route file, ASP.NET controller or minimal API, tRPC router, GraphQL schema, gRPC .proto service or WebSocket server was found.',
           ),
         ],
         Date.now() - startedAt,

@@ -88,7 +88,14 @@ function createAdapter(): Adapter {
           return;
         }
         const options = call.arguments.slice(1).map(unwrap).find(ts.isObjectLiteralExpression);
-        engine.addRoute(context, { methods: [verb], path: routePath, ...routeOptions(options, module) });
+        // `fastify.get('/ws', { websocket: true }, handler)` (@fastify/websocket) upgrades the connection.
+        const websocket = verb === 'GET' && options !== undefined && objectProperty(options, 'websocket')?.kind === ts.SyntaxKind.TrueKeyword;
+        engine.addRoute(context, {
+          methods: [websocket ? 'WS' : verb],
+          path: routePath,
+          ...routeOptions(options, module),
+          ...(websocket ? { protocol: 'websocket' as const } : {}),
+        });
         return;
       }
 
