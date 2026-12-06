@@ -186,7 +186,15 @@ describe('stack detection', () => {
     const report = await detect(path.join(FIXTURES, 'unsupported-stack'));
 
     expect(report.technologies.map((tech) => tech.id)).toContain('rails');
-    expect(report.unsupported.map((tech) => tech.id)).toContain('sinatra');
+    // Sinatra is read now (2.0), so the fixture names Hanami, which is still not.
+    expect(report.unsupported.map((tech) => tech.id)).toContain('hanami');
+  });
+
+  it('lists Sinatra and Grape as documented, not as unsupported', async () => {
+    const report = await detect(await makeRepo({ Gemfile: "gem 'sinatra'\ngem 'grape'\n" }));
+    expect(report.unsupported.map((tech) => tech.id)).toEqual([]);
+    expect(report.technologies.find((tech) => tech.id === 'sinatra')?.covers).toEqual(['endpoints']);
+    expect(report.technologies.find((tech) => tech.id === 'grape')?.covers).toEqual(['endpoints']);
   });
 
   // "docgen cannot document PostgreSQL" is a meaningless warning that would
