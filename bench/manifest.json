@@ -116,6 +116,36 @@
           "minimum": { "tables.recall": 1, "columns.precision": 1, "columns.recall": 1 }
         }
       ]
+    },
+    {
+      "name": "jellyfin",
+      "url": "https://github.com/jellyfin/jellyfin.git",
+      "commit": "4acaa56026f3d2cd18452751e0e776f936186d77",
+      "stack": "ASP.NET Core, EF Core",
+      "checks": [
+        {
+          "kind": "efcore-snapshot-columns",
+          "truth": ["efcore_snapshot_columns.py", "src/Jellyfin.Database/Jellyfin.Database.Providers.Sqlite/Migrations/JellyfinDbModelSnapshot.cs"],
+          "measure": ["columns"],
+          "$comment": "Truth is the model snapshot EF Core writes with each migration, read as text. Table recall is below 1 because HomeSection has no DbSet: EF Core finds it through the DisplayPreferences.HomeSections navigation, which docgen does not follow. Every column of the 30 tables docgen finds matches the snapshot.",
+          "minimum": { "tables.recall": 0.96, "columns.precision": 1, "columns.recall": 0.98 }
+        }
+      ]
+    },
+    {
+      "name": "bitwarden-server",
+      "url": "https://github.com/bitwarden/server.git",
+      "commit": "c297c41ca1cc8ece6168c10f144e53cee1f3b5d0",
+      "stack": "ASP.NET Core, EF Core",
+      "checks": [
+        {
+          "kind": "efcore-snapshot-columns",
+          "truth": ["efcore_snapshot_columns.py", "util/SqliteMigrations/Migrations/DatabaseContextModelSnapshot.cs"],
+          "measure": ["columns"],
+          "$comment": "Truth is the Sqlite provider's model snapshot, read as text. Below 1 for two known limitations, both reported as gaps or absent rather than guessed: AccessPolicy is a table-per-hierarchy base whose six columns come from its derived policy types (docgen reports efcore-inheritance-not-expanded), and ProjectSecret is the join table of a many-to-many relation with no entity class.",
+          "minimum": { "tables.recall": 0.98, "columns.precision": 1, "columns.recall": 0.98 }
+        }
+      ]
     }
   ]
 }
