@@ -22,6 +22,7 @@ import { extractAspNetEndpoints } from './aspnet.js';
 import { extractTrpcEndpoints } from './trpc.js';
 import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
+import { applyGatewayPolicies } from '../gateway/index.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { findWorkspaces } from '../../detect/workspaces.js';
@@ -184,12 +185,15 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     }
 
     const { deduped, duplicateGaps } = resolveDuplicates(entries);
+    // Guards applied by gateways and proxies in front of the code (src/extract/gateway).
+    const gateway = await applyGatewayPolicies({ root: context.root, exclude, config: context.config, entries: deduped, workspaces: workspaces.map((workspace) => workspace.dir) });
+    detected.push(...gateway.detected);
 
     // Code first, spec second — the spec annotates, it never overrides.
     const crossCheck = await crossCheckAgainstSpec({
       root: context.root,
       exclude,
-      entries: deduped,
+      entries: gateway.entries,
       workspaces,
       expressOwnership: express.sourceOwnership,
     });
@@ -206,7 +210,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
           compareStrings(a.path, b.path) || compareStrings(a.method, b.method) ||
           compareStrings(a.id, b.id),
       ),
-      gaps: [...gaps, ...duplicateGaps, ...crossCheck.gaps].sort(
+      gaps: [...gaps, ...duplicateGaps, ...gateway.gaps, ...crossCheck.gaps].sort(
         (a, b) =>
           compareStrings(a.kind, b.kind) ||
           compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
@@ -216,6 +220,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       ),
       skips,
       ...(crossCheck.summary === undefined ? {} : { openapi: crossCheck.summary }),
+      ...(gateway.summary.length === 0 ? {} : { gateways: gateway.summary }),
       durationMs: Date.now() - startedAt,
     };
   },

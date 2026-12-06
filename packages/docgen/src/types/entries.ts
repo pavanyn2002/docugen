@@ -200,8 +200,27 @@ export interface OpenApiCrossCheckSummary {
   readonly documentsParsed: number;
 }
 
+/**
+ * One API gateway or reverse proxy configuration file the endpoints extractor
+ * read, and what it applied. Guards themselves are on each endpoint's
+ * `middleware`, labelled `<guard> (gateway: <kind>)`.
+ */
+export interface GatewayPolicySummary {
+  readonly file: string;
+  /** `kong`, `nginx`, `traefik`, `ingress-nginx`, `gateway-api`, `envoy`, `istio`, `aws-apigateway`, `azure-apim`, `config`, ... */
+  readonly kind: string;
+  /** Routes (locations, rules, events) read from the file. */
+  readonly routes: number;
+  /** Distinct guard labels from this file attached to endpoints, sorted. */
+  readonly guards: readonly string[];
+  /** Endpoints that received at least one guard from this file. */
+  readonly endpoints: number;
+}
+
 export interface EndpointsResult extends ExtractResult<EndpointEntry> {
   readonly openapi?: OpenApiCrossCheckSummary;
+  /** Gateway and proxy configuration read; absent when the repository has none. */
+  readonly gateways?: readonly GatewayPolicySummary[];
 }
 
 // ── schema ───────────────────────────────────────────────────────────────────
