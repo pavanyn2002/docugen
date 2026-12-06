@@ -60,9 +60,18 @@ function extract(dir) {
   return { snapshot, seconds };
 }
 
-function truth(check, dir) {
+/** Truth scripts whose first argument is a spec file rather than the repository. */
+const SPEC_SCRIPTS = new Set(['openapi_operations.py', 'openapi_yaml_operations.py']);
+
+/**
+ * A check's truth may live in another repository (`truthRepository`: a
+ * project's separately published API documentation); it is checked out
+ * beside the target the same way and only read.
+ */
+function truth(check, dir, repo) {
   const [script, ...rest] = check.truth;
-  const argv = ['-I', path.join(here, 'truth', script), ...(script === 'openapi_operations.py' ? [path.join(dir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
+  const specDir = check.truthRepository === undefined ? dir : checkout({ name: `${repo.name}-truth`, ...check.truthRepository });
+  const argv = ['-I', path.join(here, 'truth', script), ...(SPEC_SCRIPTS.has(script) ? [path.join(specDir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
   return JSON.parse(run('python3', argv, here));
 }
 
@@ -150,7 +159,7 @@ for (const repo of manifest.repositories) {
   const { snapshot, seconds } = extract(dir);
   log(`  extracted in ${seconds.toFixed(1)}s`);
   for (const check of repo.checks) {
-    const expected = truth(check, dir);
+    const expected = truth(check, dir, repo);
     const measured = check.kind === 'sqlalchemy-columns'
       ? measureColumns(snapshot, expected)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
