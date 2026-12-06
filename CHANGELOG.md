@@ -160,8 +160,8 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
   - ASP.NET SignalR hubs: `MapHub<T>` is a `WS` row and each public hub method
     is an `EVENT` at `/hub#Method`.
   - ASP.NET gRPC services: `MapGrpcService<T>` gives one `RPC` per method at
-    `/<package>.<Service>/<Method>`, with `streaming`. grpc-dotnet: 5 → 118
-    endpoints.
+    `/<package>.<Service>/<Method>`, with `streaming`, reconciled with the
+    `.proto` contract (see Changed). grpc-dotnet: 5 → 128 endpoints.
   - Go WebSocket upgrades (gorilla/websocket, nhooyr / coder, Fiber, x/net) in
     the handler's own body.
   - Spring STOMP `@MessageMapping` / `@SubscribeMapping` (`EVENT`, protocol
@@ -170,8 +170,61 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
   - Rails ActionCable: the mount is a `WS` row and each public channel action
     is an `EVENT` at `<mount>#Channel.action`. `reject_unauthorized_connection`
     and `reject` are shown as guards.
-
-  <!-- TODO(integrator): protocols -->
+- **gRPC contracts and servers in every language.**
+  - **`.proto` files** (proto2, proto3, editions) are read by a hand-written
+    parser. Each rpc is an `RPC` endpoint at `/<package>.<Service>/<Method>`
+    with `streaming` (`client`, `server`, `bidi`) and request and response
+    shapes of kind `protobuf` with their fields: `optional` and oneof fields
+    are optional, `repeated` and map fields are lists.
+  - **`google.api.http` transcoding** gives plain HTTP endpoints (get, put,
+    post, delete, patch, `custom`, `additional_bindings` in both forms). The
+    path template is kept verbatim (`/v1/{name=people/*}`).
+  - **Server registrations** tie each service to its handlers and
+    interceptors: Go `Register<X>Server` / `RegisterService` with
+    `grpc.NewServer` interceptors; grpc-js `addService`; NestJS
+    `@GrpcMethod` / `@GrpcStreamMethod` with `@UseGuards`; Python
+    `add_<X>Servicer_to_server` with `grpc.server(interceptors=...)`;
+    Java / Kotlin `<X>ImplBase` subclasses with `@GrpcService`.
+  - **Every declared rpc is listed.** One with no implementation is shown as
+    _declared only_, with `grpc-service-not-implemented`,
+    `grpc-method-not-implemented` or, for a contracts-only repository,
+    `grpc-contract-only`.
+  - Vendored, test and Google include `.proto` files are parsed so messages
+    resolve, but their services are listed only when the repository
+    implements them.
+  - Servers are looked for only when the repository has a `.proto` file or a
+    manifest declares a gRPC library.
+  - Measured on grpc-ecosystem/grpc-gateway: 121 of 121 rpcs (precision 1,
+    recall 1) and 134 of 138 HTTP bindings against its committed
+    protoc-gen-openapiv2 files (precision 1, recall 0.97).
+- **WebSocket and realtime endpoints in JavaScript, TypeScript and Python.**
+  `WS` connection rows and `EVENT` rows at `<connection>#<event>`:
+  - NestJS `@WebSocketGateway` / `@SubscribeMessage` (socket.io by default,
+    ws when the workspace installs `WsAdapter`); socket.io namespaces,
+    `io.use` / `socket.use` middleware and events, including handlers in
+    functions the socket is passed to; `ws` servers (`verifyClient` is a
+    guard); uWebSockets.js, express-ws, Fastify `{ websocket: true }` and Hono
+    `upgradeWebSocket` routes.
+  - FastAPI websocket routes through the same prefix and dependency machinery
+    as HTTP routes; Starlette `WebSocketRoute` in `Mount`; Django Channels
+    `ProtocolTypeRouter`, with middleware stacks such as
+    `AuthMiddlewareStack` shown as guards; python-socketio and Flask-SocketIO.
+- **`api.md` has "gRPC services" and "WebSocket and realtime" sections.** The
+  `Endpoints` table covers HTTP only. The snapshot records `protocol` and
+  `streaming` only when present, so snapshots of HTTP-only repositories are
+  unchanged.
+- **`docgen diff` and `docgen traffic` know the new methods.** A removed RPC,
+  WS or EVENT is breaking, an added one additive, and a protocol or streaming
+  change breaking. Traffic matches a gRPC `POST /pkg.Svc/Method` to its RPC
+  and a WebSocket upgrade to its WS row, and never reports EVENT rows as
+  unreached.
+- **New gaps for what cannot be read:** `proto-syntax-error`,
+  `grpc-registration-unmatched`, `grpc-service-ambiguous`,
+  `proto-service-copies-differ`, `grpc-service-config-not-read`,
+  `grpc-method-name-computed`, `realtime-event-name-computed`,
+  `realtime-path-computed`, `realtime-path-unresolved` (ws with `noServer`),
+  `realtime-mount-unresolved`, `channels-routes-unresolved` and
+  `channels-routes-not-mounted`.
 - **Schema readers from syntax trees.**
   - JPA flattens `@Embedded` / `@EmbeddedId` values into the owning table. It
     lists join tables (`@ManyToMany`, `@JoinTable`, unidirectional
@@ -239,6 +292,14 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
   is `info` too.
 - **`docgen index` on large Python repositories** holds one syntax tree at a
   time instead of all of them, and is faster (netbox: 59 s → 35 s).
+- **ASP.NET gRPC rows are reconciled with the `.proto` contract.** There is one
+  entry per rpc: the contract decides the path, streaming mode and shapes
+  (now named by their full proto name, `greet.HelloRequest`), and the ASP.NET
+  reader supplies the application, handler and guards. Services of the same
+  name are told apart by `option csharp_namespace`, which fixes grpc-dotnet
+  listing `/Counter/IncrementCount` twice: it is now
+  `/count.Counter/IncrementCount` and `/singleton_count.Counter/IncrementCount`.
+  In `docgen diff`, a shape that gains or drops a package qualifier is `info`.
 
 <!-- TODO(integrator): performance -->
 

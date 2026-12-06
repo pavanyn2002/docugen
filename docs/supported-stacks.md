@@ -17,7 +17,7 @@ Upgrading from 1.x? See [Upgrading to 2.0](upgrading-to-2.md).
 | **Screens** (`routes.md`) | Next.js App Router and Pages Router, React Router |
 | **API endpoints** (`api.md`) | **JavaScript / TypeScript:** Express, Fastify, Koa, Hono, NestJS, Next.js route handlers and Pages API, Vercel functions. **Python:** FastAPI, Flask, Django urlconfs, Django REST Framework routers and generic views. **Java / Kotlin:** Spring MVC and WebFlux controllers, Spring functional routes (`RouterFunctions`, `router { }`, `coRouter { }`), JAX-RS resources (Jersey, RESTEasy, Quarkus), Micronaut controllers, Ktor routing. **Go:** Gin, Echo, Fiber, chi, gorilla/mux, httprouter, `net/http` (including Go 1.22 method patterns). **Ruby:** Rails routes and engines, Grape, Sinatra. **PHP:** Laravel routes, Symfony routes (`#[Route]`, `@Route`, YAML / XML / PHP route files). **C#:** ASP.NET Core controllers (attribute and conventional routes) and minimal APIs. Plus a cross-check against any OpenAPI or Swagger file. |
 | **API operations** (`api.md`, method `QUERY` / `MUTATION` / `SUBSCRIPTION`) | **tRPC:** router trees across files, `mergeRouters`, procedures declared in their own file; guards from the procedure builder (`protectedProcedure`) and `.use(...)`. **GraphQL:** schema files (`.graphql`, `.gql`, `.graphqls` incl. gqlgen) and `gql` template literals; NestJS / type-graphql code-first resolvers; Strawberry (incl. strawberry-django) and Graphene. Guards from directives, `@UseGuards` / `@Authorized`, `permission_classes`, and resolver decorators. |
-| **Persistent connections and RPC** (`api.md`, method `WS` / `EVENT` / `RPC`) | **C#:** SignalR hubs and their methods, gRPC services (ASP.NET Core). **Go:** WebSocket upgrades. **Java / Kotlin:** STOMP `@MessageMapping` / `@SubscribeMapping`, Spring WebSocket handlers, `@ServerEndpoint`, Ktor `webSocket`. **Ruby:** ActionCable mounts and channel actions. <!-- TODO(integrator): protocols --> |
+| **Persistent connections and RPC** (`api.md`, method `WS` / `EVENT` / `RPC`) | **C#:** SignalR hubs and their methods, gRPC services (ASP.NET Core). **Go:** WebSocket upgrades. **Java / Kotlin:** STOMP `@MessageMapping` / `@SubscribeMapping`, Spring WebSocket handlers, `@ServerEndpoint`, Ktor `webSocket`. **Ruby:** ActionCable mounts and channel actions. **gRPC (any language):** `.proto` services, with `google.api.http` transcoding to HTTP routes, and the Go, Node (grpc-js, NestJS), Python, Java, Kotlin and C# servers that implement them. **JavaScript / TypeScript:** NestJS gateways, socket.io, `ws`, uWebSockets.js, express-ws, Fastify and Hono websocket routes. **Python:** FastAPI and Starlette websockets, Django Channels, python-socketio and Flask-SocketIO. |
 | **Database schema** (`schema.md`) | Prisma, Drizzle, Knex migrations, MikroORM, Mongoose, TypeORM, Sequelize, SQL migrations (DDL), Django models, SQLAlchemy (declarative, 2.0 typed, Flask-SQLAlchemy, Core `Table`), SQLModel, JPA / Hibernate and Room entities, GORM structs, ent schemas, Rails `db/schema.rb` and `db/structure.sql`, Laravel migrations, Doctrine ORM entities, EF Core |
 | **Background jobs** (`jobs.md`) | BullMQ, Bull, Agenda, node-cron, node-schedule, AMQP consumers, Celery tasks and beat schedules, RQ, APScheduler, Spring `@Scheduled` and Kafka / RabbitMQ / JMS / SQS listeners, Quarkus `@Scheduled`, Quartz (Java / Kotlin), robfig/cron and go-co-op/gocron, Rails Active Job / Sidekiq, `whenever`, sidekiq-cron / sidekiq-scheduler and Solid Queue schedules, Laravel queued jobs and scheduler, Symfony Messenger handlers and Scheduler tasks, .NET hosted services, Hangfire and Quartz.NET, GitHub Actions schedules, Vercel and platform cron manifests |
 | **Configuration** (`config.md`) | Environment variables read from JavaScript, TypeScript and Python source, and declared in `.env.example`-style files (names only, never values) |
@@ -62,35 +62,37 @@ does not read it.
 
 | Language | Framework or library | Endpoints | Guards | Schema | Jobs | Persistent connections, RPC | Read as |
 |---|---|---|---|---|---|---|---|
-| JS / TS | Express | yes | route and `use()` middleware | – | – | <!-- TODO(integrator): protocols --> – | ast |
-| JS / TS | Fastify, Koa, Hono | yes | hooks, middleware | – | – | – | ast |
-| JS / TS | NestJS | yes | guards, global guards, `SetMetadata` decorators | – | – | – | ast |
+| JS / TS | Express | yes | route and `use()` middleware | – | – | express-ws | ast |
+| JS / TS | Fastify, Koa, Hono | yes | hooks, middleware | – | – | Fastify and Hono websocket routes | ast |
+| JS / TS | NestJS | yes | guards, global guards, `SetMetadata` decorators | – | – | gateways (socket.io, ws), gRPC `@GrpcMethod` | ast |
+| JS / TS | socket.io, ws, uWebSockets.js, grpc-js | – | `io.use` / `socket.use`, `verifyClient`, gRPC interceptors | – | – | yes | ast |
 | JS / TS | Next.js, Vercel functions | route handlers, Pages API, functions; screens in `routes.md` | `middleware.ts` matchers | – | – | – | ast |
 | JS / TS | tRPC, GraphQL (SDL, `gql`, NestJS / type-graphql) | operations | procedure builders, directives, `@UseGuards` / `@Authorized` | – | – | – | ast |
 | JS / TS | Prisma, Drizzle, Knex, TypeORM, MikroORM, Sequelize, Mongoose | – | – | yes | – | – | ast (Prisma: own parser) |
 | JS / TS | BullMQ, Bull, Agenda, node-cron, node-schedule, AMQP | – | – | – | yes | – | ast |
-| Python | FastAPI | yes | `dependencies=`, proven `Depends` | – | – | – | regex |
+| Python | FastAPI, Starlette | yes | `dependencies=`, proven `Depends` | – | – | websocket routes | regex |
 | Python | Flask | yes | decorators | – | – | – | regex |
-| Python | Django, DRF | yes | `permission_classes`, `@login_required`-style decorators, mixins | Django models | – | – | regex (`@api_view` decorators from the syntax tree) |
+| Python | Django, DRF | yes | `permission_classes`, `@login_required`-style decorators, mixins | Django models | – | Django Channels | regex (`@api_view` decorators from the syntax tree) |
+| Python | python-socketio, Flask-SocketIO, grpcio | – | gRPC interceptors | – | – | yes | regex |
 | Python | SQLAlchemy, SQLModel | – | – | yes | – | – | regex |
 | Python | Strawberry, Graphene | operations | `permission_classes`, resolver decorators | – | – | – | regex |
 | Python | Celery, RQ, APScheduler | – | – | – | yes | – | regex |
-| Java / Kotlin | Spring MVC, WebFlux, functional routes | yes | method-security annotations, Spring Security rules | JPA / Hibernate, Room | `@Scheduled`, Kafka / Rabbit / JMS / SQS listeners, Quartz | STOMP, WebSocket handlers | ast |
+| Java / Kotlin | Spring MVC, WebFlux, functional routes | yes | method-security annotations, Spring Security rules | JPA / Hibernate, Room | `@Scheduled`, Kafka / Rabbit / JMS / SQS listeners, Quartz | STOMP, WebSocket handlers, gRPC (`ImplBase`, `@GrpcService`) | ast |
 | Java / Kotlin | JAX-RS (Jersey, RESTEasy, Quarkus) | yes | role annotations, `@Authenticated` | JPA, Panache | Quarkus `@Scheduled` | `@ServerEndpoint` | ast |
 | Java / Kotlin | Micronaut | yes | `@Secured` | JPA | – | – | ast |
 | Kotlin | Ktor | yes | `authenticate { }`, wrapping blocks | – | – | `webSocket` | ast |
-| Go | Gin, Echo, Fiber, chi, gorilla/mux, httprouter, `net/http` | yes | `Use` chains, handler wrappers | GORM, ent | robfig/cron, gocron | WebSocket upgrades | ast |
+| Go | Gin, Echo, Fiber, chi, gorilla/mux, httprouter, `net/http` | yes | `Use` chains, handler wrappers | GORM, ent | robfig/cron, gocron | WebSocket upgrades, gRPC servers | ast |
 | Ruby | Rails | yes, engines included | `before_action` chains, Pundit, CanCanCan, Devise `authenticate` | `db/schema.rb`, `db/structure.sql` (SQL reader) | Active Job, Sidekiq, `whenever` (ast); sidekiq-cron / sidekiq-scheduler and Solid Queue YAML | ActionCable | ast |
 | Ruby | Grape, Sinatra | yes | `before` filters, `http_basic` / `auth` | – | – | – | ast |
 | PHP | Laravel | yes | route and controller middleware | migrations | queued jobs, scheduler | – | ast |
 | PHP | Symfony | yes | `#[IsGranted]`, `#[Security]`, `security.yaml` | Doctrine ORM | Messenger, Scheduler | – | ast |
 | C# | ASP.NET Core | yes | `[Authorize]`, policies, fallback policy | EF Core | hosted services, Hangfire, Quartz.NET | SignalR, gRPC | ast |
 | Any | OpenAPI / Swagger files | cross-check only | – | – | – | – | own parser |
+| Any | gRPC `.proto` contracts | `google.api.http` routes | – | – | – | RPC per rpc, with streaming and message fields | own parser |
 | Any | Gateway and proxy configuration | – | yes | – | – | – | own parsers |
 | Any | SQL migrations (DDL) | – | – | yes | – | – | own parser |
 | Any | GitHub Actions, Vercel and platform cron manifests | – | – | – | yes | – | config |
 
-<!-- TODO(integrator): protocols -->
 <!-- TODO(integrator): go-wrappers -->
 
 ## How each language is read
@@ -101,6 +103,9 @@ does not read it.
 | Java, Kotlin, Go, Ruby, PHP, C# (endpoints, schema and jobs) | A tree-sitter syntax tree (grammars vendored as WebAssembly) | `ast`, high certainty |
 | Rails `db/schema.rb` | The Ruby syntax tree | `schema`, high certainty |
 | Prisma, SQL, OpenAPI | A dedicated parser for the format | high certainty |
+| gRPC `.proto` contracts | A hand-written parser; a syntax error is a `proto-syntax-error` gap at its line and parsing resumes | `ast`, high certainty |
+| gRPC server registrations | Go, Python, Java and Kotlin: matched at text level with comments and strings blanked; grpc-js and NestJS: the TypeScript syntax tree; C#: the ASP.NET syntax-tree reader. The row itself comes from the `.proto` contract | `ast`, high certainty (the contract) |
+| Python realtime (FastAPI / Starlette websockets, Channels, socket.io) | Pattern matching, like the other Python readers | `regex`, shown as `~heuristic` |
 | Job schedules in YAML (sidekiq-cron, sidekiq-scheduler, Solid Queue) and platform cron manifests | Read as configuration | `config` |
 | Python (endpoints, models, jobs, Strawberry / Graphene) | Pattern matching over comment-stripped source | `regex`, low certainty, shown as `~heuristic` |
 
@@ -373,7 +378,7 @@ Endpoints, 1.x reader → 2.0 reader:
 | Repository | Stack | Endpoints | What changed |
 |---|---|---|---|
 | bitwarden/server | ASP.NET Core | 750 → 810 | 57 conventional routes, 2 SignalR hubs; 460 guards gain the policy's requirements |
-| grpc/grpc-dotnet | ASP.NET Core gRPC | 5 → 118 | 113 RPCs, previously 60 gaps |
+| grpc/grpc-dotnet | ASP.NET Core gRPC | 5 → 128 | 121 RPCs (8 declared only), 2 transcoded HTTP routes, previously 60 gaps |
 | jellyfin/jellyfin | ASP.NET Core | 428 → 428 | 218 response shapes added |
 | knadh/listmonk | Echo | 140 → 192 | 52 `path.Join` admin routes, previously gaps |
 | photoprism/photoprism | Gin | 187 → 202 | 169 routes resolved under `/api/v1` |
