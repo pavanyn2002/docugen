@@ -197,8 +197,16 @@ function compareEndpoint(out: SemanticChange[], key: string, before: EndpointFac
   }
   for (const field of ['request', 'response'] as const) {
     if (before[field] === after[field]) continue;
-    push(out, 'endpoint', 'changed', key, 'breaking',
-      `${key} ${field} shape changed from ${before[field] ?? '(undeclared)'} to ${after[field] ?? '(undeclared)'}.`,
+    // A shape that becomes visible, or stops being visible, says what docgen can
+    // read, not that the contract changed: a newer reader names the DTO it could
+    // not see before. Only one named shape replacing another is a contract change.
+    const visibilityOnly = before[field] === undefined || after[field] === undefined;
+    push(out, 'endpoint', 'changed', key, visibilityOnly ? 'info' : 'breaking',
+      before[field] === undefined
+        ? `${key} ${field} shape is now known: ${after[field]}.`
+        : after[field] === undefined
+          ? `${key} ${field} shape ${before[field]} can no longer be read statically.`
+          : `${key} ${field} shape changed from ${before[field]} to ${after[field]}.`,
       { field, before: before[field] ?? '', after: after[field] ?? '' });
   }
   if (before.resolved !== after.resolved) {
