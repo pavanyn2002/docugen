@@ -100,6 +100,21 @@
           "minimum": { "tables.recall": 0.96, "columns.precision": 1, "columns.recall": 0.98 }
         }
       ]
+    },
+    {
+      "name": "bitwarden-server",
+      "url": "https://github.com/bitwarden/server.git",
+      "commit": "c297c41ca1cc8ece6168c10f144e53cee1f3b5d0",
+      "stack": "ASP.NET Core, EF Core",
+      "checks": [
+        {
+          "kind": "efcore-snapshot-columns",
+          "truth": ["efcore_snapshot_columns.py", "util/SqliteMigrations/Migrations/DatabaseContextModelSnapshot.cs"],
+          "measure": ["columns"],
+          "$comment": "Truth is the Sqlite provider's model snapshot, read as text. Below 1 for two known limitations, both reported as gaps or absent rather than guessed: AccessPolicy is a table-per-hierarchy base whose six columns come from its derived policy types (docgen reports efcore-inheritance-not-expanded), and ProjectSecret is the join table of a many-to-many relation with no entity class.",
+          "minimum": { "tables.recall": 0.98, "columns.precision": 1, "columns.recall": 0.98 }
+        }
+      ]
     }
   ]
 }
