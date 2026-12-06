@@ -1,21 +1,31 @@
 import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import v8 from 'node:v8';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry } from '../../types/entries.js';
+import { loadGrammar } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
-import { CSHARP_IGNORE_GLOBS, readCSharpSource } from '../csharp-source.js';
-import { analyseControllers, sharedConstants } from './aspnet-controllers.js';
+import { CSHARP_IGNORE_GLOBS } from '../csharp-source.js';
+import { isAuthorizationLabel, readAuthorization } from './aspnet-auth.js';
+import { analyseControllers } from './aspnet-controllers.js';
 import { analyseMinimalApis } from './aspnet-minimal.js';
+import { buildModel } from './aspnet-model.js';
+import type { Model, ProtoFile } from './aspnet-model.js';
+import { isHub } from './aspnet-signalr.js';
+import { readCsFile } from './aspnet-syntax.js';
+import type { CsExpr, CsFile, CsFunction, CsType } from './aspnet-syntax.js';
+import { visitExpressions, visitStatementExpressions } from './aspnet-values.js';
 
 /**
- * ASP.NET Core endpoints: attribute-routed controllers and minimal APIs.
+ * ASP.NET Core endpoints: controllers, minimal APIs, SignalR hubs and gRPC
+ * services, read from C# syntax trees (`ast`, high certainty).
  *
- * There is no C# parser here (see csharp-source.ts), so every entry is `regex`
- * / low certainty. The two styles are read by separate modules because they
- * share nothing but the route-template syntax: a controller's URL comes from
- * attributes on a class hierarchy (aspnet-controllers.ts), a minimal API's from
+ * Each relevant file is parsed once into a plain-data model
+ * (aspnet-syntax.ts). Controllers take their URLs from attributes on a class
+ * hierarchy (aspnet-controllers.ts) or from conventional patterns
+ * (aspnet-conventional.ts); minimal APIs, hubs and gRPC services from
  * following route builders through the program (aspnet-minimal.ts).
  *
  * Test projects and build output are never read. A test project routinely
@@ -30,30 +40,68 @@ export interface AspNetResult {
 
 const EMPTY: AspNetResult = { found: false, entries: [], gaps: [] };
 
-/** Cheap pre-filter: a file with none of these cannot contribute an endpoint or a route constant. */
+/**
+ * Cheap pre-filter: a file with none of these cannot contribute an endpoint,
+ * a route constant, a hub or gRPC service, or the configuration the readers use.
+ */
 const RELEVANT =
-  /\[\s*(?:Http[A-Z]|Route\b|ApiController\b|AcceptVerbs\b|Authorize\b|AllowAnonymous\b)|\.\s*Map[A-Z]\w*\s*[<(]|\bUseEndpoints\b|\bconst\s+string\b|\bICarterModule\b|\bEndpoint(?:WithoutRequest)?\s*<|:\s*[\w.]*Controller(?:Base)?\b|\b(?:IEndpointRouteBuilder|RouteGroupBuilder|WebApplication)\b/;
+  /\[\s*(?:Http[A-Z]|Route\b|ApiController\b|AcceptVerbs\b|Authorize\b|AllowAnonymous\b|Area\b|ApiExplorerSettings\b)|\.\s*Map[A-Z]\w*\s*[<(]|\bUse(?:Endpoints|Mvc)\b|\bconst\s+string\b|\bstatic\s+readonly\s+string\b|\bICarterModule\b|\bEndpoint(?:WithoutRequest)?\s*<|:\s*[\w.]*Controller(?:Base)?\b|\b(?:IEndpointRouteBuilder|RouteGroupBuilder|WebApplication|IApplicationBuilder)\b|:\s*(?:[\w.]*\.)?Hub\b|:\s*[\w.]+\.\w+Base\b|\bAddAuthorization|\bFallbackPolicy\b|\b(?:Try)?Add(?:Keyed)?(?:Scoped|Transient|Singleton)\s*</;
 
-/** Analyse C# sources already in memory: repo-relative path → contents. */
+/**
+ * Load the C# grammar; {@link analyseAspNetSources} needs it loaded.
+ *
+ * The c_sharp grammar is a 7 MB WebAssembly module whose lexer is one very
+ * large function. V8 optimises hot WebAssembly functions in the background,
+ * and optimising that one takes a large compiler-zone allocation outside the
+ * JavaScript heap. On a machine short of memory the allocation fails and the
+ * process dies ("Fatal process out of memory: Zone"); measured on jellyfin
+ * under memory pressure: 3 crashes in 5 runs without this flag, none in 12
+ * with it. Keeping WebAssembly on the baseline compiler costs nothing
+ * measurable here (jellyfin: 9 to 12 s either way). The flag is process-wide
+ * and only affects WebAssembly.
+ */
+export function loadAspNetGrammar(): Promise<void> {
+  v8.setFlagsFromString('--liftoff-only');
+  return loadGrammar('c_sharp');
+}
+
+/**
+ * Analyse sources already in memory: repo-relative path → contents. `.cs`
+ * files are read, `.proto` files give gRPC packages, and `.csproj` paths mark
+ * project directories (their contents are not needed). The C# grammar must be
+ * loaded first ({@link loadAspNetGrammar}).
+ */
 export function analyseAspNetSources(files: ReadonlyMap<string, string>): AspNetResult {
-  const sources = [...files]
-    .filter(([, contents]) => RELEVANT.test(contents))
-    .sort(([a], [b]) => compareStrings(a, b))
-    .map(([file, contents]) => readCSharpSource(file, contents));
-  if (sources.length === 0) return EMPTY;
+  const sorted = [...files].sort(([a], [b]) => compareStrings(a, b));
+  const sources = sorted.filter(([file]) => file.endsWith('.cs'));
+  const relevant = sources.filter(([, contents]) => RELEVANT.test(contents));
+  if (relevant.length === 0) return EMPTY;
+  const parsed = withMappedClasses(relevant.map(([file, contents]) => readCsFile(file, contents)), sources);
+  const protos: ProtoFile[] = sorted.filter(([file]) => file.endsWith('.proto')).map(([file, text]) => ({ file, text }));
+  const projects = sorted.filter(([file]) => file.endsWith('.csproj')).map(([file]) => path.posix.dirname(file)).map((dir) => (dir === '.' ? '' : dir));
 
-  const constants = sharedConstants(sources);
-  const controllers = analyseControllers(sources, constants);
-  const minimal = analyseMinimalApis(sources, constants);
+  const model = buildModel(parsed, projects, protos);
+  const functions = parsed.flatMap((file) => file.functions);
+  const auth = readAuthorization(model, functions);
+  const minimal = analyseMinimalApis(model, functions, auth, registeredServices(functions));
+  const controllers = analyseControllers(model, auth, { conventional: minimal.conventional, conventions: minimal.controllerConventions });
 
-  const entries = [...controllers.entries, ...minimal.entries].sort(
-    (a, b) =>
-      compareStrings(a.path, b.path) ||
-      compareStrings(a.method, b.method) ||
-      compareStrings(a.source.file, b.source.file) ||
-      (a.source.line ?? 0) - (b.source.line ?? 0),
-  );
-  const gaps = [...controllers.gaps, ...minimal.gaps].sort(
+  const authorized = new Set(minimal.authorizedProjects);
+  const entries = [...controllers.entries, ...minimal.entries]
+    .map((entry) => withFallback(entry, auth.fallbackFor(entry.source.file, authorized)))
+    .sort(
+      (a, b) =>
+        compareStrings(a.path, b.path) ||
+        compareStrings(a.method, b.method) ||
+        compareStrings(a.source.file, b.source.file) ||
+        (a.source.line ?? 0) - (b.source.line ?? 0),
+    );
+  const gaps = [
+    ...controllers.gaps,
+    ...minimal.gaps,
+    ...unmappedClasses(model, parsed, minimal.mappedTypes),
+    ...parsed.flatMap((file) => (file.syntaxGap === undefined ? [] : [file.syntaxGap])),
+  ].sort(
     (a, b) =>
       compareStrings(a.kind, b.kind) ||
       compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
@@ -63,12 +111,91 @@ export function analyseAspNetSources(files: ReadonlyMap<string, string>): AspNet
   return entries.length === 0 && gaps.length === 0 ? EMPTY : { found: true, entries, gaps };
 }
 
-export async function extractAspNetEndpoints(args: {
-  root: string;
-  exclude: readonly string[];
-}): Promise<AspNetResult> {
+/**
+ * A hub or gRPC service class need not match the pre-filter
+ * (`class GreeterService : IGreeterService`), nor need its base classes. The
+ * classes `MapHub<T>` / `MapGrpcService<T>` name, and their bases, are parsed
+ * from the remaining files on demand, so they resolve to the right declaration.
+ */
+function withMappedClasses(parsed: readonly CsFile[], sources: readonly (readonly [string, string])[]): CsFile[] {
+  const files = [...parsed];
+  const done = new Set(files.map((file) => file.file));
+  const needed = new Set<string>();
+  const visit = (expression: CsExpr): void => {
+    if (expression.k === 'call' && (expression.name === 'MapHub' || expression.name === 'MapGrpcService') && expression.generic[0] !== undefined) {
+      needed.add(expression.generic[0].replace(/<[\s\S]*$/, '').split('.').pop() ?? expression.generic[0]);
+    }
+  };
+  for (const fn of files.flatMap((file) => file.functions)) {
+    if (fn.body?.kind === 'expr') visitExpressions(fn.body.expr, visit);
+    else for (const statement of fn.body?.statements ?? []) visitStatementExpressions(statement, visit);
+  }
+  for (let round = 0; round < 6 && needed.size > 0; round += 1) {
+    const names = [...needed].filter((name) => /^[A-Za-z_]\w*$/.test(name)).sort(compareStrings);
+    needed.clear();
+    if (names.length === 0) break;
+    const declares = new RegExp(`\\b(?:class|record)\\s+(?:${names.join('|')})\\b`);
+    const added = sources.filter(([file, contents]) => !done.has(file) && declares.test(contents)).map(([file, contents]) => readCsFile(file, contents));
+    for (const file of added) {
+      done.add(file.file);
+      files.push(file);
+      for (const type of file.types) for (const base of type.bases) needed.add(base.simple);
+    }
+  }
+  return files.sort((a, b) => compareStrings(a.file, b.file));
+}
+
+/** The fallback policy guards an endpoint that declares no authorization of its own. */
+function withFallback(entry: EndpointEntry, fallback: string | undefined): EndpointEntry {
+  if (fallback === undefined || entry.middleware.some(isAuthorizationLabel)) return entry;
+  return { ...entry, middleware: [fallback, ...entry.middleware] };
+}
+
+/** Types registered with the service container: a minimal-API parameter of such a type is a service, not the body. */
+function registeredServices(functions: readonly CsFunction[]): ReadonlySet<string> {
+  const services = new Set<string>();
+  const visit = (expression: CsExpr): void => {
+    if (expression.k !== 'call' || !/^(?:Try)?Add(?:Keyed)?(?:Scoped|Transient|Singleton)$|DbContext/.test(expression.name)) return;
+    for (const type of expression.generic) services.add(type.replace(/<[\s\S]*$/, '').split('.').pop() ?? type);
+  };
+  for (const fn of functions) {
+    if (fn.body?.kind === 'expr') visitExpressions(fn.body.expr, visit);
+    else for (const statement of fn.body?.statements ?? []) visitStatementExpressions(statement, visit);
+  }
+  return services;
+}
+
+/** Hubs and gRPC services declared in the repository that no mapping docgen followed reaches. */
+function unmappedClasses(model: Model, files: readonly CsFile[], mapped: ReadonlySet<CsType>): Gap[] {
+  const gaps: Gap[] = [];
+  for (const file of files) {
+    for (const type of file.types) {
+      if (type.keyword !== 'class' || type.modifiers.includes('abstract') || mapped.has(type) || model.partsOf(type)[0] !== type) continue;
+      const base = type.bases[0];
+      const grpc = base !== undefined && base.qualifier !== undefined && base.simple === `${base.qualifier}Base`;
+      if (grpc) {
+        gaps.push({
+          extractor: 'endpoints',
+          kind: 'aspnet-grpc-service-unmapped',
+          message: `'${type.name}' implements the gRPC service '${base.qualifier as string}', but no MapGrpcService<${type.name}>() docgen could follow maps it. Its methods are not documented.`,
+          source: { file: type.file, line: type.line },
+        });
+      } else if (type.bases.length > 0 && isHub(model, type)) {
+        gaps.push({
+          extractor: 'endpoints',
+          kind: 'aspnet-hub-unmapped',
+          message: `'${type.name}' is a SignalR hub, but no MapHub<${type.name}>(...) docgen could follow maps it. Its methods are not documented.`,
+          source: { file: type.file, line: type.line },
+        });
+      }
+    }
+  }
+  return gaps;
+}
+
+export async function extractAspNetEndpoints(args: { root: string; exclude: readonly string[] }): Promise<AspNetResult> {
   const files = (
-    await fg(['**/*.cs'], {
+    await fg(['**/*.cs', '**/*.proto', '**/*.csproj'], {
       cwd: args.root,
       ignore: [...args.exclude, ...CSHARP_IGNORE_GLOBS],
       onlyFiles: true,
@@ -76,15 +203,20 @@ export async function extractAspNetEndpoints(args: {
   )
     .map(toPosix)
     .sort(compareStrings);
-  if (files.length === 0) return EMPTY;
+  if (!files.some((file) => file.endsWith('.cs'))) return EMPTY;
 
   const contents = new Map<string, string>();
   for (const relative of files) {
+    if (relative.endsWith('.csproj')) {
+      contents.set(relative, '');
+      continue;
+    }
     try {
       contents.set(relative, await fs.readFile(path.join(args.root, relative), 'utf8'));
     } catch {
       continue;
     }
   }
+  await loadAspNetGrammar();
   return analyseAspNetSources(contents);
 }

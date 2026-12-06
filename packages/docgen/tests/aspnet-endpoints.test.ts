@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyseAspNetSources, extractAspNetEndpoints } from '../src/extract/endpoints/aspnet.js';
+import { analyseAspNetSources, extractAspNetEndpoints, loadAspNetGrammar } from '../src/extract/endpoints/aspnet.js';
 import type { AspNetResult } from '../src/extract/endpoints/aspnet.js';
 import { readCSharpSource } from '../src/extract/csharp-source.js';
 
 const NL = String.fromCharCode(10);
+
+// The syntax-tree reader is synchronous once the C# grammar is loaded.
+beforeAll(() => loadAspNetGrammar());
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(TEST_DIR, 'fixtures', 'aspnet-app');
 
@@ -211,11 +214,12 @@ describe('ASP.NET controllers', () => {
     expect(find(result, 'GET', '/api/Orders/search')?.requestShape).toBeUndefined();
   });
 
-  it('marks every entry as heuristic and points at the attribute line', async () => {
+  // 2.0: the reader works on syntax trees, so entries are `ast` / high certainty (was `regex` / low).
+  it('marks every entry as read from the syntax tree and points at the attribute line', async () => {
     const result = await run();
     const create = find(result, 'POST', '/api/Orders');
 
-    expect(result.entries.every((entry) => entry.extractionMethod === 'regex' && entry.certainty === 'low')).toBe(true);
+    expect(result.entries.every((entry) => entry.extractionMethod === 'ast' && entry.certainty === 'high')).toBe(true);
     expect(create?.source).toEqual({ file: 'Controllers/OrdersController.cs', line: 23 });
     expect(create?.handler).toEqual({ file: 'Controllers/OrdersController.cs', line: 24 });
   });
@@ -229,10 +233,20 @@ describe('ASP.NET controllers', () => {
     expect(result.entries.some((entry) => entry.path.includes('Computed'))).toBe(false);
   });
 
-  it('reports conventional routing rather than expanding it', async () => {
+  // 2.0: conventional patterns are expanded for controllers without attribute routes.
+  it('expands a conventional route pattern for a controller without attribute routes', () => {
     const result = analyse({
       'Program.cs':
         'var builder = WebApplication.CreateBuilder(args);' + NL + 'var app = builder.Build();\napp.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");\n',
+      'HomeController.cs': 'public class HomeController : Controller { public IActionResult Index() => View(); }',
+    });
+
+    expect(routes(result)).toEqual(['ALL /Home/Index/{id?}']);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('aspnet-conventional-routes-not-extracted');
+  });
+
+  it('still reports actions reachable only by a conventional pattern when none is mapped', () => {
+    const result = analyse({
       'HomeController.cs': 'public class HomeController : Controller { public IActionResult Index() => View(); }',
     });
 
@@ -415,12 +429,25 @@ describe('ASP.NET minimal APIs', () => {
     expect(find(result, 'GET', '/open')?.middleware).toEqual([]);
   });
 
-  it('says so when a convention follows a registrar that returns nothing it can follow', () => {
+  // 2.0: the registrar's return value is evaluated, so the endpoint builder it returns is followed.
+  it('applies a convention to the endpoint builder a registrar returns', () => {
     const result = analyse({
       'Program.cs': PROGRAM + 'app.MapOrders().RequireAuthorization();' + NL,
       'Orders.cs':
         'public static class Orders {\n  public static IEndpointConventionBuilder MapOrders(this IEndpointRouteBuilder app) {\n' +
         '    return app.MapGet("/orders", () => 1);\n  }\n}',
+    });
+
+    expect(find(result, 'GET', '/orders')?.middleware).toEqual(['RequireAuthorization']);
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('aspnet-convention-target-unresolved');
+  });
+
+  it('says so when a convention follows a registrar that returns nothing it can follow', () => {
+    const result = analyse({
+      'Program.cs': PROGRAM + 'app.MapOrders().RequireAuthorization();' + NL,
+      'Orders.cs':
+        'public static class Orders {\n  public static IEndpointConventionBuilder MapOrders(this IEndpointRouteBuilder app) {\n' +
+        '    app.MapGet("/orders", () => 1);\n    return Registry.Builder;\n  }\n}',
     });
 
     expect(find(result, 'GET', '/orders')?.middleware).toEqual([]);

@@ -1,60 +1,35 @@
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
+import type { HttpMethod } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
-import { evaluateCSharpString } from '../csharp-constants.js';
-import type { CSharpConstants } from '../csharp-constants.js';
-import { compact, enclosingType, topLevelRanges } from '../csharp-source.js';
-import type { CSharpSource } from '../csharp-source.js';
-import { chainRootBefore, enclosingFunction, readChainAt, readExclusiveBranches, readFunctions } from './aspnet-chains.js';
-import type { Chain, ChainCall, CSharpFunction, ExclusiveBranch } from './aspnet-chains.js';
+import { policyOfConvention } from './aspnet-auth.js';
+import type { Authorization } from './aspnet-auth.js';
+import { isEndpointHandler, readHandler } from './aspnet-handlers.js';
+import { grpcEndpoints } from './aspnet-grpc.js';
+import type { MappedEndpoint, MappedResult } from './aspnet-mapped.js';
+import { nearest } from './aspnet-model.js';
+import type { Model } from './aspnet-model.js';
 import { aspNetParams } from './aspnet-routes.js';
-import { joinPath } from './paths.js';
+import { conventionalRoute, routesToEntries } from './aspnet-minimal-output.js';
+import type { ConventionalRoute, MinimalApiResult, Route, Router, Value } from './aspnet-minimal-output.js';
+import { shapeOfProducesAttributes } from './aspnet-shapes.js';
+import { hubEndpoints } from './aspnet-signalr.js';
+import { isRouterType } from './aspnet-syntax.js';
+import type { CsArg, CsCall, CsExpr, CsFunction, CsStmt, CsType } from './aspnet-syntax.js';
+import { evaluateString, positional, visitExpressions, visitStatementExpressions } from './aspnet-values.js';
 
 /**
- * ASP.NET Core minimal APIs: `app.MapGet("/x", handler)` and route groups.
+ * ASP.NET Core minimal APIs: `app.MapGet("/x", handler)`, route groups, and
+ * the hubs and gRPC services mapped the same way.
  *
  * The declaration is one call, but its URL is not: a group contributes a
  * prefix, groups nest, and real projects hand a group to an extension method in
- * another file (`todos.MapTodos()`). So this is a small evaluator rather than a
- * pattern match. It starts where an application object is provably created,
- * follows route builders through variables and registrar calls, and emits a
- * route only when the receiver is a builder it has actually followed there.
- * `mapper.MapGet(...)` on some unrelated object is never a route.
+ * another file (`app.MapGroup("/api").MapTodoEndpoints()`). So this is a small
+ * evaluator over the syntax trees. It starts where an application object is
+ * provably created (and at `Startup.Configure`), follows route builders through
+ * variables, `return`s and registrar calls, and emits a route only when the
+ * receiver is a builder it has actually followed there. `mapper.MapGet(...)` on
+ * an unrelated object is never a route; it is reported, because it might be one.
  */
-
-export interface MinimalApiResult {
-  readonly entries: readonly EndpointEntry[];
-  readonly gaps: readonly Gap[];
-}
-
-interface Router {
-  readonly parent?: Router;
-  readonly prefix: string;
-  readonly resolved: boolean;
-  /** Conventions applied to the group; they cover every route in it, whenever added. */
-  readonly middleware: string[];
-}
-
-interface Route {
-  readonly router: Router;
-  readonly method: HttpMethod;
-  readonly path: string;
-  readonly file: string;
-  readonly line: number;
-  readonly middleware: string[];
-  /** The if/else branches the registration runs under, including those around the registrar calls that reached it. */
-  readonly branches: readonly string[];
-}
-
-type Value = { readonly kind: 'router'; readonly router: Router } | { readonly kind: 'routes'; readonly routes: Route[] };
-
-interface FileModel {
-  readonly source: CSharpSource;
-  readonly functions: readonly CSharpFunction[];
-  readonly chains: readonly Chain[];
-  /** Application objects provably created here: name and the offset of the declaration. */
-  readonly roots: readonly { readonly name: string; readonly offset: number }[];
-}
 
 const VERBS: ReadonlyMap<string, HttpMethod> = new Map([
   ['MapGet', 'GET'],
@@ -66,173 +41,98 @@ const VERBS: ReadonlyMap<string, HttpMethod> = new Map([
 const HTTP_METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 /** Chained calls that say who may reach an endpoint, or what runs before it. */
 const CONVENTIONS: ReadonlySet<string> = new Set([
-  'RequireAuthorization',
-  'AllowAnonymous',
-  'AddEndpointFilter',
-  'RequireRateLimiting',
-  'RequireCors',
+  'RequireAuthorization', 'AllowAnonymous', 'AddEndpointFilter', 'AddEndpointFilterFactory', 'RequireRateLimiting', 'RequireCors',
 ]);
-/** Endpoint kinds this reader recognises but cannot describe as method-and-path rows. */
+/** Endpoint kinds recognised but not listed as rows. */
 const UNSUPPORTED: ReadonlyMap<string, readonly [string, string]> = new Map([
-  ['MapHub', ['aspnet-hub-not-extracted', 'A SignalR hub is mapped here; its methods are not HTTP endpoints and are not documented.']],
-  ['MapGrpcService', ['aspnet-grpc-not-extracted', 'A gRPC service is mapped here; its RPC methods are not documented.']],
-  ['MapControllerRoute', ['aspnet-conventional-routes-not-extracted', 'Controllers are routed by a conventional pattern here. Actions without route attributes are reachable through it but are not documented.']],
-  ['MapDefaultControllerRoute', ['aspnet-conventional-routes-not-extracted', 'Controllers are routed by the default conventional pattern here. Actions without route attributes are reachable through it but are not documented.']],
-  ['MapAreaControllerRoute', ['aspnet-conventional-routes-not-extracted', 'Controllers are routed by a conventional area pattern here. Actions without route attributes are reachable through it but are not documented.']],
   ['MapIdentityApi', ['aspnet-framework-endpoints-not-listed', 'MapIdentityApi adds the ASP.NET Core Identity endpoints (register, login, refresh and others); they are not listed.']],
   ['MapHealthChecks', ['aspnet-framework-endpoints-not-listed', 'A health-check endpoint is mapped here by the framework; it is not listed.']],
+  ['MapGrpcReflectionService', ['aspnet-framework-endpoints-not-listed', 'The gRPC reflection service is mapped here by the framework; it is not listed.']],
+  ['MapGrpcHealthChecksService', ['aspnet-framework-endpoints-not-listed', 'The gRPC health service is mapped here by the framework; it is not listed.']],
+  ['MapFallback', ['aspnet-fallback-not-listed', 'A fallback endpoint (requests no other route matches) is mapped here; it is not listed.']],
+  ['MapFallbackToController', ['aspnet-fallback-not-listed', 'A fallback to a controller action (requests no other route matches) is mapped here; it is not listed.']],
 ]);
-
 /** Calls that hand back the builder they were made on, so a chain can continue through them. */
 const BUILDER_PRESERVING =
-  /^(?:NewVersionedApi|With[A-Z]\w*|Has[A-Z]\w*|Produces\w*|Accepts\w*|Reports?[A-Z]\w*|Disable[A-Z]\w*|Exclude[A-Z]\w*|CacheOutput|Add[A-Z]\w*|Map[A-Z]\w*|Use[A-Z]\w*|Validate\w*)$/;
-/** A lambda with no parameters or typed parameters: a request handler, not a pipeline branch. */
-const ENDPOINT_HANDLER = /^(?:async\s+)?(?:static\s+)?(?:[\w<>,.?[\]\s]+\s)?\(\s*(?:\)|[^)]*[\w>\]?]\s+[A-Za-z_@]\w*\s*[,)])/;
+  /^(?:NewVersionedApi|With[A-Z]\w*|Has[A-Z]\w*|Produces\w*|Accepts\w*|Reports?[A-Z]\w*|Disable[A-Z]\w*|Exclude[A-Z]\w*|CacheOutput|Add[A-Z]\w*|Map[A-Z]\w*|Use[A-Z]\w*|Validate\w*|Require[A-Z]\w*|Enable[A-Z]\w*|ShortCircuit)$/;
+/** Framework mapping calls read directly, never as calls into an in-repo registrar. */
+const FRAMEWORK_MAPPERS: ReadonlySet<string> = new Set(['Map', 'MapMethods', 'MapGroup', 'MapHub', 'MapGrpcService', 'MapControllers']);
+/** Calls whose receiver is checked by the completeness audit. */
+const AUDITED: ReadonlySet<string> = new Set([...VERBS.keys(), 'MapMethods', 'MapGroup', 'MapHub', 'MapGrpcService']);
 
 const MAX_DEPTH = 12;
-const MAX_EVALUATIONS = 5000;
+const MAX_EVALUATIONS = 20000;
 
-const ROOT_BUILDER = /\b([A-Za-z_]\w*)\s*=\s*WebApplication\s*\.\s*Create(?:Slim|Empty)?Builder\s*\(/g;
-const DIRECT_ROOT = /\b([A-Za-z_]\w*)\s*=\s*(?:await\s+)?WebApplication\s*\.\s*Create\s*\(/g;
-const TYPED_ROOT = /\bWebApplication\s+([A-Za-z_]\w*)\s*=/g;
-
-function readRoots(source: CSharpSource): FileModel['roots'] {
-  const { flat } = source;
-  const roots: { name: string; offset: number }[] = [];
-  const collect = (pattern: RegExp): void => {
-    pattern.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(flat)) !== null) roots.push({ name: match[1] as string, offset: match.index });
-  };
-  collect(DIRECT_ROOT);
-  collect(TYPED_ROOT);
-
-  // `var app = builder.Build()` proves an application only when `builder` is
-  // itself a WebApplicationBuilder; many unrelated builders have a Build().
-  ROOT_BUILDER.lastIndex = 0;
-  let builder: RegExpExecArray | null;
-  while ((builder = ROOT_BUILDER.exec(flat)) !== null) {
-    const built = new RegExp(`\\b([A-Za-z_]\\w*)\\s*=\\s*${builder[1] as string}\\s*\\.\\s*Build\\s*\\(`, 'g');
-    collect(built);
-  }
-  return roots.sort((a, b) => a.offset - b.offset);
+interface Context {
+  readonly file: string;
+  readonly env: Map<string, Value>;
+  readonly depth: number;
+  readonly branches: readonly string[];
+  readonly inLoop: boolean;
+  readonly returns?: (Value | undefined)[];
 }
 
-export function analyseMinimalApis(
-  sources: readonly CSharpSource[],
-  constants: CSharpConstants,
-): MinimalApiResult {
-  const withFunctions = sources.map((source) => ({ source, functions: readFunctions(source) }));
-  const allFunctions = withFunctions.flatMap((item) => item.functions);
-  const registrars = allFunctions.filter((fn) => fn.parameters.some((parameter) => parameter.isRouter));
-  const registrarNames = [...new Set(registrars.map((fn) => fn.name))].sort(compareStrings);
-
-  const linkPattern = new RegExp(
-    // Conventions are links too: `group.RequireAuthorization();` as a statement
-    // of its own protects every route of the group.
-    `\\.\\s*(?:Map[A-Z]\\w*|Map|UseEndpoints|NewVersionedApi|${[...CONVENTIONS, ...registrarNames].join('|')})\\s*(?:<[^<>()]*>)?\\s*\\(`,
-    'g',
-  );
-  const barePattern =
-    registrarNames.length === 0
-      ? undefined
-      : new RegExp(`(?<![.\\w])(?:[A-Za-z_]\\w*\\s*\\.\\s*)?(?:${registrarNames.join('|')})\\s*\\(`, 'g');
-
-  const models: FileModel[] = withFunctions.map(({ source, functions }) => {
-    const starts = new Set<number>();
-    linkPattern.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = linkPattern.exec(source.masked)) !== null) {
-      const root = chainRootBefore(source.masked, match.index);
-      if (root !== undefined) starts.add(root);
-    }
-    if (barePattern !== undefined) {
-      barePattern.lastIndex = 0;
-      while ((match = barePattern.exec(source.masked)) !== null) {
-        // The registrar's own declaration is not a call to it.
-        if (functions.some((fn) => fn.nameStart >= match!.index && fn.nameStart < match!.index + match![0].length)) continue;
-        starts.add(match.index);
-      }
-    }
-    const chains = [...starts]
-      .sort((a, b) => a - b)
-      .map((start) => readChainAt(source, start))
-      .filter((chain): chain is Chain => chain !== undefined);
-    return { source, functions, chains: withoutNested(chains), roots: readRoots(source) };
-  });
-
-  const state = new Evaluation(models, registrars, constants);
-  state.run();
-  return state.result();
-}
-
-/** A chain that starts inside the first link of another is the same chain, found twice. */
-function withoutNested(chains: readonly Chain[]): readonly Chain[] {
-  return chains.filter(
-    (chain) =>
-      !chains.some(
-        (other) =>
-          other !== chain &&
-          other.rootStart < chain.rootStart &&
-          chain.rootStart < other.end &&
-          !other.calls.some(
-            (call) => call.argsStart !== undefined && chain.rootStart >= call.argsStart && chain.rootStart < (call.argsEnd as number),
-          ),
-      ),
-  );
+export function analyseMinimalApis(model: Model, functions: readonly CsFunction[], auth: Authorization, services: ReadonlySet<string>): MinimalApiResult {
+  const evaluation = new Evaluation(model, functions, auth, services);
+  evaluation.run();
+  return evaluation.result();
 }
 
 class Evaluation {
   private readonly routes: Route[] = [];
   private readonly gaps: Gap[] = [];
-  private readonly entered = new Set<CSharpFunction>();
-  private readonly stack = new Set<CSharpFunction>();
+  private readonly conventional: ConventionalRoute[] = [];
+  private readonly controllerConventions: { project: string; label: string }[] = [];
+  private readonly authorizedProjects = new Set<string>();
+  private readonly mappedTypes = new Set<CsType>();
+  private readonly visitedCalls = new Set<string>();
+  private readonly entered = new Set<CsFunction>();
+  private readonly stack = new Set<CsFunction>();
+  private readonly registrars: readonly CsFunction[];
+  private readonly registrarNames: ReadonlySet<string>;
   private evaluations = 0;
-  /** Branches around the registrar calls being followed. */
-  private branchContext: readonly string[] = [];
-  private readonly branchCache = new Map<FileModel, readonly ExclusiveBranch[]>();
 
   constructor(
-    private readonly models: readonly FileModel[],
-    private readonly registrars: readonly CSharpFunction[],
-    private readonly constants: CSharpConstants,
-  ) {}
+    private readonly model: Model,
+    private readonly functions: readonly CsFunction[],
+    private readonly auth: Authorization,
+    private readonly services: ReadonlySet<string>,
+  ) {
+    this.registrars = functions.filter((fn) => fn.hasBody && fn.params.some((param) => isRouterType(param.type)) && !isFrameworkDefinition(fn));
+    this.registrarNames = new Set(this.registrars.map((fn) => fn.name));
+  }
 
   run(): void {
-    // 1. Scopes that provably create the application, and Startup.Configure.
-    for (const model of this.models) {
-      const scopes = new Set<CSharpFunction | undefined>();
-      for (const root of model.roots) scopes.add(enclosingFunction(model.functions, root.offset));
-      for (const scope of [...scopes].sort((a, b) => (a?.bodyStart ?? -1) - (b?.bodyStart ?? -1))) {
-        const env = new Map<string, Value>();
-        for (const root of model.roots) {
-          if (enclosingFunction(model.functions, root.offset) === scope) env.set(root.name, newRoot(true));
-        }
-        if (scope !== undefined) this.entered.add(scope);
-        this.evaluateScope(model, scope, env, 0);
-      }
-      for (const fn of model.functions) {
-        if (fn.name !== 'Configure' || this.entered.has(fn) || isCarterModule(fn)) continue;
-        const app = fn.parameters.find((parameter) => parameter.type === 'IApplicationBuilder' || parameter.type === 'WebApplication');
-        if (app === undefined) continue;
+    // 1. Functions that provably create the application or obtain one from an
+    // in-repo factory (`var app = BuildApp(config)`), and Startup.Configure.
+    const factories = [...new Set(this.functions.filter((fn) => fn.hasBody && fn.returnType === 'WebApplication').map((fn) => fn.name))];
+    const usesFactory = (fn: CsFunction): boolean =>
+      factories.some((name) => name !== fn.name && callsName(fn, name) && this.isApplicationFactory(name, fn.file));
+    for (const fn of this.functions) {
+      if (fn.body === undefined || isCarterModule(fn)) continue;
+      if (createsApplication(fn) || usesFactory(fn)) {
+        // A WebApplication adds the authorization middleware itself when authorization services are registered.
+        this.authorizedProjects.add(this.model.projectOf(fn.file));
         this.entered.add(fn);
-        this.evaluateScope(model, fn, new Map([[app.name, newRoot(true)]]), 0);
+        this.evaluateFunction(fn, new Map(), 0, [], false);
+        continue;
       }
+      const app = fn.name === 'Configure' ? fn.params.find((param) => /^(?:IApplicationBuilder|WebApplication)$/.test(param.type)) : undefined;
+      if (app === undefined) continue;
+      this.entered.add(fn);
+      this.evaluateFunction(fn, new Map([[app.name, newRoot(true)]]), 0, [], false);
     }
 
     // 2. Registrars nobody was seen calling: their routes exist, their mount point is unknown.
-    const orphans = this.registrars
-      .filter((fn) => !isCarterModule(fn))
-      .sort((a, b) => compareStrings(a.file, b.file) || a.bodyStart - b.bodyStart);
-    const calledByAnother = (fn: CSharpFunction): boolean =>
-      orphans.some((other) => other !== fn && this.bodyOf(other).search(new RegExp(`\\b${fn.name}\\s*\\(`)) !== -1);
-    for (const fn of [...orphans.filter((fn) => !calledByAnother(fn)), ...orphans.filter(calledByAnother)]) {
-      if (this.entered.has(fn)) continue;
+    const orphans = this.registrars.filter((fn) => !isCarterModule(fn));
+    const called = (fn: CsFunction): boolean => orphans.some((other) => other !== fn && callsName(other, fn.name));
+    for (const fn of [...orphans.filter((fn) => !called(fn)), ...orphans.filter(called)]) {
+      if (this.entered.has(fn) || fn.body === undefined) continue;
       const before = this.routes.length;
       const env = new Map<string, Value>();
-      for (const parameter of fn.parameters) if (parameter.isRouter) env.set(parameter.name, newRoot(false));
+      for (const param of fn.params) if (isRouterType(param.type)) env.set(param.name, newRoot(false));
       this.entered.add(fn);
-      this.evaluateScope(this.modelOf(fn), fn, env, 0);
+      this.evaluateFunction(fn, env, 0, [], false);
       if (this.routes.length === before) continue;
       this.gaps.push({
         extractor: 'endpoints',
@@ -252,29 +152,10 @@ class Evaluation {
         source: { file: fn.file, line: fn.line },
       });
     }
+    this.audit();
   }
 
   result(): MinimalApiResult {
-    const entries = this.routes.map((route): EndpointEntry => {
-      const chain = ancestry(route.router);
-      const fullPath = joinPath(chain.map((router) => router.prefix).join('/'), route.path);
-      const inherited = chain.flatMap((router) => router.middleware);
-      const all = [...inherited, ...route.middleware];
-      // An endpoint marked anonymous is reachable without credentials whatever its group requires.
-      const middleware = route.middleware.includes('AllowAnonymous') ? ['AllowAnonymous'] : [...new Set(all)];
-      return {
-        id: `endpoint:${route.method}:${fullPath}`,
-        source: { file: route.file, line: route.line },
-        extractionMethod: 'regex',
-        certainty: 'low',
-        method: route.method,
-        path: fullPath,
-        params: aspNetParams(fullPath),
-        middleware,
-        ...(chain.every((router) => router.resolved) ? {} : { finalPathResolved: false }),
-        ...(route.branches.length === 0 ? {} : { exclusiveBranches: route.branches }),
-      };
-    });
     // One registrar reached from two programs reports the same thing twice.
     const seen = new Set<string>();
     const gaps = this.gaps.filter((gap) => {
@@ -283,234 +164,379 @@ class Evaluation {
       seen.add(key);
       return true;
     });
-    return { entries: distinctRoutes(entries), gaps };
+    return {
+      entries: routesToEntries(this.routes),
+      gaps,
+      conventional: this.conventional,
+      controllerConventions: this.controllerConventions,
+      authorizedProjects: this.authorizedProjects,
+      mappedTypes: this.mappedTypes,
+    };
   }
 
-  private modelOf(fn: CSharpFunction): FileModel {
-    return this.models.find((model) => model.functions.includes(fn)) as FileModel;
+  /** Every Map call on a receiver that was never followed to a route builder is reported. */
+  private audit(): void {
+    for (const fn of this.functions) {
+      if (fn.body === undefined || isCarterModule(fn) || isFrameworkDefinition(fn)) continue;
+      const visit = (expression: CsExpr): void => {
+        if (expression.k !== 'call' || this.visitedCalls.has(`${fn.file}:${expression.offset}`)) return;
+        const audited = AUDITED.has(expression.name) || (expression.name === 'Map' && isEndpointHandler(expression.args[1]?.value));
+        if (!audited || expression.receiver === undefined) return;
+        this.gaps.push({
+          extractor: 'endpoints',
+          kind: 'aspnet-route-receiver-unresolved',
+          message:
+            `${expression.name}(${truncate(expression.argsText)}) is called on ${describeReceiver(expression.receiver)}, which docgen could not ` +
+            'follow to an application or route group, so whatever it maps is not documented.',
+          source: { file: fn.file, line: expression.line },
+        });
+      };
+      if (fn.body.kind === 'expr') visitExpressions(fn.body.expr, visit);
+      else for (const statement of fn.body.statements) visitStatementExpressions(statement, visit);
+    }
   }
 
-  private bodyOf(fn: CSharpFunction): string {
-    return this.modelOf(fn).source.masked.slice(fn.bodyStart, fn.bodyEnd);
-  }
-
-  /** Evaluate the chains written directly in `scope` (undefined = top-level statements). */
-  private evaluateScope(model: FileModel, scope: CSharpFunction | undefined, env: Map<string, Value>, depth: number): void {
-    if (depth > MAX_DEPTH || this.evaluations >= MAX_EVALUATIONS) return;
+  private evaluateFunction(fn: CsFunction, env: Map<string, Value>, depth: number, branches: readonly string[], inLoop: boolean): (Value | undefined)[] {
+    const returns: (Value | undefined)[] = [];
+    if (fn.body === undefined || depth > MAX_DEPTH || this.evaluations >= MAX_EVALUATIONS || this.stack.has(fn)) return returns;
     this.evaluations += 1;
-    if (scope !== undefined) {
-      if (this.stack.has(scope)) return;
-      this.stack.add(scope);
-    }
-    for (const chain of model.chains) {
-      if (enclosingFunction(model.functions, chain.rootStart) !== scope) continue;
-      const value = this.evaluateChain(model, chain, env, depth);
-      if (chain.assignedTo !== undefined && value?.kind === 'router') env.set(chain.assignedTo, value);
-    }
-    if (scope !== undefined) this.stack.delete(scope);
+    this.stack.add(fn);
+    const context: Context = { file: fn.file, env, depth, branches, inLoop, returns };
+    if (fn.body.kind === 'expr') returns.push(this.evaluate(fn.body.expr, context));
+    else this.statements(fn.body.statements, context);
+    this.stack.delete(fn);
+    return returns;
   }
 
-  private evaluateChain(model: FileModel, chain: Chain, env: Map<string, Value>, depth: number): Value | undefined {
-    let current: Value | undefined = env.get(chain.rootName);
-    let calls = chain.calls;
+  private statements(statements: readonly CsStmt[], context: Context): void {
+    for (const statement of statements) this.statement(statement, context);
+  }
 
-    // `MapTodos(app)` / `TodoEndpoints.MapTodos(app.MapGroup("/x"))`: the builder is an argument.
-    const first = calls[0];
-    if (current === undefined) {
-      const staticCall = first?.start === chain.rootStart ? first : calls.length > 0 && this.isRegistrar(first as ChainCall) ? first : undefined;
-      if (staticCall === undefined || staticCall.argsStart === undefined) return undefined;
-      return this.callRegistrar(model, staticCall, undefined, env, depth);
+  private statement(statement: CsStmt, context: Context): void {
+    switch (statement.k) {
+      case 'expr':
+        this.evaluate(statement.expr, context);
+        return;
+      case 'local': {
+        const value = statement.value === undefined ? undefined : this.evaluate(statement.value, context);
+        if (statement.type === 'WebApplication') context.env.set(statement.name, value?.kind === 'router' ? value : newRoot(true));
+        else if (value !== undefined && value.kind !== 'lost') context.env.set(statement.name, value);
+        else context.env.delete(statement.name);
+        return;
+      }
+      case 'return':
+        context.returns?.push(statement.value === undefined ? undefined : this.evaluate(statement.value, context));
+        return;
+      case 'if': {
+        // At most one branch of an if / else-if chain runs each time the code around it does,
+        // unless the chain is in a loop, where each iteration can take another branch.
+        const exclusive = statement.branches.length >= 2 && !context.inLoop;
+        statement.branches.forEach((branch, index) => {
+          const branches = exclusive ? [...context.branches, `${context.file}@${statement.offset}#${index}`] : context.branches;
+          this.statements(branch, { ...context, branches });
+        });
+        return;
+      }
+      case 'loop':
+        this.statements(statement.body, { ...context, inLoop: true });
+        return;
+      case 'block':
+        this.statements(statement.body, context);
+        return;
     }
-    if (first?.start === chain.rootStart) calls = calls.slice(1);
+  }
 
-    for (const [index, call] of calls.entries()) {
-      if (current === undefined) {
-        // The chain went through something whose result is not known to be a
-        // builder. A convention after that point protects something, but
-        // attributing it to the nearest builder would be a guess.
-        const lost = calls.slice(index).find((later) => CONVENTIONS.has(later.name));
-        if (lost !== undefined) {
-          this.gaps.push({
-            extractor: 'endpoints',
-            kind: 'aspnet-convention-target-unresolved',
-            message:
-              `${lost.name}(...) is applied to the result of ${(calls[index - 1] as ChainCall).name}(...), which docgen ` +
-              'could not follow to a route group, so the endpoints it covers are not marked.',
-            source: { file: model.source.file, line: lost.line },
-          });
+  private evaluate(expression: CsExpr, context: Context): Value | undefined {
+    switch (expression.k) {
+      case 'name': {
+        const root = context.env.get(expression.path[0] as string);
+        if (expression.path.length === 1 || root === undefined) return root;
+        // `app.Services`: a property of a builder leaves the routing world.
+        return { kind: 'lost', after: expression.path[1] as string };
+      }
+      case 'call':
+        return this.call(expression, context);
+      case 'cast':
+        return this.evaluate(expression.value, context);
+      case 'assign': {
+        const value = this.evaluate(expression.value, context);
+        if (expression.target.k === 'name' && expression.target.path.length === 1) {
+          if (value !== undefined && value.kind !== 'lost') context.env.set(expression.target.path[0] as string, value);
+          else context.env.delete(expression.target.path[0] as string);
         }
+        return value;
+      }
+      case 'other':
+      case 'binary':
+      case 'array':
+      case 'new':
+      case 'member':
+        this.sideEffects(expression, context);
         return undefined;
-      }
-      current = this.applyCall(model, call, current, env, depth);
+      default:
+        return undefined;
     }
-    return current;
   }
 
-  /** Authorization attributes on a route handler: a lambda's own, or those of the method it names. */
-  private handlerGuards(model: FileModel, handler: string | undefined): readonly string[] {
-    if (handler === undefined) return [];
-    const inline = leadingAttributes(handler);
-    if (inline.length > 0) return inline.filter(isGuard).map(describeGuardText);
-
-    // A method group: `Handlers.Get` or `Get`. Followed only when exactly one
-    // method in the repository can be meant; otherwise nothing is claimed.
-    const group = /^(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)$/.exec(handler.trim());
-    if (group === null) return [];
-    const owner = group[1];
-    const name = group[2] as string;
-    const declared = new RegExp(`\\b${name}\\s*(?:<[^<>()]*>)?\\s*\\(`, 'g');
-    const candidates: { source: CSharpSource; boundary: number; nameStart: number }[] = [];
-    for (const candidate of this.models) {
-      if (owner === undefined && candidate !== model) continue;
-      const { source } = candidate;
-      declared.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = declared.exec(source.flat)) !== null) {
-        // A declaration is `<modifiers> <return type> Name(`; a call is not
-        // preceded by a type. Attribute lists are blank in `flat`, so the scan
-        // back to the previous statement or member passes over them.
-        const before = source.flat.slice(0, match.index);
-        const boundary = Math.max(before.lastIndexOf(';'), before.lastIndexOf('{'), before.lastIndexOf('}'));
-        const lead = before.slice(boundary + 1);
-        if (!/^[\s\w<>[\],.?]*[\w>\]?]\s+$/.test(lead) || /\b(?:new|return|await|throw|yield)\b/.test(lead)) continue;
-        if (owner !== undefined && enclosingType(source, match.index)?.name !== owner) continue;
-        candidates.push({ source, boundary, nameStart: match.index });
-      }
-    }
-    if (candidates.length !== 1) return [];
-    const { source, boundary, nameStart } = candidates[0] as (typeof candidates)[number];
-    return source.attributes
-      .filter((attribute) => attribute.start > boundary && attribute.end < nameStart)
-      .map((attribute) => ({ name: attribute.name, args: attribute.args ?? '' }))
-      .filter(isGuard)
-      .map(describeGuardText);
+  /** Evaluate the sub-expressions of something this reader does not model, for the routes they map. */
+  private sideEffects(expression: CsExpr, context: Context): void {
+    const inner: CsExpr[] =
+      expression.k === 'other' ? [...expression.inner]
+      : expression.k === 'binary' ? [expression.left, expression.right]
+      : expression.k === 'array' ? [...expression.items]
+      : expression.k === 'new' ? [...expression.args.map((arg) => arg.value), ...expression.items]
+      : expression.k === 'member' ? [expression.receiver]
+      : expression.k === 'call' ? expression.args.map((arg) => arg.value)
+      : [];
+    for (const item of inner) this.evaluate(item, context);
   }
 
-  private isRegistrar(call: ChainCall): boolean {
-    return this.registrars.some((fn) => fn.name === call.name);
+  private call(call: CsCall, context: Context): Value | undefined {
+    const receiver = call.receiver;
+    if (receiver === undefined) {
+      if (this.registrarNames.has(call.name)) return this.callRegistrar(call, undefined, context, undefined);
+      this.sideEffects(call, context);
+      return this.isApplicationFactory(call.name, context.file) ? newRoot(true) : undefined;
+    }
+    if (receiver.k === 'name' && !context.env.has(receiver.path[0] as string)) {
+      const owner = receiver.path.join('.');
+      if (owner === 'WebApplication' && call.name === 'Create') return newRoot(true);
+      if (owner === 'WebApplication' && /^Create(?:Slim|Empty)?Builder$/.test(call.name)) return { kind: 'app-builder' };
+      if (this.registrarNames.has(call.name)) return this.callRegistrar(call, undefined, context, receiver.path[receiver.path.length - 1]);
+      this.sideEffects(call, context);
+      return undefined;
+    }
+    const value = this.evaluate(receiver, context);
+    if (value === undefined) {
+      this.sideEffects(call, context);
+      return undefined;
+    }
+    if (value.kind === 'lost') {
+      if (!CONVENTIONS.has(call.name)) return value;
+      // The chain went through something not known to be a builder. A convention after
+      // that point protects something, but attributing it to the nearest builder would be a guess.
+      this.gaps.push({
+        extractor: 'endpoints',
+        kind: 'aspnet-convention-target-unresolved',
+        message:
+          `${call.name}(...) is applied to the result of ${value.after}(...), which docgen could not follow to a ` +
+          'route group, so the endpoints it covers are not marked.',
+        source: { file: context.file, line: call.line },
+      });
+      return undefined;
+    }
+    return this.apply(call, value, context);
   }
 
-  private applyCall(model: FileModel, call: ChainCall, current: Value, env: Map<string, Value>, depth: number): Value | undefined {
-    const { source } = model;
-    const where = { file: source.file, line: call.line };
-    const args = call.argsStart === undefined ? [] : argumentTexts(source, call.argsStart, call.argsEnd as number);
-
-    if (CONVENTIONS.has(call.name) && call.argsStart !== undefined) {
-      const label = describeConvention(call, source);
-      if (current.kind === 'router') current.router.middleware.push(label);
-      else for (const route of current.routes) route.middleware.push(label);
-      return current;
+  private apply(call: CsCall, value: Value, context: Context): Value | undefined {
+    if (CONVENTIONS.has(call.name)) {
+      const label = this.conventionLabel(call, context.file);
+      if (value.kind === 'router') value.router.middleware.push(label);
+      else if (value.kind === 'routes') for (const route of value.routes) route.middleware.push(label);
+      else if (value.kind === 'controllers') this.controllerConventions.push({ project: value.project, label });
+      return value;
     }
-    if (current.kind !== 'router') return current;
-    const router = current.router;
+    if (call.name === 'ExcludeFromDescription') {
+      if (value.kind === 'router') value.router.specExcluded = true;
+      else if (value.kind === 'routes') for (const route of value.routes) route.specExcluded = true;
+      return value;
+    }
+    if (value.kind === 'routes') {
+      this.declaredShapes(call, value.routes);
+      return value;
+    }
+    if (value.kind === 'controllers') return value;
+    if (value.kind === 'app-builder') return call.name === 'Build' ? newRoot(true) : undefined;
+    if (value.kind !== 'router') return undefined;
+    return this.applyToRouter(call, value.router, context);
+  }
+
+  private applyToRouter(call: CsCall, router: Router, context: Context): Value | undefined {
+    const where = { file: context.file, line: call.line };
+    const mark = (): void => {
+      this.visitedCalls.add(`${context.file}:${call.offset}`);
+    };
+    const first = positional(call.args, 0);
 
     if (call.name === 'MapGroup') {
-      const prefix = args[0] === undefined ? undefined : evaluateCSharpString(args[0], this.constants);
+      mark();
+      const prefix = evaluateString(first, this.model.constants);
       if (prefix === undefined) {
-        this.unresolved(`The prefix of MapGroup(${compact(args[0] ?? '')})`, where);
-        return { kind: 'router', router: { parent: router, prefix: '', resolved: false, middleware: [] } };
+        this.unresolved(`The prefix of MapGroup(${truncate(call.argsText)})`, where);
+        return { kind: 'router', router: { parent: router, prefix: '', resolved: false, middleware: [], specExcluded: false } };
       }
-      return { kind: 'router', router: { parent: router, prefix, resolved: true, middleware: [] } };
+      return { kind: 'router', router: { parent: router, prefix, resolved: true, middleware: [], specExcluded: false } };
     }
 
-    // `Map(pattern, handler)` answers every method. The same name on an
-    // IApplicationBuilder branches the middleware pipeline instead and takes a
-    // one-parameter lambda, so only a handler-shaped second argument counts.
-    const mapsAnyMethod = call.name === 'Map' && args[1] !== undefined && ENDPOINT_HANDLER.test(args[1]);
-    if (call.name === 'Map' && !mapsAnyMethod) return current;
+    const mapsAnyMethod = call.name === 'Map' && isEndpointHandler(call.args[1]?.value);
+    if (call.name === 'Map' && !mapsAnyMethod) return { kind: 'router', router };
     const verb = mapsAnyMethod ? 'ALL' : VERBS.get(call.name);
-    if (verb !== undefined || call.name === 'MapMethods') {
-      const routePath = args[0] === undefined ? undefined : evaluateCSharpString(args[0], this.constants);
-      if (routePath === undefined) {
-        this.unresolved(`The path of ${call.name}(${compact(args[0] ?? '')}, ...)`, where);
-        return { kind: 'routes', routes: [] };
-      }
-      const methods = verb !== undefined ? [verb] : literalMethods(args[1]);
-      if (methods === undefined) {
-        this.unresolved(`The HTTP methods of MapMethods("${routePath}", ${compact(args[1] ?? '')}, ...)`, where);
-        return { kind: 'routes', routes: [] };
-      }
-      // `[Authorize] () => ...` and attributes on a method-group handler guard
-      // the endpoint exactly as a chained RequireAuthorization() does.
-      const guards = this.handlerGuards(model, args[args.length - 1]);
-      const added = methods.map(
-        (method): Route => ({
-          router,
-          method,
-          path: routePath,
-          file: source.file,
-          line: call.line,
-          middleware: [...guards],
-          branches: [...this.branchContext, ...this.branchesAt(model, call.start)],
-        }),
-      );
-      this.routes.push(...added);
-      return { kind: 'routes', routes: added };
-    }
+    if (verb !== undefined || call.name === 'MapMethods') return this.mapRoute(call, verb, router, context);
 
+    if (call.name === 'MapHub' || call.name === 'MapGrpcService') {
+      mark();
+      return this.mapClass(call, router, context);
+    }
+    if (call.name === 'MapControllers') return { kind: 'controllers', project: this.model.projectOf(context.file) };
+    const conventional = conventionalRoute(call, this.model, context.file, router);
+    if (conventional !== undefined) {
+      if (conventional.kind === 'route') this.conventional.push(conventional.route);
+      else this.unresolved(conventional.what, where);
+      return NOTHING_MAPPED;
+    }
     const unsupported = UNSUPPORTED.get(call.name);
     if (unsupported !== undefined) {
       this.gaps.push({ extractor: 'endpoints', kind: unsupported[0], message: unsupported[1], source: where });
       return NOTHING_MAPPED;
     }
+    if (call.name === 'UseAuthorization') this.authorizedProjects.add(this.model.projectOf(context.file));
     // `MapControllers()`, `MapRazorPages()` and the like return a builder for what
     // they mapped, not for the application: a convention chained on them must
     // not be read as covering every route.
-    if (/^Map[A-Z]/.test(call.name) && !this.isRegistrar(call)) return NOTHING_MAPPED;
+    if (/^Map[A-Z]/.test(call.name) && !this.registrarNames.has(call.name)) return NOTHING_MAPPED;
 
-    if (call.name === 'UseEndpoints' && call.argsStart !== undefined) {
-      const parameter = /^\s*\(?\s*([A-Za-z_]\w*)\s*\)?\s*=>/.exec(source.masked.slice(call.argsStart, call.argsEnd))?.[1];
-      if (parameter !== undefined) env.set(parameter, current);
-      return current;
+    if ((call.name === 'UseEndpoints' || call.name === 'UseMvc' || call.name === 'UseRouter') && first?.k === 'lambda') {
+      const parameter = first.params[0]?.name;
+      if (parameter !== undefined) {
+        const env = new Map(context.env);
+        env.set(parameter, { kind: 'router', router });
+        const inner: Context = { file: context.file, env, depth: context.depth, branches: context.branches, inLoop: context.inLoop };
+        if (first.body.kind === 'expr') this.evaluate(first.body.expr, inner);
+        else this.statements(first.body.statements, inner);
+      }
+      return { kind: 'router', router };
     }
-
-    if (this.isRegistrar(call) && call.argsStart !== undefined) {
-      return this.callRegistrar(model, call, router, env, depth);
-    }
+    // A registrar whose result cannot be followed ends the chain: a convention after it is reported.
+    if (this.registrarNames.has(call.name)) return this.callRegistrar(call, router, context, undefined) ?? { kind: 'lost', after: call.name };
     // Anything else either returns the same builder (`WithTags`, `HasApiVersion`,
     // `NewVersionedApi`) or leaves the routing world (`app.Services`).
-    return BUILDER_PRESERVING.test(call.name) ? current : undefined;
+    return BUILDER_PRESERVING.test(call.name) ? { kind: 'router', router } : { kind: 'lost', after: call.name };
+  }
+
+  private mapRoute(call: CsCall, verb: HttpMethod | undefined, router: Router, context: Context): Value {
+    this.visitedCalls.add(`${context.file}:${call.offset}`);
+    const where = { file: context.file, line: call.line };
+    const routePath = evaluateString(positional(call.args, 0) ?? call.args[0]?.value, this.model.constants);
+    if (routePath === undefined) {
+      this.unresolved(`The path of ${call.name}(${truncate(call.argsText)})`, where);
+      return { kind: 'routes', routes: [] };
+    }
+    const methods = verb !== undefined ? [verb] : literalMethods(call.args[1]?.value);
+    if (methods === undefined) {
+      this.unresolved(`The HTTP methods of MapMethods("${routePath}", ...)`, where);
+      return { kind: 'routes', routes: [] };
+    }
+    const added = methods.map((method): Route => {
+      const handler = readHandler(call, method, aspNetParams(routePath), context.file, { model: this.model, auth: this.auth, services: this.services });
+      return {
+        router,
+        method,
+        path: routePath,
+        file: context.file,
+        line: call.line,
+        middleware: [...handler.guards],
+        branches: context.branches,
+        specExcluded: handler.specExcluded,
+        ...(handler.handler === undefined ? {} : { handler: handler.handler }),
+        ...(handler.requestShape === undefined ? {} : { requestShape: handler.requestShape }),
+        ...(handler.responseShape === undefined ? {} : { responseShape: handler.responseShape }),
+      };
+    });
+    this.routes.push(...added);
+    return { kind: 'routes', routes: added };
+  }
+
+  private mapClass(call: CsCall, router: Router, context: Context): Value {
+    const where = { file: context.file, line: call.line };
+    const typeName = call.generic[0];
+    let mapped: MappedResult;
+    if (call.name === 'MapHub') {
+      const hubPath = evaluateString(positional(call.args, 0), this.model.constants);
+      if (typeName === undefined || hubPath === undefined) {
+        this.unresolved(`The hub type or path of MapHub(${truncate(call.argsText)})`, where);
+        return NOTHING_MAPPED;
+      }
+      mapped = hubEndpoints(this.model, simpleName(typeName), hubPath, where, this.auth);
+    } else {
+      if (typeName === undefined) {
+        this.gaps.push({
+          extractor: 'endpoints',
+          kind: 'aspnet-grpc-service-unresolved',
+          message: 'A gRPC service is mapped here without a service type argument (code-first or dynamic registration); its methods are not documented.',
+          source: where,
+        });
+        return NOTHING_MAPPED;
+      }
+      mapped = grpcEndpoints(this.model, simpleName(typeName), where, this.auth);
+    }
+    this.gaps.push(...mapped.gaps);
+    if (mapped.type !== undefined) for (const part of this.model.partsOf(mapped.type)) this.mappedTypes.add(part);
+    const added = mapped.endpoints.map((endpoint: MappedEndpoint): Route => ({
+      router,
+      method: endpoint.method,
+      path: endpoint.path,
+      ...(endpoint.event === undefined ? {} : { event: endpoint.event }),
+      ...(endpoint.absolute === true ? { absolute: true } : {}),
+      protocol: endpoint.protocol,
+      ...(endpoint.streaming === undefined ? {} : { streaming: endpoint.streaming }),
+      file: endpoint.file,
+      line: endpoint.line,
+      middleware: [...endpoint.middleware],
+      branches: context.branches,
+      specExcluded: false,
+      ...(endpoint.handler === undefined ? {} : { handler: endpoint.handler }),
+      ...(endpoint.requestShape === undefined ? {} : { requestShape: endpoint.requestShape }),
+      ...(endpoint.responseShape === undefined ? {} : { responseShape: endpoint.responseShape }),
+    }));
+    this.routes.push(...added);
+    return { kind: 'routes', routes: added };
+  }
+
+  /** `.Produces<T>()` and `.Accepts<T>()` name a shape the handler did not. */
+  private declaredShapes(call: CsCall, routes: readonly Route[]): void {
+    if (call.name !== 'Produces' && call.name !== 'Accepts') return;
+    const type = call.generic.length === 1 ? call.generic[0] : call.args.find((arg: CsArg) => arg.value.k === 'typeof')?.value;
+    const name = typeof type === 'string' ? type : type?.k === 'typeof' ? type.type : undefined;
+    if (name === undefined) return;
+    if (call.name === 'Produces') {
+      const status = shapeOfProducesAttributes([{ name: 'ProducesResponseType', generic: [name], args: call.args.filter((arg) => arg.value.k !== 'typeof'), argsText: '', line: call.line }]);
+      if (status === undefined) return;
+      for (const route of routes) route.responseShape ??= { name, kind: 'csharp' };
+    } else {
+      for (const route of routes) route.requestShape ??= { name, kind: 'csharp' };
+    }
   }
 
   /**
    * Follow a call into an in-repo registrar, binding its route-builder
-   * parameters to the builders the caller passes.
+   * parameters to the builders the caller passes. What it returns decides what
+   * a chained convention covers: `orders.MapOrdersApi().RequireAuthorization()`
+   * protects the group the registrar returns, not the builder it was called on.
    */
-  private callRegistrar(
-    model: FileModel,
-    call: ChainCall,
-    receiver: Router | undefined,
-    env: Map<string, Value>,
-    depth: number,
-  ): Value | undefined {
-    const { source } = model;
-    const argRanges = topLevelRanges(source.masked, call.argsStart as number, call.argsEnd as number);
-    const passed: (Value | undefined)[] = argRanges.map(([start, end]) => {
-      const offset = start + (source.masked.slice(start, end).length - source.masked.slice(start, end).trimStart().length);
-      const chain = readChainAt(source, offset);
-      if (chain === undefined || source.masked.slice(chain.end, end).trim() !== '') return undefined;
-      return this.evaluateChain(model, chain, env, depth);
-    });
-    const actual = receiver === undefined ? passed : [{ kind: 'router', router: receiver } as Value, ...passed];
+  private callRegistrar(call: CsCall, receiver: Router | undefined, context: Context, qualifier: string | undefined): Value | undefined {
+    const passed = call.args.map((arg) => this.evaluate(arg.value, context));
+    const actual: (Value | undefined)[] = receiver === undefined ? passed : [{ kind: 'router', router: receiver }, ...passed];
     // Nothing that was passed is a route builder: this is some other method of the same name.
     if (!actual.some((value) => value?.kind === 'router')) return undefined;
 
     // Overloads share a name; the argument count tells them apart. bitwarden's
     // `WithPamDefaults(this group)` forwards to `WithPamDefaults(this group, policy, flag)`.
-    const accepts = (fn: CSharpFunction): boolean => {
-      const required = fn.parameters.filter((parameter) => parameter.optional !== true && parameter.variadic !== true).length;
-      const variadic = fn.parameters.some((parameter) => parameter.variadic === true);
-      return actual.length >= required && (variadic || actual.length <= fn.parameters.length);
+    const accepts = (fn: CsFunction): boolean => {
+      const required = fn.params.filter((param) => !param.optional && !param.variadic).length;
+      const variadic = fn.params.some((param) => param.variadic);
+      return actual.length >= required && (variadic || actual.length <= fn.params.length);
     };
     const candidates = nearest(
       this.registrars.filter(
         (fn) =>
           fn.name === call.name &&
           !isCarterModule(fn) &&
-          (receiver === undefined || fn.parameters[0]?.isThis === true) &&
+          (receiver === undefined || fn.params[0]?.isThis === true) &&
+          (qualifier === undefined || fn.ownerType === qualifier) &&
           accepts(fn),
       ),
-      source.file,
+      context.file,
+      this.model.projectOf,
     );
     if (candidates.length !== 1) {
       if (candidates.length > 1) {
@@ -520,57 +546,38 @@ class Evaluation {
           message:
             `${call.name}(...) is declared ${candidates.length} times in this repository, so which one this call ` +
             'reaches is not established. The endpoints of each are listed without this mount prefix.',
-          source: { file: source.file, line: call.line },
+          source: { file: context.file, line: call.line },
         });
       }
       return undefined;
     }
-    const target = candidates[0] as CSharpFunction;
+    const target = candidates[0] as CsFunction;
     const bound = new Map<string, Value>();
-    target.parameters.forEach((parameter, index) => {
+    target.params.forEach((param, index) => {
       const value = actual[index];
-      if (parameter.isRouter && value?.kind === 'router') bound.set(parameter.name, value);
+      if (isRouterType(param.type) && value?.kind === 'router') bound.set(param.name, value);
     });
     if (bound.size === 0) return undefined;
     this.entered.add(target);
-    const targetModel = this.modelOf(target);
-    // A registrar called in one branch of an if/else registers its routes only when that branch runs.
-    const outerContext = this.branchContext;
-    this.branchContext = [...outerContext, ...this.branchesAt(model, call.start)];
-    this.evaluateScope(targetModel, target, bound, depth + 1);
-    this.branchContext = outerContext;
-
-    // What the registrar hands back decides what a chained convention covers:
-    // `orders.MapOrdersApi().RequireAuthorization()` protects the returned
-    // group, not the builder it was called on.
-    const body = targetModel.source.flat.slice(target.bodyStart, target.bodyEnd);
-    // `return group;`, and also `return group.RequireX();` or an expression body
-    // `=> group.WithDefaults(...)`: a chain of conventions on the bound builder
-    // hands that same builder back. A chain that maps (`MapGroup`, `MapGet`)
-    // returns something else, so it is not followed.
-    const returnedExpressions = [
-      ...[...body.matchAll(/\breturn\s+([^;]+);/g)].map((match) => match[1] as string),
-      ...(body.startsWith('=>') ? [body.slice(2)] : []),
-    ];
-    const returned = new Set(
-      returnedExpressions.flatMap((expression) => {
-        const root = /^\s*([A-Za-z_]\w*)\s*(?:\.|$)/.exec(expression)?.[1];
-        return root === undefined || /\.\s*Map\w*\s*[<(]/.test(expression) ? [] : [root];
-      }),
-    );
-    return returned.size === 1 ? bound.get([...returned][0] as string) : undefined;
+    const returns = this.evaluateFunction(target, bound, context.depth + 1, context.branches, context.inLoop);
+    const [first] = returns;
+    return first !== undefined && first.kind !== 'lost' && returns.every((value) => value === first) ? first : undefined;
   }
 
-  /** `<file>@<chain>#<branch>` for each if/else branch around `offset`. */
-  private branchesAt(model: FileModel, offset: number): readonly string[] {
-    let branches = this.branchCache.get(model);
-    if (branches === undefined) {
-      branches = readExclusiveBranches(model.source.masked);
-      this.branchCache.set(model, branches);
-    }
-    return branches
-      .filter((branch) => offset >= branch.start && offset < branch.end)
-      .map((branch) => `${model.source.file}@${branch.chain}#${branch.branch}`);
+  /**
+   * `var app = BuildApp(config);` where the one in-repo `BuildApp` nearest the
+   * caller returns a `WebApplication`: the result is an application whose
+   * routes start at the root.
+   */
+  private isApplicationFactory(name: string, file: string): boolean {
+    const factories = this.model.functionsNamed(name).filter((fn) => fn.hasBody && fn.returnType === 'WebApplication');
+    return nearest(factories, file, this.model.projectOf).length === 1;
+  }
+
+  private conventionLabel(call: CsCall, file: string): string {
+    const generic = call.generic.length === 0 ? '' : `<${call.generic.join(', ')}>`;
+    const label = `${call.name}${generic}${call.argsText === '' ? '' : `(${call.argsText})`}`;
+    return call.name === 'RequireAuthorization' ? this.auth.describe(label, policyOfConvention(call, this.model), file) : label;
   }
 
   private unresolved(what: string, where: { file: string; line: number }): void {
@@ -583,156 +590,90 @@ class Evaluation {
   }
 }
 
-/**
- * Same-named registrars in a solution usually live in different projects
- * (`Todo.Api` and `Todo.Web` each with a `MapTodos`), and a call reaches the
- * one in its own project. When exactly one candidate shares more leading
- * directories with the caller than every other, that is the one; otherwise all
- * are returned and the call is reported as ambiguous.
- */
-function nearest(candidates: readonly CSharpFunction[], callerFile: string): readonly CSharpFunction[] {
-  if (candidates.length < 2) return candidates;
-  const caller = callerFile.split('/').slice(0, -1);
-  const shared = (file: string): number => {
-    const parts = file.split('/').slice(0, -1);
-    let count = 0;
-    while (count < caller.length && count < parts.length && caller[count] === parts[count]) count += 1;
-    return count;
-  };
-  const best = Math.max(...candidates.map((fn) => shared(fn.file)));
-  const closest = candidates.filter((fn) => shared(fn.file) === best);
-  return best > 0 && closest.length === 1 ? closest : candidates;
-}
-
-/** A registrar followed from two call sites with the same builder yields each route once. */
-function distinctRoutes(entries: readonly EndpointEntry[]): readonly EndpointEntry[] {
-  const seen = new Set<string>();
-  return entries.filter((entry) => {
-    const key = [entry.method, entry.path, entry.source.file, entry.source.line, entry.finalPathResolved].join('|');
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 /** The result of mapping something that is not a route this reader lists. */
 const NOTHING_MAPPED: Value = Object.freeze({ kind: 'routes', routes: [] as Route[] });
 
 function newRoot(resolved: boolean): Value {
-  return { kind: 'router', router: { prefix: '', resolved, middleware: [] } };
+  return { kind: 'router', router: { prefix: '', resolved, middleware: [], specExcluded: false } };
 }
 
-function ancestry(router: Router): readonly Router[] {
-  const chain: Router[] = [];
-  for (let current: Router | undefined = router; current !== undefined; current = current.parent) chain.unshift(current);
-  return chain;
-}
-
-interface AttributeText {
-  readonly name: string;
-  readonly args: string;
-}
-
-const GUARD_ATTRIBUTES: ReadonlySet<string> = new Set(['Authorize', 'AllowAnonymous']);
-
-function isGuard(attribute: AttributeText): boolean {
-  return GUARD_ATTRIBUTES.has(attribute.name);
-}
-
-/** Printed the way the controller reader prints the same attribute. */
-function describeGuardText(attribute: AttributeText): string {
-  const args = compact(attribute.args);
-  return args === '' ? attribute.name : `${attribute.name}(${args})`;
-}
-
-/** The attribute lists written in front of a lambda: `[Authorize(Roles = "Admin")] async (ctx) => ...`. */
-function leadingAttributes(handler: string): readonly AttributeText[] {
-  const found: AttributeText[] = [];
-  let rest = handler.trimStart();
-  while (rest.startsWith('[')) {
-    let depth = 0;
-    let close = -1;
-    let quote: string | undefined;
-    for (let index = 0; index < rest.length; index += 1) {
-      const char = rest[index] as string;
-      if (quote !== undefined) {
-        if (char === '\\') index += 1;
-        else if (char === quote) quote = undefined;
-        continue;
-      }
-      if (char === '"' || char === "'") quote = char;
-      else if (char === '[' || char === '(') depth += 1;
-      else if (char === ']' || char === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          close = index;
-          break;
-        }
-      }
-    }
-    if (close === -1) break;
-    for (const item of splitTopLevel(rest.slice(1, close))) {
-      const shape = /^(?:[A-Za-z_]\w*\s*\.\s*)*([A-Za-z_]\w*?)(?:Attribute)?\s*(?:\(([\s\S]*)\))?$/.exec(item.trim());
-      if (shape !== null) found.push({ name: shape[1] as string, args: shape[2] ?? '' });
-    }
-    rest = rest.slice(close + 1).trimStart();
-  }
-  // `[1, 2]` in front of nothing is a collection expression, not an attribute list.
-  return /^(?:async\s+)?(?:static\s+)?(?:[\w<>,.?[\]\s]+\s)?\(|^[A-Za-z_]\w*\s*=>/.test(rest) ? found : [];
-}
-
-function splitTopLevel(text: string): readonly string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let quote: string | undefined;
-  let current = '';
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index] as string;
-    if (quote !== undefined) {
-      current += char;
-      if (char === '\\') current += text[(index += 1)] ?? '';
-      else if (char === quote) quote = undefined;
-      continue;
-    }
-    if (char === '"' || char === "'") quote = char;
-    else if (char === '(' || char === '[') depth += 1;
-    else if (char === ')' || char === ']') depth -= 1;
-    if (char === ',' && depth === 0) {
-      parts.push(current);
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  if (current.trim() !== '') parts.push(current);
-  return parts;
-}
-
-function isCarterModule(fn: CSharpFunction): boolean {
+function isCarterModule(fn: CsFunction): boolean {
   return fn.ownerBases.some((base) => base === 'ICarterModule' || base === 'CarterModule');
 }
 
-function argumentTexts(source: CSharpSource, from: number, to: number): readonly string[] {
-  return topLevelRanges(source.masked, from, to).map(([start, end]) => source.code.slice(start, end).trim());
+function simpleName(type: string): string {
+  return type.replace(/<[\s\S]*$/, '').split('.').pop() ?? type;
 }
 
-function describeConvention(call: ChainCall, source: CSharpSource): string {
-  const generic = call.generic === undefined ? '' : `<${call.generic}>`;
-  const args = compact(source.code.slice(call.argsStart as number, call.argsEnd as number));
-  return `${call.name}${generic}${args === '' ? '' : `(${args})`}`;
+function truncate(text: string): string {
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
 }
 
-/** `new[] { "GET", "HEAD" }` → the methods; anything not made of literals → undefined. */
-function literalMethods(expression: string | undefined): readonly HttpMethod[] | undefined {
-  if (expression === undefined) return undefined;
-  const body = /^(?:new\s*(?:string)?\s*\[\s*\]\s*\{([\s\S]*)\}|\[([\s\S]*)\])$/.exec(expression.trim());
-  if (body === null) return undefined;
-  const items = (body[1] ?? body[2] ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
+function describeReceiver(receiver: CsExpr): string {
+  if (receiver.k === 'name') return `'${receiver.path.join('.')}'`;
+  if (receiver.k === 'call') return `the result of ${receiver.name}(...)`;
+  return 'an expression';
+}
+
+/** The application is created here: `WebApplication.Create…(…)` or a local typed `WebApplication`. */
+/**
+ * A repository that implements the framework itself (grpc-dotnet declares
+ * `MapGrpcService<T>` and `MapGrpcReflectionService`) is not registering routes
+ * with those definitions: calls to framework names are read as the
+ * framework's, so those extension-method definitions are neither followed
+ * nor audited. A plain static `CatalogApi.Map(group)` is still a registrar.
+ */
+function isFrameworkDefinition(fn: CsFunction): boolean {
+  return (FRAMEWORK_MAPPERS.has(fn.name) || VERBS.has(fn.name) || UNSUPPORTED.has(fn.name)) && fn.params[0]?.isThis === true && isRouterType(fn.params[0].type);
+}
+
+function createsApplication(fn: CsFunction): boolean {
+  let found = false;
+  const visit = (expression: CsExpr): void => {
+    if (expression.k === 'call' && expression.receiver?.k === 'name' && expression.receiver.path.join('.') === 'WebApplication' && /^Create/.test(expression.name)) found = true;
+  };
+  const statements = (list: readonly CsStmt[]): void => {
+    for (const statement of list) {
+      if (statement.k === 'local' && statement.type === 'WebApplication') found = true;
+      if (statement.k === 'block' || statement.k === 'loop') statements(statement.body);
+      else if (statement.k === 'if') for (const branch of statement.branches) statements(branch);
+      else visitStatementExpressions(statement, visit);
+    }
+  };
+  if (fn.body?.kind === 'block') statements(fn.body.statements);
+  else if (fn.body?.kind === 'expr') visitExpressions(fn.body.expr, visit);
+  return found;
+}
+
+const callCache = new WeakMap<CsFunction, ReadonlySet<string>>();
+
+/** Whether `fn`'s body calls a function named `name`. */
+function callsName(fn: CsFunction, name: string): boolean {
+  let names = callCache.get(fn);
+  if (names === undefined) {
+    const found = new Set<string>();
+    const visit = (expression: CsExpr): void => {
+      if (expression.k === 'call') found.add(expression.name);
+    };
+    if (fn.body?.kind === 'expr') visitExpressions(fn.body.expr, visit);
+    else for (const statement of fn.body?.statements ?? []) visitStatementExpressions(statement, visit);
+    names = found;
+    callCache.set(fn, names);
+  }
+  return names.has(name);
+}
+
+/** `new[] { "GET", "HEAD" }` / `[HttpMethods.Options]` → the methods; anything not made of literals → undefined. */
+function literalMethods(expression: CsExpr | undefined): readonly HttpMethod[] | undefined {
+  if (expression?.k !== 'array' || expression.items.length === 0) return undefined;
   const methods: HttpMethod[] = [];
-  for (const item of items) {
-    const literal = (/^"([A-Za-z]+)"$/.exec(item) ?? /^HttpMethods\s*\.\s*([A-Za-z]+)$/.exec(item))?.[1]?.toUpperCase();
+  for (const item of expression.items) {
+    const literal =
+      item.k === 'str' ? item.value.toUpperCase()
+      : item.k === 'name' && item.path.length === 2 && item.path[0] === 'HttpMethods' ? (item.path[1] as string).toUpperCase()
+      : undefined;
     if (literal === undefined || !HTTP_METHODS.has(literal)) return undefined;
     methods.push(literal as HttpMethod);
   }
-  return methods.length === 0 ? undefined : methods;
+  return [...new Set(methods)].sort(compareStrings) as HttpMethod[];
 }

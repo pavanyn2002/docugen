@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { analyseAspNetSources } from '../src/extract/endpoints/aspnet.js';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { analyseAspNetSources, loadAspNetGrammar } from '../src/extract/endpoints/aspnet.js';
 import { resolveDuplicates } from '../src/extract/endpoints/index.js';
 
 // bitwarden's util/Server/Startup.cs maps `GET /alive` once in the first branch
 // of an if / else if / else chain and again in its final else. Only one branch
 // runs, yet the two registrations used to be reported as competing.
+
+beforeAll(() => loadAspNetGrammar());
 
 const duplicates = (files: Record<string, string>) => {
   const result = analyseAspNetSources(new Map(Object.entries(files)));
