@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildJpaSchema, jpaProvider, scanJpaTypes } from '../src/extract/schema/jpa.js';
 import type { JpaParse } from '../src/extract/schema/jpa.js';
 import type { SchemaEntry, SchemaField } from '../src/types/entries.js';
 import type { SchemaProviderResult } from '../src/extract/schema/types.js';
+import { loadJvmGrammars } from '../src/extract/jvm-tree.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(TEST_DIR, 'fixtures', 'spring-app');
@@ -16,13 +17,16 @@ const field = (entry: SchemaEntry | undefined, name: string): SchemaField | unde
   entry?.fields.find((candidate) => candidate.name === name);
 const parse = (file: string, source: string): JpaParse => buildJpaSchema(scanJpaTypes(file, source));
 
+beforeAll(() => loadJvmGrammars());
+
 describe('JPA entities', () => {
-  it('lists one table per @Entity and none for a @MappedSuperclass', async () => {
+  it('lists one table per @Entity and @JoinTable, and none for a @MappedSuperclass', async () => {
     const result = await run();
 
     expect(result.entries.map((entry) => entry.name).sort()).toEqual([
       'customers',
       'legacy_records',
+      'order_tags',
       'purchase_order',
       'shipping_labels',
     ]);
@@ -94,16 +98,16 @@ describe('JPA entities', () => {
     const kinds = result.gaps.map((gap) => gap.kind);
     expect(kinds).toContain('jpa-embedded-not-expanded');
     expect(kinds).toContain('jpa-superclass-unresolved');
-    expect(kinds).toContain('java-parsed-heuristically');
+    expect(kinds).not.toContain('java-parsed-heuristically');
     expect(result.gaps.find((gap) => gap.kind === 'jpa-superclass-unresolved')?.message).toContain('ExternalBase');
   });
 
-  it('marks every entry as heuristic and links it to the class', async () => {
+  it('marks every entry as read from the syntax tree and links it to the class', async () => {
     const result = await run();
 
     const customers = table(result, 'customers');
-    expect(customers?.extractionMethod).toBe('regex');
-    expect(customers?.certainty).toBe('low');
+    expect(customers?.extractionMethod).toBe('ast');
+    expect(customers?.certainty).toBe('high');
     expect(customers?.source).toEqual({ file: 'src/main/java/com/example/shop/model/Customer.java', line: 8 });
   });
 
@@ -119,7 +123,7 @@ describe('JPA entities', () => {
 });
 
 describe('JPA parsing', () => {
-  it('does not invent a table for a single-table subclass', () => {
+  it('folds a single-table subclass into its root table instead of inventing one', () => {
     const result = parse(
       'Shapes.java',
       `@Entity @Table(name = "shapes") public class Shape { @Id private Long id; }
@@ -127,7 +131,10 @@ describe('JPA parsing', () => {
     );
 
     expect(result.entries.map((entry) => entry.name)).toEqual(['shapes']);
-    expect(result.gaps.map((gap) => gap.kind)).toContain('jpa-inheritance-not-expanded');
+    // A subclass column allows NULL in the shared table; the discriminator is JPA's default DTYPE.
+    expect(field(table(result, 'shapes'), 'radius')).toEqual({ name: 'radius', type: 'double', nullable: true });
+    expect(field(table(result, 'shapes'), 'dtype')).toEqual({ name: 'dtype', type: 'String', nullable: false });
+    expect(result.gaps.map((gap) => gap.kind)).not.toContain('jpa-inheritance-not-expanded');
   });
 
   it('gives a joined subclass its own table', () => {
@@ -179,9 +186,23 @@ describe('JPA parsing', () => {
   });
 
   it('flags an entity whose fields it could not read at all', () => {
-    const result = parse('User.kt', '@Entity\nclass User(@Id val id: Long, val name: String)');
+    const result = parse('User.kt', '@Entity\nclass User(id: Long)');
 
     expect(result.gaps.map((gap) => gap.kind)).toContain('jpa-entity-fields-not-read');
+  });
+
+  it('reads Kotlin properties declared in the primary constructor', () => {
+    const result = parse(
+      'User.kt',
+      '@Entity\n@Table(name = "users")\nclass User(\n  @Id @GeneratedValue val id: Long? = null,\n' +
+        '  @Column(nullable = false, unique = true) var email: String,\n  var age: Int = 0,\n  notStored: String\n)',
+    );
+
+    expect(table(result, 'users')?.fields).toEqual([
+      { name: 'age', type: 'Int', nullable: false },
+      { name: 'email', type: 'String', nullable: false, isUnique: true },
+      { name: 'id', type: 'Long', nullable: false, isPrimaryKey: true },
+    ]);
   });
 });
 

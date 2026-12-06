@@ -1,22 +1,24 @@
-import type { SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaIndex, SchemaRelation } from '../../types/entries.js';
 import {
-  annotationArguments,
-  arrayElements,
-  matchingBracket,
-  readJavaSource,
-  snakeCase,
-  stringLiteral,
-} from '../java-source.js';
-import type { JavaAnnotation, JavaSource, JavaTypeDecl } from '../java-source.js';
-import { evaluateSpringPath, readSpringConstants } from '../endpoints/spring-constants.js';
-import type { SpringConstants } from '../endpoints/spring-constants.js';
+  booleanOf,
+  compact,
+  elementsOf,
+  evaluateName,
+  literalOf,
+  nestedAnnotations,
+  readJvmFile,
+  simpleName,
+} from '../jvm-tree.js';
+import type { JvmAnnotation, JvmClass, JvmField, JvmFile, JvmValue } from '../jvm-tree.js';
 
 /**
- * Reads the JPA-relevant declarations out of one Java or Kotlin file.
+ * Reads the JPA-relevant declarations out of one Java or Kotlin file, from
+ * its syntax tree.
  *
  * This half only records what a single class says about itself. What a table
- * finally contains depends on its superclasses, which usually live in other
- * files, so that is resolved separately (jpa.ts) once every class is known.
+ * finally contains depends on its superclasses, embeddables and the entities
+ * its relations point at, which usually live in other files, so that is
+ * resolved separately (jpa.ts) once every class is known.
  */
 
 /**
@@ -31,6 +33,49 @@ export interface JpaUnresolvedName {
   /** What the name belongs to: `table`, `column 'emailAddress'`. */
   readonly subject: string;
   readonly expression: string;
+}
+
+/** A column as the class declares it, before inheritance and embedding are resolved. */
+export interface JpaColumn {
+  readonly name: string;
+  readonly type: string;
+  readonly nullable: boolean;
+  readonly isPrimaryKey?: boolean;
+  readonly isUnique?: boolean;
+  readonly defaultValue?: string;
+  /** True when the name was derived by the naming convention, not written. */
+  readonly derived?: boolean;
+}
+
+/** An `@Embedded` / `@EmbeddedId` value whose columns belong to the owning table. */
+export interface JpaEmbedded {
+  readonly field: string;
+  /** Simple name of the embeddable class. */
+  readonly type: string;
+  readonly isId: boolean;
+  /** `@AttributeOverride(name = "street", column = @Column(name = "addr_street"))`: attribute -> column. */
+  readonly overrides: ReadonlyMap<string, string>;
+}
+
+/** A join table a relation implies: `@ManyToMany`, or `@OneToMany` without `mappedBy` / `@JoinColumn`. */
+export interface JpaJoinTable {
+  readonly field: string;
+  readonly target: string;
+  readonly line: number;
+  /** `@JoinTable(name = ...)`; absent when the convention names it. */
+  readonly name?: string;
+  readonly joinColumns: readonly string[];
+  readonly inverseJoinColumns: readonly string[];
+}
+
+/** A to-one relation that owns a foreign key without naming it: the column is `<field>_<target key>`. */
+export interface JpaImplicitJoin {
+  readonly field: string;
+  readonly target: string;
+  readonly type: string;
+  readonly required: boolean;
+  readonly isPrimaryKey: boolean;
+  readonly isUnique: boolean;
 }
 
 export interface JpaType {
@@ -49,13 +94,22 @@ export interface JpaType {
   readonly entityName?: string;
   /** `@Inheritance(strategy = ...)`: SINGLE_TABLE, JOINED or TABLE_PER_CLASS. */
   readonly inheritance?: string;
+  /** `@DiscriminatorColumn(name = ...)`. */
+  readonly discriminatorColumn?: string;
+  /** `@PrimaryKeyJoinColumn(name = ...)` on a joined subclass. */
+  readonly primaryKeyJoinColumn?: string;
   readonly indexes: readonly SchemaIndex[];
-  readonly fields: readonly SchemaField[];
+  readonly fields: readonly JpaColumn[];
   readonly relations: readonly SchemaRelation[];
-  /** Field names whose columns live in an `@Embeddable` this reader does not expand. */
-  readonly embedded: readonly string[];
+  readonly embedded: readonly JpaEmbedded[];
   /** `@ElementCollection` fields: stored in a separate table that is not listed. */
   readonly elementCollections: readonly string[];
+  readonly joinTables: readonly JpaJoinTable[];
+  readonly implicitJoins: readonly JpaImplicitJoin[];
+  /** Which Java attribute each plain column came from, for `@AttributeOverride(name = ...)`. */
+  readonly attributes?: readonly { readonly attribute: string; readonly column: string }[];
+  /** Relations declared with `mappedBy`: the other side owns the column or join table. */
+  readonly inverseSides: readonly { readonly field: string; readonly target: string; readonly mappedBy: string }[];
   /**
    * Columns this class puts in *another* entity's table: a unidirectional
    * `@OneToMany` with `@JoinColumn(name = "owner_id")` stores `owner_id` on
@@ -78,19 +132,16 @@ const RELATION_CARDINALITY: ReadonlyMap<string, NonNullable<SchemaRelation['card
 ]);
 
 const NOT_NULL_ANNOTATIONS: ReadonlySet<string> = new Set(['NotNull', 'NotBlank', 'NotEmpty', 'NonNull', 'Id']);
-const JAVA_PRIMITIVES: ReadonlySet<string> = new Set([
-  'boolean',
-  'byte',
-  'char',
-  'double',
-  'float',
-  'int',
-  'long',
-  'short',
-]);
+const JAVA_PRIMITIVES: ReadonlySet<string> = new Set(['boolean', 'byte', 'char', 'double', 'float', 'int', 'long', 'short']);
+/** Kotlin types that compile to a Java primitive field when not nullable, which Hibernate maps NOT NULL. */
+const KOTLIN_PRIMITIVES: ReadonlySet<string> = new Set(['Boolean', 'Byte', 'Char', 'Double', 'Float', 'Int', 'Long', 'Short']);
+/** Not a column: computed (`@Formula`) or not persistent. */
+const NOT_A_COLUMN: ReadonlySet<string> = new Set(['Transient', 'Formula']);
 
-const ROOM_IMPORT = /\bandroidx\.room\b/;
-const JPA_IMPORT = /\b(?:jakarta|javax)\.persistence\b/;
+/** Read one file as a model, once; `jpaTypesOf` then applies constants without parsing again. */
+export function readJpaFile(file: string, contents: string): JvmFile {
+  return readJvmFile(file, contents, { extractor: 'schema', what: 'Entities' });
+}
 
 /**
  * `sharedConstants` holds `Class.NAME` constants declared in other files, so
@@ -99,22 +150,26 @@ const JPA_IMPORT = /\b(?:jakarta|javax)\.persistence\b/;
 export function scanJpaTypes(
   file: string,
   contents: string,
-  sharedConstants: SpringConstants = new Map(),
+  sharedConstants: ReadonlyMap<string, string> = new Map(),
 ): readonly JpaType[] {
-  const source = readJavaSource(file, contents);
-  const constants = new Map([...sharedConstants, ...readSpringConstants(source)]);
-  const isRoom = ROOM_IMPORT.test(source.masked) && !JPA_IMPORT.test(source.masked);
+  return jpaTypesOf(readJpaFile(file, contents), sharedConstants);
+}
+
+export function jpaTypesOf(source: JvmFile, sharedConstants: ReadonlyMap<string, string> = new Map()): readonly JpaType[] {
+  const constants = new Map([...sharedConstants, ...source.constants]);
+  const isRoom =
+    source.imports.some((name) => name.startsWith('androidx.room')) &&
+    !source.imports.some((name) => /^(?:jakarta|javax)\.persistence\b/.test(name));
   const types: JpaType[] = [];
 
-  for (const type of source.types) {
+  for (const type of source.classes) {
     const roleAnnotation = type.annotations.find((annotation) => ROLE_ANNOTATIONS.has(annotation.name));
     if (roleAnnotation === undefined) continue;
+    const base = { file: source.file, name: type.name, line: type.line };
 
     if (isRoom && roleAnnotation.name === 'Entity') {
       types.push({
-        file,
-        name: type.name,
-        line: type.line,
+        ...base,
         role: 'room-entity',
         unresolvedNames: [],
         indexes: [],
@@ -122,41 +177,45 @@ export function scanJpaTypes(
         relations: [],
         embedded: [],
         elementCollections: [],
+        joinTables: [],
+        implicitJoins: [],
+        inverseSides: [],
         foreignColumns: [],
       });
       continue;
     }
 
     const unresolvedNames: JpaUnresolvedName[] = [];
-    const named = (expression: string | undefined, subject: string): string | undefined => {
-      if (expression === undefined) return undefined;
-      const value = evaluateSpringPath(expression, constants);
-      if (value === undefined) unresolvedNames.push({ subject, expression: compact(expression) });
-      return value;
+    const named: NameReader = (value, subject) => {
+      if (value === undefined) return undefined;
+      const resolved = evaluateName(value, constants);
+      if (resolved === undefined) unresolvedNames.push({ subject, expression: compact(value.text) });
+      return resolved;
     };
 
-    const tableExpression = annotationArguments(annotationOf(type, 'Table')?.args).get('name');
+    const table = annotationOf(type.annotations, 'Table');
+    const tableExpression = table?.args.get('name');
     const tableName = named(tableExpression, 'table');
-    const entityName = named(annotationArguments(roleAnnotation.args).get('name'), 'entity');
+    const entityName = named(roleAnnotation.args.get('name'), 'entity');
     const inheritance = /\b(SINGLE_TABLE|JOINED|TABLE_PER_CLASS)\b/.exec(
-      annotationOf(type, 'Inheritance')?.args ?? '',
+      annotationOf(type.annotations, 'Inheritance')?.args.get('strategy')?.text ?? '',
     )?.[1];
-
-    const members = readMembers(source, type, named);
+    const discriminatorColumn = named(annotationOf(type.annotations, 'DiscriminatorColumn')?.args.get('name'), 'discriminator column');
+    const primaryKeyJoinColumn = named(annotationOf(type.annotations, 'PrimaryKeyJoinColumn')?.args.get('name'), 'primary key join column');
 
     types.push({
-      file,
-      name: type.name,
-      line: type.line,
+      ...base,
       role: ROLE_ANNOTATIONS.get(roleAnnotation.name) as JpaRole,
       ...(type.superclass === undefined ? {} : { superclass: type.superclass }),
       ...(tableName === undefined ? {} : { tableName }),
       ...(tableExpression !== undefined && tableName === undefined ? { tableNameUnresolved: true } : {}),
       ...(entityName === undefined ? {} : { entityName }),
       ...(inheritance === undefined ? {} : { inheritance }),
+      ...(discriminatorColumn === undefined ? {} : { discriminatorColumn }),
+      ...(primaryKeyJoinColumn === undefined ? {} : { primaryKeyJoinColumn }),
       unresolvedNames,
-      indexes: readIndexes(annotationOf(type, 'Table')?.args),
-      ...members,
+      indexes: readIndexes(table),
+      ...readMembers(type, source.language, named),
     });
   }
 
@@ -164,264 +223,197 @@ export function scanJpaTypes(
 }
 
 /** Resolve a name expression, recording it as unresolved when that fails. */
-type NameReader = (expression: string | undefined, subject: string) => string | undefined;
+type NameReader = (value: JvmValue | undefined, subject: string) => string | undefined;
 
-function compact(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-function annotationOf(type: JavaTypeDecl, name: string): JavaAnnotation | undefined {
-  return type.annotations.find((annotation) => annotation.name === name);
-}
-
-function literal(expression: string | undefined): string | undefined {
-  return expression === undefined ? undefined : stringLiteral(expression);
+function annotationOf(annotations: readonly JvmAnnotation[], name: string): JvmAnnotation | undefined {
+  return annotations.find((annotation) => annotation.name === name);
 }
 
 /** `@Index(columnList = "a, b DESC")` and `@UniqueConstraint(columnNames = {"a", "b"})`. */
-function readIndexes(tableArgs: string | undefined): readonly SchemaIndex[] {
-  if (tableArgs === undefined) return [];
+function readIndexes(table: JvmAnnotation | undefined): readonly SchemaIndex[] {
+  if (table === undefined) return [];
   const indexes: SchemaIndex[] = [];
-
-  for (const match of tableArgs.matchAll(/@(Index|UniqueConstraint)\s*\(((?:[^()"]|"(?:[^"\\]|\\.)*")*)\)/g)) {
-    const args = annotationArguments(match[2] as string);
-    const name = literal(args.get('name'));
-    const fields =
-      match[1] === 'Index'
-        ? (literal(args.get('columnList')) ?? '')
-            .split(',')
-            .map((column) => column.trim().split(/\s+/)[0] ?? '')
-        : arrayElements(args.get('columnNames') ?? '').map((column) => literal(column) ?? '');
-    const present = fields.filter((column) => column !== '');
-    if (present.length === 0) continue;
-
-    indexes.push({
-      ...(name === undefined || name === '' ? {} : { name }),
-      fields: present,
-      ...(match[1] === 'UniqueConstraint' || args.get('unique') === 'true' ? { unique: true } : {}),
-    });
+  for (const key of ['indexes', 'uniqueConstraints'] as const) {
+    for (const item of elementsOf(table.args.get(key))) {
+      if (item.kind !== 'annotation') continue;
+      const annotation = item.annotation;
+      if (annotation.name !== 'Index' && annotation.name !== 'UniqueConstraint') continue;
+      const name = literalOf(annotation.args.get('name'));
+      const fields = annotation.name === 'Index'
+        ? (literalOf(annotation.args.get('columnList')) ?? '').split(',').map((column) => column.trim().split(/\s+/)[0] ?? '')
+        : elementsOf(annotation.args.get('columnNames')).map((column) => literalOf(column) ?? '');
+      const present = fields.filter((column) => column !== '');
+      if (present.length === 0) continue;
+      indexes.push({
+        ...(name === undefined || name === '' ? {} : { name }),
+        fields: present,
+        ...(annotation.name === 'UniqueConstraint' || booleanOf(annotation.args.get('unique')) === true ? { unique: true } : {}),
+      });
+    }
   }
   return indexes;
 }
 
-interface Member {
-  /** Declaration text with annotations and any initialiser block removed. */
-  readonly text: string;
-  readonly annotations: readonly JavaAnnotation[];
+/** `List<Pet>` -> `Pet`, `Map<String, Pet>` -> `Pet`, `Pet` -> `Pet`. */
+function relationTarget(type: string): string {
+  const generic = /<([\s\S]*)>\s*\??$/.exec(type);
+  if (generic === null) return simpleName(type);
+  const parts = (generic[1] as string).split(',');
+  return simpleName((parts[parts.length - 1] as string).replace(/\b(?:out|in)\s+|\?\s*(?:extends|super)\s+|\?|\*/g, '').trim());
 }
 
-/**
- * Split a class body into its direct members.
- *
- * Java ends a field with `;` and opens a method or nested type with `{`, whose
- * whole block is skipped so a local variable is never mistaken for a field.
- * Kotlin has no terminator, so a newline ends a property once the line holds
- * something other than annotations.
- */
-function splitMembers(source: JavaSource, type: JavaTypeDecl): readonly Member[] {
-  if (type.bodyStart === undefined || type.bodyEnd === undefined) return [];
-  const { flat } = source;
-  const members: Member[] = [];
-  let start = type.bodyStart + 1;
-  let parens = 0;
-
-  const emit = (end: number): void => {
-    const annotations = source.annotations.filter(
-      (annotation) => annotation.start >= start && annotation.end <= end,
-    );
-    let text = flat.slice(start, end);
-    for (const annotation of annotations) {
-      text =
-        text.slice(0, annotation.start - start) +
-        ' '.repeat(annotation.end - annotation.start) +
-        text.slice(annotation.end - start);
-    }
-    if (text.trim() !== '') members.push({ text: text.replace(/\s+/g, ' ').trim(), annotations });
-    start = end + 1;
-  };
-
-  const hasDeclaration = (end: number): boolean => {
-    let text = flat.slice(start, end);
-    for (const annotation of source.annotations) {
-      if (annotation.start < start || annotation.end > end) continue;
-      text =
-        text.slice(0, annotation.start - start) +
-        ' '.repeat(annotation.end - annotation.start) +
-        text.slice(annotation.end - start);
-    }
-    return text.trim() !== '';
-  };
-
-  for (let i = start; i < type.bodyEnd; i += 1) {
-    const char = flat[i];
-    if (char === '(') parens += 1;
-    else if (char === ')') parens = Math.max(0, parens - 1);
-    else if (parens > 0) continue;
-    else if (char === ';') emit(i);
-    else if (char === '\n' && source.isKotlin && hasDeclaration(i)) emit(i);
-    else if (char === '{') {
-      const close = matchingBracket(flat, i);
-      if (close === -1) break;
-      // `= new ArrayList<>() {{ ... }}` or `= { 1, 2 }` is still one field: the
-      // block is its initialiser, so keep reading to the terminator.
-      const isInitialiser = flat.slice(start, i).includes('=');
-      if (isInitialiser) {
-        i = close;
-        continue;
-      }
-      // A method, nested type or initialiser block: nothing in it is a member.
-      i = close;
-      start = close + 1;
-    }
-  }
-  return members;
+/** Annotations that apply to the persistent field (Kotlin `@param:` ones do not). */
+function fieldAnnotations(member: JvmField): readonly JvmAnnotation[] {
+  return member.annotations.filter((annotation) => annotation.target !== 'param' && annotation.target !== 'setparam');
 }
 
-/** Modifiers, a type, then one or more declarators: `private int age, height = 0`. */
-const JAVA_FIELD =
-  /^((?:(?:public|protected|private|static|final|transient|volatile)\s+)*)([\w.]+(?:\s*<[^=]*>)?(?:\s*\[\s*\])*)\s+([A-Za-z_]\w*\s*(?:[=,][\s\S]*)?)$/;
-const JAVA_DECLARATOR = /^([A-Za-z_]\w*)\s*(?:\[\s*\]\s*)*(?:=[\s\S]*)?$/;
-const KOTLIN_PROPERTY =
-  /^((?:(?:public|protected|private|internal|open|override|lateinit|final|const)\s+)*)(?:var|val)\s+([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*(?:=[\s\S]*)?$/;
-
-interface Declared {
-  readonly modifiers: string;
-  readonly type: string;
-  readonly name: string;
+function readOverrides(annotations: readonly JvmAnnotation[], named: NameReader, owner: string): ReadonlyMap<string, string> {
+  const overrides = new Map<string, string>();
+  const all = [
+    ...annotations.filter((annotation) => annotation.name === 'AttributeOverride'),
+    ...annotations.flatMap((annotation) =>
+      annotation.name === 'AttributeOverrides' ? nestedAnnotations(annotation.args.get('value'), 'AttributeOverride') : [],
+    ),
+  ];
+  for (const override of all) {
+    const attribute = literalOf(override.args.get('name'));
+    const column = override.args.get('column');
+    const columnName = column?.kind === 'annotation' ? named(column.annotation.args.get('name'), `column override of '${owner}.${attribute ?? '?'}'`) : undefined;
+    if (attribute !== undefined && columnName !== undefined) overrides.set(attribute, columnName);
+  }
+  return overrides;
 }
 
-/**
- * The variables one member declares. Java allows several per statement
- * (`private int age, height;`), each of which is its own column.
- */
-function readDeclarations(text: string, isKotlin: boolean): readonly Declared[] {
-  if (isKotlin) {
-    const match = KOTLIN_PROPERTY.exec(text);
-    if (match === null) return [];
-    return [{ modifiers: match[1] as string, name: match[2] as string, type: (match[3] as string).trim() }];
-  }
-  // A parenthesis before any `=` is a method declared without a body.
-  const head = text.split('=')[0] as string;
-  if (head.includes('(')) return [];
-  const match = JAVA_FIELD.exec(text);
-  if (match === null) return [];
-  const type = (match[2] as string)
-    .replace(/\s+/g, ' ')
-    .replace(/\s*([<>,])\s*/g, (_, mark: string) => (mark === ',' ? ', ' : mark));
-
-  const declared: Declared[] = [];
-  for (const declarator of splitDeclarators(match[3] as string)) {
-    const name = JAVA_DECLARATOR.exec(declarator)?.[1];
-    if (name !== undefined) declared.push({ modifiers: match[1] as string, type, name });
-  }
-  return declared;
-}
-
-/** Split `a = new HashMap<K, V>(), b` on the commas that separate variables. */
-function splitDeclarators(text: string): readonly string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let current = '';
-  for (const char of text) {
-    if (char === '(' || char === '{' || char === '[' || char === '<') depth += 1;
-    else if (char === ')' || char === '}' || char === ']' || char === '>') depth = Math.max(0, depth - 1);
-    if (char === ',' && depth === 0) {
-      parts.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  parts.push(current.trim());
-  return parts.filter((part) => part !== '');
+function joinColumnNames(value: JvmValue | undefined, named: NameReader, subject: string): readonly string[] {
+  return nestedAnnotations(value, 'JoinColumn').flatMap((join) => {
+    const name = named(join.args.get('name'), subject);
+    return name === undefined ? [] : [name];
+  });
 }
 
 function readMembers(
-  source: JavaSource,
-  type: JavaTypeDecl,
+  type: JvmClass,
+  language: JvmFile['language'],
   named: NameReader,
-): Pick<JpaType, 'fields' | 'relations' | 'embedded' | 'elementCollections' | 'foreignColumns'> {
+): Pick<JpaType, 'fields' | 'relations' | 'embedded' | 'elementCollections' | 'joinTables' | 'implicitJoins' | 'inverseSides' | 'foreignColumns' | 'attributes'> {
   const foreignColumns: { targetModel: string; column: string }[] = [];
-  const fields: SchemaField[] = [];
+  const fields: JpaColumn[] = [];
   const relations: SchemaRelation[] = [];
-  const embedded: string[] = [];
+  const embedded: JpaEmbedded[] = [];
   const elementCollections: string[] = [];
+  const joinTables: JpaJoinTable[] = [];
+  const implicitJoins: JpaImplicitJoin[] = [];
+  const inverseSides: { field: string; target: string; mappedBy: string }[] = [];
+  const attributes: { attribute: string; column: string }[] = [];
 
-  const declarations = splitMembers(source, type).flatMap((member) =>
-    readDeclarations(member.text, source.isKotlin).map((declared) => ({ member, declared })),
-  );
+  for (const member of type.fields) {
+    if (member.modifiers.some((modifier) => modifier === 'static' || modifier === 'transient' || modifier === 'const')) continue;
+    const annotations = fieldAnnotations(member);
+    const annotated = new Map(annotations.map((annotation) => [annotation.name, annotation]));
+    if ([...NOT_A_COLUMN].some((name) => annotated.has(name))) continue;
 
-  for (const { member, declared } of declarations) {
-    if (/\b(?:static|transient|const)\b/.test(declared.modifiers)) continue;
-
-    const annotated = new Map(member.annotations.map((annotation) => [annotation.name, annotation]));
-    if (annotated.has('Transient')) continue;
+    const declaredType = member.type.replace(/\?$/, '');
     if (annotated.has('Embedded') || annotated.has('EmbeddedId')) {
-      embedded.push(declared.name);
+      embedded.push({
+        field: member.name,
+        type: simpleName(declaredType),
+        isId: annotated.has('EmbeddedId'),
+        overrides: readOverrides(annotations, named, member.name),
+      });
       continue;
     }
     if (annotated.has('ElementCollection')) {
-      elementCollections.push(declared.name);
+      elementCollections.push(member.name);
       continue;
     }
 
-    const declaredType = declared.type.replace(/\?$/, '');
-    const hasNotNull = member.annotations.some((annotation) => NOT_NULL_ANNOTATIONS.has(annotation.name));
-
-    const relationAnnotation = member.annotations.find((annotation) => RELATION_CARDINALITY.has(annotation.name));
+    const hasNotNull = annotations.some((annotation) => NOT_NULL_ANNOTATIONS.has(annotation.name));
+    const relationAnnotation = annotations.find((annotation) => RELATION_CARDINALITY.has(annotation.name));
     if (relationAnnotation !== undefined) {
-      const relationArgs = annotationArguments(relationAnnotation.args);
-      const target = (
-        /^([\w.]+)(?:\.class|::class)/.exec(relationArgs.get('targetEntity') ?? '')?.[1] ??
-        relationTarget(declaredType)
-      )
-        .split('.')
-        .pop() as string;
-      relations.push({
-        field: declared.name,
-        targetModel: target,
-        cardinality: RELATION_CARDINALITY.get(relationAnnotation.name) as NonNullable<SchemaRelation['cardinality']>,
-      });
+      const target = (() => {
+        const explicit = relationAnnotation.args.get('targetEntity');
+        return explicit?.kind === 'class' ? explicit.name : relationTarget(declaredType);
+      })();
+      const cardinality = RELATION_CARDINALITY.get(relationAnnotation.name) as NonNullable<SchemaRelation['cardinality']>;
+      relations.push({ field: member.name, targetModel: target, cardinality });
 
-      // Only the owning side of a to-one relation has a column in this table,
-      // and only an explicit @JoinColumn states what it is called.
-      const join = annotationArguments(annotated.get('JoinColumn')?.args);
-      const joinName = named(join.get('name'), `join column of '${declared.name}'`);
+      const join = annotated.get('JoinColumn');
+      const joinName = named(join?.args.get('name'), `join column of '${member.name}'`);
+      const mappedBy = relationAnnotation.args.has('mappedBy');
+      const mappedByName = literalOf(relationAnnotation.args.get('mappedBy'));
+      if (mappedByName !== undefined) inverseSides.push({ field: member.name, target, mappedBy: mappedByName });
       const ownsColumn = relationAnnotation.name === 'ManyToOne' || relationAnnotation.name === 'OneToOne';
-      if (ownsColumn && joinName !== undefined && !relationArgs.has('mappedBy')) {
-        const required =
-          join.get('nullable') === 'false' || relationArgs.get('optional') === 'false' || hasNotNull;
+      const required =
+        booleanOf(join?.args.get('nullable')) === false ||
+        booleanOf(relationAnnotation.args.get('optional')) === false ||
+        hasNotNull;
+      // Only the owning side of a to-one relation has a column in this table.
+      if (ownsColumn && !mappedBy && joinName !== undefined) {
         fields.push({
           name: joinName,
           type: declaredType,
           nullable: !required,
           ...(annotated.has('Id') ? { isPrimaryKey: true } : {}),
-          ...(join.get('unique') === 'true' ? { isUnique: true } : {}),
+          ...(booleanOf(join?.args.get('unique')) === true ? { isUnique: true } : {}),
+        });
+      } else if (ownsColumn && !mappedBy && join?.args.has('name') !== true && !annotated.has('JoinTable') && !annotated.has('MapsId')) {
+        // No name written: JPA names it `<field>_<referenced key column>`, which
+        // needs the target's key, known only once every class is read.
+        implicitJoins.push({
+          field: member.name,
+          target,
+          type: declaredType,
+          required,
+          isPrimaryKey: annotated.has('Id'),
+          isUnique: booleanOf(join?.args.get('unique')) === true || relationAnnotation.name === 'OneToOne',
         });
       }
-      if (relationAnnotation.name === 'OneToMany' && joinName !== undefined && !relationArgs.has('mappedBy')) {
+      if (relationAnnotation.name === 'OneToMany' && joinName !== undefined && !mappedBy) {
         foreignColumns.push({ targetModel: target, column: joinName });
+      }
+      const usesJoinTable =
+        !mappedBy &&
+        (relationAnnotation.name === 'ManyToMany' ||
+          annotated.has('JoinTable') ||
+          (relationAnnotation.name === 'OneToMany' && join === undefined));
+      if (usesJoinTable) {
+        const joinTable = annotated.get('JoinTable');
+        const name = named(joinTable?.args.get('name'), `join table of '${member.name}'`);
+        joinTables.push({
+          field: member.name,
+          target,
+          line: member.line,
+          ...(name === undefined ? {} : { name }),
+          joinColumns: joinColumnNames(joinTable?.args.get('joinColumns'), named, `join table column of '${member.name}'`),
+          inverseJoinColumns: joinColumnNames(joinTable?.args.get('inverseJoinColumns'), named, `join table column of '${member.name}'`),
+        });
       }
       continue;
     }
 
-    const column = annotationArguments(annotated.get('Column')?.args);
+    const column = annotated.get('Column');
+    const columnName = named(column?.args.get('name'), `column of '${member.name}'`);
+    const isKotlinPrimitive = language === 'kotlin' && !member.type.endsWith('?') && KOTLIN_PRIMITIVES.has(declaredType);
+    const defaultValue = literalOf(annotated.get('ColumnDefault')?.args.get('value'));
+    attributes.push({ attribute: member.name, column: columnName ?? snakeCase(member.name) });
     fields.push({
-      name: named(column.get('name'), `column of '${declared.name}'`) ?? snakeCase(declared.name),
+      name: columnName ?? snakeCase(member.name),
       type: declaredType,
-      nullable: !(hasNotNull || column.get('nullable') === 'false' || JAVA_PRIMITIVES.has(declaredType)),
+      nullable: !(hasNotNull || booleanOf(column?.args.get('nullable')) === false || JAVA_PRIMITIVES.has(declaredType) || isKotlinPrimitive),
       ...(annotated.has('Id') ? { isPrimaryKey: true } : {}),
-      ...(column.get('unique') === 'true' ? { isUnique: true } : {}),
+      ...(booleanOf(column?.args.get('unique')) === true ? { isUnique: true } : {}),
+      ...(defaultValue === undefined ? {} : { defaultValue }),
+      ...(columnName === undefined ? { derived: true } : {}),
     });
   }
 
-  return { fields, relations, embedded, elementCollections, foreignColumns };
+  return { fields, relations, embedded, elementCollections, joinTables, implicitJoins, inverseSides, foreignColumns, attributes };
 }
 
-/** `List<Pet>` → `Pet`, `Map<String, Pet>` → `Pet`, `Pet` → `Pet`. */
-function relationTarget(type: string): string {
-  const generic = /<([\s\S]*)>\s*$/.exec(type);
-  if (generic === null) return type;
-  const parts = (generic[1] as string).split(',');
-  return (parts[parts.length - 1] as string).replace(/\b(?:out|in)\s+|\?\s*(?:extends|super)\s+|\?/g, '').trim();
+/** Spring Boot's physical naming: `emailAddress` -> `email_address`, `HTTPCode` -> `http_code`. */
+export function snakeCase(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
 }
