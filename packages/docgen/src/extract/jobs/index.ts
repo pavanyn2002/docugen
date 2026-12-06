@@ -15,6 +15,7 @@ import { extractSpringJobs } from './spring-jobs.js';
 import { extractRailsJobs } from './rails-jobs.js';
 import { extractLaravelJobs } from './laravel-jobs.js';
 import { extractDotnetJobs } from './dotnet-jobs.js';
+import { extractGoJobs } from './go-jobs.js';
 import { compareStrings } from '../../util/sort.js';
 
 /**
@@ -109,6 +110,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
       await extractRailsJobs({ root: context.root, exclude }),
       await extractLaravelJobs({ root: context.root, exclude }),
       await extractDotnetJobs({ root: context.root, exclude }),
+      await extractGoJobs({ root: context.root, exclude }),
     ]) {
       for (const entry of other.entries) {
         if (entry.runtime !== undefined) detected.add(entry.runtime);
