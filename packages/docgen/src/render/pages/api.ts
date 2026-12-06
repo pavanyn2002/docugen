@@ -6,6 +6,7 @@ import { certaintyBadge, code, note, renderFrontMatter, section, sourceLink, tab
 import type { Surface } from '../../surface/types.js';
 import { workspaceLabel } from '../../detect/ownership.js';
 import { isProtocolEntry, renderGrpcServices, renderRealtime } from './api-protocols.js';
+import { shapeLinks } from './api-shapes.js';
 
 /** api.md — every endpoint the service serves, grouped by resource. */
 export function renderApiPage(args: {
@@ -68,6 +69,8 @@ export function renderApiPage(args: {
   const httpEntries = result.entries.filter((entry) => !isProtocolEntry(entry));
   const protocolEntries = result.entries.filter(isProtocolEntry);
   const shared = sharedMiddleware(httpEntries);
+  // Shapes whose fields were read are listed once below; endpoint rows link to them.
+  const shapes = shapeLinks(result, outDir);
   const ownMiddleware = (entry: EndpointEntry): readonly string[] =>
     entry.middleware.slice(shared.get(entry.application ?? '')?.length ?? 0);
 
@@ -90,8 +93,12 @@ export function renderApiPage(args: {
     },
     {
       header: 'Request',
-      render: (entry: EndpointEntry) => entry.requestShape === undefined ? '—' : code(entry.requestShape.name),
+      render: (entry: EndpointEntry) => shapes.cell(entry.requestShape),
     },
+    // Shown only when a reader names response shapes, so other pages do not change.
+    ...(httpEntries.some((entry) => entry.responseShape !== undefined)
+      ? [{ header: 'Response', render: (entry: EndpointEntry) => shapes.cell(entry.responseShape) }]
+      : []),
     ...(specChecked ? [{
       header: 'In spec',
       render: (entry: EndpointEntry) =>
@@ -134,8 +141,9 @@ export function renderApiPage(args: {
   }
   const ungrouped = httpEntries.filter((entry) => !grouped.has(entry.id));
   if (ungrouped.length > 0) body += section('Other', table(columns, ungrouped), 3);
-  body += renderGrpcServices(protocolEntries, outDir, applicationLabel);
+  body += renderGrpcServices(protocolEntries, outDir, applicationLabel, shapes.cell);
   body += renderRealtime(protocolEntries, outDir, applicationLabel);
+  body += shapes.section;
   body += renderGaps(result.gaps, outDir);
   return body;
 }

@@ -206,6 +206,9 @@ export function parseNestController(
             ...(bodyShape(member, source) === undefined
               ? {}
               : { requestShape: bodyShape(member, source) as ShapeRef }),
+            ...(returnShape(member, source) === undefined
+              ? {}
+              : { responseShape: returnShape(member, source) as ShapeRef }),
           });
         }
       }
@@ -271,6 +274,38 @@ function bodyShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRe
     return { name: type, kind: 'typescript' };
   }
   return undefined;
+}
+
+/** Types a handler can return that are not a response body shape. */
+const NOT_A_SHAPE = new Set(['void', 'any', 'unknown', 'never', 'undefined', 'null', 'string', 'number', 'boolean', 'object', 'Object',
+  'Buffer', 'StreamableFile', 'Readable', 'Response', 'Record', 'Map', 'Set', 'Date']);
+
+/**
+ * The declared return type of a handler, unwrapped from `Promise<T>` or
+ * `Observable<T>`, when it names a type (`AlbumResponseDto`,
+ * `AlbumResponseDto[]`). Nest serialises the returned value as the body.
+ * Absent when the handler writes the response itself (`@Res()` without
+ * `passthrough`), returns a primitive, or declares no return type.
+ */
+function returnShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRef | undefined {
+  let type = method.type;
+  if (type === undefined) return undefined;
+  for (const parameter of method.parameters) {
+    const response = findDecorator(parameter, 'Res') ?? findDecorator(parameter, 'Response');
+    if (response === undefined) continue;
+    const options = response.arguments[0];
+    const passthrough = options !== undefined && ts.isObjectLiteralExpression(options) &&
+      getProperty(options, 'passthrough')?.kind === ts.SyntaxKind.TrueKeyword;
+    if (!passthrough) return undefined;
+  }
+  while (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) &&
+    (type.typeName.text === 'Promise' || type.typeName.text === 'Observable') && type.typeArguments?.length === 1) {
+    type = type.typeArguments[0] as ts.TypeNode;
+  }
+  const named = ts.isArrayTypeNode(type) ? type.elementType : type;
+  if (!ts.isTypeReferenceNode(named) || named.typeArguments !== undefined) return undefined;
+  if (ts.isIdentifier(named.typeName) && NOT_A_SHAPE.has(named.typeName.text)) return undefined;
+  return { name: type.getText(source).replace(/\s+/g, ' '), kind: 'typescript' };
 }
 
 /**

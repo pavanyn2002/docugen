@@ -221,6 +221,12 @@ export interface EndpointsResult extends ExtractResult<EndpointEntry> {
   readonly openapi?: OpenApiCrossCheckSummary;
   /** Gateway and proxy configuration read; absent when the repository has none. */
   readonly gateways?: readonly GatewayPolicySummary[];
+  /**
+   * Shapes that no endpoint names directly but a field of a request or
+   * response shape refers to (`ShapeField.shape`), read so that a change
+   * inside a nested shape can be compared too. Absent when there are none.
+   */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 // ── schema ───────────────────────────────────────────────────────────────────

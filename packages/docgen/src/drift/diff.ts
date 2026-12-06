@@ -1,4 +1,5 @@
 import { compareStrings } from '../util/sort.js';
+import { compareShapes } from './shape-diff.js';
 import type {
   ColumnFacts,
   ConfigFacts,
@@ -26,7 +27,7 @@ import type {
 export type ChangeImpact = 'breaking' | 'security' | 'additive' | 'info';
 export const CHANGE_IMPACTS: readonly ChangeImpact[] = ['breaking', 'security', 'additive', 'info'];
 
-export type ChangeCategory = 'endpoint' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage';
+export type ChangeCategory = 'endpoint' | 'shape' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage';
 
 export interface SemanticChange {
   readonly category: ChangeCategory;
@@ -39,6 +40,13 @@ export interface SemanticChange {
   readonly impact: ChangeImpact;
   /** One sentence a reviewer can read without the JSON. */
   readonly message: string;
+  /** Shape changes only: the shape's key in the snapshot's `shapes` section. */
+  readonly shape?: string;
+  /**
+   * Shape changes only: every endpoint that uses the shape, directly or through
+   * another shape, sorted. A change is reported once per shape, not per endpoint.
+   */
+  readonly endpoints?: readonly string[];
 }
 
 export interface SnapshotComparison {
@@ -72,6 +80,9 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotCompar
     removed: (key, value) => push(changes, 'endpoint', 'removed', key, 'breaking', `${endpointNoun(value)} ${key} was removed.`),
     changed: (key, x, y) => compareEndpoint(changes, key, x, y),
   }));
+  // Field-level shape rules (shape-diff.ts). A baseline without a `shapes`
+  // section was written before shapes were recorded: nothing to compare.
+  for (const change of compareShapes(before, after)) changes.push({ category: 'shape', ...change });
   section<RouteFacts>('routes', (a, b) => keyedDiff(a, b, {
     added: (key) => push(changes, 'route', 'added', key, 'additive', `Route ${key} was added.`),
     removed: (key) => push(changes, 'route', 'removed', key, 'breaking', `Route ${key} was removed.`),
