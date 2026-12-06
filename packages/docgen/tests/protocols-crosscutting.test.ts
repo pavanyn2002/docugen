@@ -65,6 +65,22 @@ describe('diff rules for gRPC and realtime endpoints', () => {
     expect(impacts([sayHello], [{ ...sayHello, middleware: ['auth'] }])).toEqual(['breaking changed RPC /helloworld.Greeter/SayHello guards']);
   });
 
+  it('a baseline written before protocol was recorded reports no protocol or streaming change', () => {
+    const { protocol: _protocol, streaming: _streaming, ...older } = chat;
+    void _protocol;
+    void _streaming;
+    expect(impacts([older], [chat])).toEqual([]);
+    const { protocol: _wsProtocol, ...olderWs } = ws;
+    void _wsProtocol;
+    expect(impacts([olderWs], [ws])).toEqual([]);
+  });
+
+  it('a shape that gains or drops its proto package qualifier is info, a different message breaking', () => {
+    const named = (request: string): EndpointEntry => ({ ...sayHello, requestShape: { name: request, kind: 'protobuf' } });
+    expect(impacts([named('HelloRequest')], [sayHello])).toEqual(['info changed RPC /helloworld.Greeter/SayHello request']);
+    expect(impacts([named('Greeting')], [sayHello])).toEqual(['breaking changed RPC /helloworld.Greeter/SayHello request']);
+  });
+
   it('HTTP-only snapshots are unchanged by the new facts', () => {
     expect(JSON.stringify(snapshotOf([entry('GET', '/orders')]).endpoints)).toBe(
       '{"GET /orders":{"method":"GET","path":"/orders","params":[],"guards":[],"resolved":true,"certainty":"high","file":"src/app.ts"}}',
