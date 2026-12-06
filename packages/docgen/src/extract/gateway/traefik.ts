@@ -339,7 +339,7 @@ function serviceUpstreams(service: string | undefined, services: Record<string, 
 export function composeUpstreams(file: string, service: string, body: Record<string, Json>): readonly string[] {
   const out = [service];
   const container = str(body['container_name']);
-  if (container !== undefined) out.push(container);
+  if (container !== undefined && container !== service) out.push(container);
   const build = body['build'];
   const context = str(build) ?? str(record(build)['context']);
   if (context !== undefined && !/^[a-z]+:\/\//i.test(context)) {

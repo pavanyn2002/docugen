@@ -41,6 +41,8 @@ const FILES = {
   'k8s/ingress.yaml': 'apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: { name: app }\nspec: {}\n',
   // Not gateway configuration: no marker.
   'config/settings.yml': 'server:\n  port: 3000\n',
+  // Translation catalogues are never read, whatever they contain.
+  'config/locales/en.yml': 'en:\n  help: "kind: Ingress, with an http_filters list"\n',
 };
 
 describe('gateway detection', () => {

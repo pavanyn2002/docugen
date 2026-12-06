@@ -51,17 +51,39 @@ const TOML_MARKER = /^\s*\[\[?\s*(?:http\.(?:routers|middlewares|services)|entry
 const APIM_MARKER = /<policies\b/;
 const APIM_IAC_MARKER = /Microsoft\.ApiManagement\/service[^'"]*\/policies/;
 
-const SKIP_JSON = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|composer\.(?:json|lock)|[^/]*\.lock\.json|\.eslintrc[^/]*|jsconfig\.json|\.babelrc[^/]*)$/;
+const SKIP_JSON = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|composer\.(?:json|lock)|[^/]*\.lock\.json|\.eslintrc[^/]*|jsconfig\.json|\.babelrc[^/]*|pnpm-lock\.yaml)$/;
+
+/**
+ * Translation catalogues: thousands of YAML and JSON files in a large
+ * repository (4,493 of Discourse's 4,946), and never gateway configuration.
+ */
+const SKIP_DIRECTORY = /(?:^|\/)(?:locales?|i18n|l10n|translations)\//;
+
+/** Files read at once: sequential reads of thousands of small files are slow on Windows. */
+const READ_CONCURRENCY = 16;
 
 export async function discoverGatewaySources(root: string, exclude: readonly string[]): Promise<readonly GatewaySource[]> {
-  const sources: GatewaySource[] = [];
-  for (const file of await candidateFiles(root, exclude)) {
-    const text = await readSmall(path.join(root, file));
-    if (text === undefined) continue;
-    const source = classify(file, text);
-    if (source !== undefined) sources.push(source);
-  }
-  return sources;
+  return scanCandidates(root, exclude, classify);
+}
+
+/**
+ * Read the candidate files a few at a time and keep what `pick` returns, in
+ * path order. Only kept results stay in memory, not every file's text.
+ */
+async function scanCandidates<T>(root: string, exclude: readonly string[], pick: (file: string, text: string) => T | undefined): Promise<readonly T[]> {
+  const files = await candidateFiles(root, exclude);
+  const picked: (T | undefined)[] = new Array<T | undefined>(files.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < files.length) {
+      const index = next++;
+      const file = files[index]!;
+      const text = await readSmall(path.join(root, file));
+      if (text !== undefined) picked[index] = pick(file, text);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, worker));
+  return picked.filter((item): item is T => item !== undefined);
 }
 
 /** A gateway kind found in the repository, with the first file that shows it. */
@@ -88,21 +110,18 @@ const KIND_MARKERS: readonly (readonly [RegExp, string, string])[] = [
  * report. A marker test only: the endpoints extractor does the reading.
  */
 export async function detectGateways(root: string, exclude: readonly string[]): Promise<readonly DetectedGateway[]> {
+  const perFile = await scanCandidates(root, exclude, (file, text): readonly DetectedGateway[] | undefined => {
+    const format = classifyText(file, text);
+    if (format === undefined) return undefined;
+    if (format === 'nginx') return [{ kind: 'nginx', name: 'nginx', file }];
+    return [
+      ...(SERVERLESS_FILE.test(file) ? [{ kind: 'aws-apigateway', name: 'AWS API Gateway', file }] : []),
+      ...KIND_MARKERS.filter(([marker]) => marker.test(text)).map(([, kind, name]) => ({ kind, name, file })),
+    ];
+  });
+  // The first file in path order names each kind.
   const found = new Map<string, DetectedGateway>();
-  for (const file of await candidateFiles(root, exclude)) {
-    const text = await readSmall(path.join(root, file));
-    if (text === undefined) continue;
-    const source = classifyText(file, text);
-    if (source === undefined) continue;
-    if (source === 'nginx') {
-      if (!found.has('nginx')) found.set('nginx', { kind: 'nginx', name: 'nginx', file });
-      continue;
-    }
-    if (SERVERLESS_FILE.test(file) && !found.has('aws-apigateway')) found.set('aws-apigateway', { kind: 'aws-apigateway', name: 'AWS API Gateway', file });
-    for (const [marker, kind, name] of KIND_MARKERS) {
-      if (marker.test(text) && !found.has(kind)) found.set(kind, { kind, name, file });
-    }
-  }
+  for (const gateway of perFile.flat()) if (!found.has(gateway.kind)) found.set(gateway.kind, gateway);
   return [...found.values()].sort((a, b) => compareStrings(a.kind, b.kind));
 }
 
@@ -123,7 +142,7 @@ async function candidateFiles(root: string, exclude: readonly string[]): Promise
   )
     .map(toPosix)
     .sort(compareStrings);
-  return [...new Set(files)].filter((file) => !SKIP_JSON.test(file));
+  return [...new Set(files)].filter((file) => !SKIP_JSON.test(file) && !SKIP_DIRECTORY.test(file));
 }
 
 async function readSmall(absolute: string): Promise<string | undefined> {
