@@ -152,7 +152,26 @@ class Evaluation {
         source: { file: fn.file, line: fn.line },
       });
     }
+    this.markFrameworkMapped();
     this.audit();
+  }
+
+  /**
+   * Services a framework definition maps itself (grpc-dotnet's
+   * `MapGrpcReflectionService` maps `ReflectionServiceImpl`) are served, and
+   * reported at the call site as framework endpoints; they are not unmapped.
+   */
+  private markFrameworkMapped(): void {
+    for (const fn of this.functions.filter(isFrameworkDefinition)) {
+      const visit = (expression: CsExpr): void => {
+        if (expression.k !== 'call' || (expression.name !== 'MapGrpcService' && expression.name !== 'MapHub')) return;
+        const generic = expression.generic[0];
+        const resolved = generic === undefined ? undefined : this.model.resolveType(simpleName(generic), fn.file);
+        if (resolved?.kind === 'found') for (const part of this.model.partsOf(resolved.type)) this.mappedTypes.add(part);
+      };
+      if (fn.body?.kind === 'expr') visitExpressions(fn.body.expr, visit);
+      else for (const statement of fn.body?.statements ?? []) visitStatementExpressions(statement, visit);
+    }
   }
 
   result(): MinimalApiResult {

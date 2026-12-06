@@ -1,7 +1,6 @@
 import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import v8 from 'node:v8';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry } from '../../types/entries.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';
@@ -47,21 +46,8 @@ const EMPTY: AspNetResult = { found: false, entries: [], gaps: [] };
 const RELEVANT =
   /\[\s*(?:Http[A-Z]|Route\b|ApiController\b|AcceptVerbs\b|Authorize\b|AllowAnonymous\b|Area\b|ApiExplorerSettings\b)|\.\s*Map[A-Z]\w*\s*[<(]|\bUse(?:Endpoints|Mvc)\b|\bconst\s+string\b|\bstatic\s+readonly\s+string\b|\bICarterModule\b|\bEndpoint(?:WithoutRequest)?\s*<|:\s*[\w.]*Controller(?:Base)?\b|\b(?:IEndpointRouteBuilder|RouteGroupBuilder|WebApplication|IApplicationBuilder)\b|:\s*(?:[\w.]*\.)?Hub\b|:\s*[\w.]+\.\w+Base\b|\bAddAuthorization|\bFallbackPolicy\b|\b(?:Try)?Add(?:Keyed)?(?:Scoped|Transient|Singleton)\s*</;
 
-/**
- * Load the C# grammar; {@link analyseAspNetSources} needs it loaded.
- *
- * The c_sharp grammar is a 7 MB WebAssembly module whose lexer is one very
- * large function. V8 optimises hot WebAssembly functions in the background,
- * and optimising that one takes a large compiler-zone allocation outside the
- * JavaScript heap. On a machine short of memory the allocation fails and the
- * process dies ("Fatal process out of memory: Zone"); measured on jellyfin
- * under memory pressure: 3 crashes in 5 runs without this flag, none in 12
- * with it. Keeping WebAssembly on the baseline compiler costs nothing
- * measurable here (jellyfin: 9 to 12 s either way). The flag is process-wide
- * and only affects WebAssembly.
- */
+/** Load the C# grammar; {@link analyseAspNetSources} needs it loaded. */
 export function loadAspNetGrammar(): Promise<void> {
-  v8.setFlagsFromString('--liftoff-only');
   return loadGrammar('c_sharp');
 }
 

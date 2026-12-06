@@ -330,6 +330,20 @@ describe('robustness', () => {
     expect(result.gaps).toEqual([]);
   });
 
+  it('treats a service a framework definition maps as served by the framework, not unmapped', () => {
+    const result = analyse({
+      'Program.cs': PROGRAM + 'app.MapGrpcReflectionService();' + NL,
+      'Extensions.cs':
+        'public static class GrpcReflectionEndpointRouteBuilderExtensions {\n' +
+        '  public static GrpcServiceEndpointConventionBuilder MapGrpcReflectionService(this IEndpointRouteBuilder builder) {\n' +
+        '    return builder.MapGrpcService<ReflectionServiceImpl>();\n  }\n}\n',
+      'ReflectionServiceImpl.cs':
+        'public class ReflectionServiceImpl : ServerReflection.ServerReflectionBase { public override Task Info(IAsyncStreamReader<Q> r, IServerStreamWriter<R> w, ServerCallContext c) => null; }\n',
+    });
+    expect(result.entries).toEqual([]);
+    expect(gapKinds(result)).toEqual(['aspnet-framework-endpoints-not-listed']);
+  });
+
   it('reports a file that does not parse completely', () => {
     const result = analyse({
       'BrokenController.cs': '[ApiController, Route("b")]\npublic class BrokenController : ControllerBase {\n  [HttpGet] public IActionResult Get() => Ok(\n}\n',
