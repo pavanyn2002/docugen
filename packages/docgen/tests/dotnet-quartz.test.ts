@@ -81,6 +81,35 @@ describe('Quartz.NET triggers', () => {
     expect(summary(result)).toEqual(['quartz cron SyncJob 0 */5 * * * ?']);
   });
 
+  // bitwarden/server: jobs derive from an abstract `BaseJob : IJob` in another
+  // project, and each hosted service pairs `typeof(Job)` with a trigger variable
+  // or with the job's own static `GetTrigger()`.
+  it('links (typeof(T), trigger) pairs and finds jobs that derive from a Quartz base in another file', async () => {
+    const result = await repository({
+      'src/Core/Jobs/BaseJob.cs': 'using Quartz;\npublic abstract class BaseJob : IJob { public Task Execute(IJobExecutionContext c) => Task.CompletedTask; }\n',
+      'src/Admin/Jobs/DeleteSendsJob.cs': 'public class DeleteSendsJob : BaseJob { }\n',
+      'src/Admin/Jobs/AliveJob.cs': 'public class AliveJob : BaseJob { }\n',
+      'src/Billing/Jobs/AliveJob.cs':
+        'public class AliveJob : BaseJob {\n  public static ITrigger GetTrigger() =>\n' +
+        '    TriggerBuilder.Create().WithIdentity("billing-alive").WithCronSchedule("0 0 * * * ?").Build();\n}\n',
+      'src/Admin/Jobs/JobsHostedService.cs':
+        'public class JobsHostedService : BaseJobsHostedService {\n  public override async Task StartAsync(CancellationToken t) {\n' +
+        '    var everyFiveMinutes = TriggerBuilder.Create().WithIdentity("five").WithCronSchedule("0 */5 * * * ?").Build();\n' +
+        '    var hourly = TriggerBuilder.Create().WithIdentity("hourly").WithCronSchedule("0 0 * * * ?").Build();\n' +
+        '    Jobs = new List<Tuple<Type, ITrigger>> {\n' +
+        '      new Tuple<Type, ITrigger>(typeof(DeleteSendsJob), everyFiveMinutes),\n' +
+        '      new Tuple<Type, ITrigger>(typeof(AliveJob), hourly),\n    };\n  }\n}\n',
+      'src/Billing/Jobs/JobsHostedService.cs':
+        'public class BillingJobsHostedService : BaseJobsHostedService {\n  void Add() { Jobs = new() { new(typeof(AliveJob), AliveJob.GetTrigger()) }; }\n}\n',
+    });
+    expect(result.entries.map((entry) => `${entry.name} ${entry.schedule ?? '-'} ${entry.source.file}`)).toEqual([
+      'AliveJob 0 0 * * * ? src/Admin/Jobs/AliveJob.cs',
+      'AliveJob 0 0 * * * ? src/Billing/Jobs/AliveJob.cs',
+      'DeleteSendsJob 0 */5 * * * ? src/Admin/Jobs/DeleteSendsJob.cs',
+    ]);
+    expect(result.gaps.map((gap) => gap.kind)).toEqual([]);
+  });
+
   it('lists one entry per trigger when a job has several', () => {
     const result = parseDotnetJobs(
       'Program.cs',

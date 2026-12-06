@@ -1,5 +1,5 @@
 import type { SyntaxNode } from '../../parse/tree-sitter.js';
-import { descendants, field, lineOf, namedChildren } from '../../parse/tree-sitter.js';
+import { ancestor, descendants, field, lineOf, namedChildren } from '../../parse/tree-sitter.js';
 import { argumentValue, compact, evaluateString, simpleTypeName, stringExpr, typeText } from '../csharp-tree.js';
 import type { CSharpConstants } from '../csharp-tree.js';
 import { chainTop, readChain } from '../schema/efcore-scan.js';
@@ -35,6 +35,22 @@ export interface QuartzTrigger {
   readonly isCron: boolean;
   /** The schedule as written, when it could not be read. */
   readonly unreadSchedule?: string;
+  /** The local variable the trigger is assigned to. */
+  readonly variable?: string;
+  /** `Class.Method` when a method returns the trigger (`public static ITrigger GetTrigger() => ...`). */
+  readonly method?: string;
+}
+
+/**
+ * A job type and a trigger written side by side: `new Tuple<Type, ITrigger>(typeof(T), trigger)`,
+ * `new(typeof(T), T.GetTrigger())`, `(typeof(T), trigger)`. The pair is how the code
+ * hands both to the code that schedules them.
+ */
+export interface QuartzPair {
+  readonly file: string;
+  readonly jobClass: string;
+  readonly variable?: string;
+  readonly method?: string;
 }
 
 /** `JobBuilder.Create<T>().WithIdentity("name")` or `AddJob<T>(...)`: the key a class is registered under. */
@@ -46,6 +62,7 @@ export interface QuartzRegistration {
 export interface QuartzFacts {
   readonly triggers: readonly QuartzTrigger[];
   readonly registrations: readonly QuartzRegistration[];
+  readonly pairs: readonly QuartzPair[];
 }
 
 const SCHEDULE_LINKS: ReadonlySet<string> = new Set(['WithCronSchedule', 'WithSimpleSchedule', 'WithSchedule', 'WithDailyTimeIntervalSchedule', 'WithCalendarIntervalSchedule']);
@@ -80,16 +97,50 @@ class QuartzReader {
       if (registration !== undefined) registrations.push(registration);
       if (chain.links.some((link) => SCHEDULE_LINKS.has(link.name))) triggers.push(this.triggerOf(call, chain));
     }
-    return { triggers, registrations };
+    return { triggers, registrations, pairs: this.pairs() };
+  }
+
+  private pairs(): readonly QuartzPair[] {
+    const found: QuartzPair[] = [];
+    for (const list of descendants(this.root, ['argument_list', 'tuple_expression'])) {
+      const values = namedChildren(list)
+        .filter((child) => child.type === 'argument')
+        .map((argument) => argumentValue(argument));
+      if (values.length !== 2) continue;
+      const typeOf = values.find((value) => value?.type === 'typeof_expression');
+      const other = values.find((value) => value !== typeOf);
+      if (typeOf === undefined || other === undefined) continue;
+      const jobClass = simpleTypeName(typeText(field(typeOf, 'type')));
+      if (other.type === 'identifier') {
+        found.push({ file: this.file, jobClass, variable: other.text });
+        continue;
+      }
+      if (other.type !== 'invocation_expression') continue;
+      const args = namedChildren(field(other, 'arguments') ?? other).filter((child) => child.type === 'argument');
+      const fn = field(other, 'function');
+      if (args.length > 0 || fn === undefined) continue;
+      if (fn.type === 'member_access_expression' && field(fn, 'expression')?.type === 'identifier') {
+        found.push({ file: this.file, jobClass, method: `${field(fn, 'expression')?.text ?? ''}.${field(fn, 'name')?.text ?? ''}` });
+      } else if (fn.type === 'identifier') {
+        const owner = ancestor(list, 'class_declaration');
+        const ownerName = owner === undefined ? undefined : field(owner, 'name')?.text;
+        if (ownerName !== undefined) found.push({ file: this.file, jobClass, method: `${ownerName}.${fn.text}` });
+      }
+    }
+    return found;
   }
 
   private triggerOf(top: SyntaxNode, chain: FluentChain): QuartzTrigger {
     const schedule = this.scheduleOf(chain);
     const identity = this.identityOf(chain);
     const target = this.targetOf(top);
+    const variable = top.parent?.type === 'variable_declarator' ? field(top.parent, 'name')?.text : undefined;
+    const method = returningMethod(top);
     return {
       file: this.file,
       line: lineOf(top),
+      ...(variable === undefined ? {} : { variable }),
+      ...(method === undefined ? {} : { method }),
       ...(target === undefined ? {} : { target }),
       ...(identity === undefined ? {} : { identity }),
       ...schedule,
@@ -221,6 +272,22 @@ class QuartzReader {
     }
     return undefined;
   }
+}
+
+/**  when  is what a method returns. */
+function returningMethod(node: SyntaxNode): string | undefined {
+  const parent = node.parent;
+  const method =
+    parent?.type === 'arrow_expression_clause' && parent.parent?.type === 'method_declaration'
+      ? parent.parent
+      : parent?.type === 'return_statement'
+        ? ancestor(parent, 'method_declaration')
+        : undefined;
+  if (method === undefined) return undefined;
+  const owner = ancestor(method, 'class_declaration');
+  const ownerName = owner === undefined ? undefined : field(owner, 'name')?.text;
+  const name = field(method, 'name')?.text;
+  return ownerName === undefined || name === undefined ? undefined : `${ownerName}.${name}`;
 }
 
 function firstArgument(call: SyntaxNode): SyntaxNode | undefined {

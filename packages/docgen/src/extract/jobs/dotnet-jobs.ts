@@ -38,6 +38,8 @@ export interface DotnetJobsResult {
 }
 
 const HINT = /\bBackgroundService\b|\bIHostedService\b|\bAddOrUpdate\b|\bIJob\b|\bWith(?:Cron|Simple)?Schedule\b|\bJobBuilder\b|\bAddJob\b/;
+/** Files that may hold a Quartz trigger, job registration or `(typeof(T), trigger)` pair. */
+const QUARTZ_HINT = /Schedule|AddJob|JobBuilder|\btypeof\s*\(/;
 const HOSTED_ROOTS: readonly string[] = Object.freeze(['BackgroundService', 'IHostedService']);
 const MANAGER_TYPE = /^I?RecurringJobManager(?:V2)?$/;
 
@@ -99,16 +101,24 @@ export async function extractDotnetJobs(args: {
   // A worker usually derives from a project base class, declared in another
   // file, rather than from BackgroundService itself. Collect every class that
   // reaches a hosted-service base, to a fixed point, before listing anything.
+  // Quartz jobs the same way: bitwarden's jobs derive from an abstract
+  // `BaseJob : IJob` in another project.
   const hostedBases = new Set<string>(HOSTED_ROOTS);
+  const quartzBases = new Set<string>();
   for (let pass = 0; pass <= sources.size; pass += 1) {
-    const names = wordPattern(hostedBases);
+    const names = wordPattern(new Set([...hostedBases, ...quartzBases, 'IJob']));
     let grew = false;
     for (const [file, contents] of sources) {
       if (!names.test(contents)) continue;
       for (const cls of factsOf(file).classes) {
-        if (hostedBases.has(cls.name) || !cls.bases.some((base) => hostedBases.has(base))) continue;
-        hostedBases.add(cls.name);
-        grew = true;
+        if (!hostedBases.has(cls.name) && cls.bases.some((base) => hostedBases.has(base))) {
+          hostedBases.add(cls.name);
+          grew = true;
+        }
+        if (!quartzBases.has(cls.name) && (cls.isQuartzJob || cls.bases.some((base) => quartzBases.has(base)))) {
+          quartzBases.add(cls.name);
+          grew = true;
+        }
       }
     }
     if (!grew) break;
@@ -163,9 +173,9 @@ function readFileJobs(file: string, contents: string): FileJobs {
       classes,
       hangfire: hangfire.entries,
       gaps: hangfire.gaps,
-      quartz: contents.includes('Schedule') || contents.includes('AddJob') || contents.includes('JobBuilder')
+      quartz: QUARTZ_HINT.test(contents)
         ? readQuartz(file, root, constants)
-        : { triggers: [], registrations: [] },
+        : { triggers: [], registrations: [], pairs: [] },
       ...(syntaxGap === undefined ? {} : { syntaxGap }),
     };
   });
@@ -329,7 +339,12 @@ function combine(files: readonly FileJobs[], hostedBases: ReadonlySet<string>): 
       });
     }
     if (!quartz.has(cls.name) || !(cls.isQuartzJob || cls.bases.some((base) => quartz.has(base)))) continue;
-    const own = triggers.byClass.get(cls.name) ?? [];
+    // Job classes share simple names across projects (bitwarden has three
+    // `AliveJob`s): a trigger belongs to the one nearest the code that ties them.
+    const namesakes = classes.filter((other) => other.name === cls.name && !other.isAbstract);
+    const own = (triggers.byClass.get(cls.name) ?? [])
+      .filter((link) => nearest(namesakes, link.from).includes(cls))
+      .map((link) => link.trigger);
     linked.add(cls.name);
     if (own.length === 0) {
       entries.push(quartzEntry(cls.name, where, where, undefined, own.length));
@@ -351,8 +366,9 @@ function combine(files: readonly FileJobs[], hostedBases: ReadonlySet<string>): 
 
   // A trigger for a class this repository does not declare as a Quartz job
   // (a base class from a package, or a job in another project) is still a job.
-  for (const [name, own] of [...triggers.byClass].sort(([a], [b]) => compareStrings(a, b))) {
+  for (const [name, links] of [...triggers.byClass].sort(([a], [b]) => compareStrings(a, b))) {
     if (linked.has(name)) continue;
+    const own = links.map((link) => link.trigger);
     for (const trigger of own) {
       const where = { file: trigger.file, line: trigger.line };
       entries.push(quartzEntry(name, where, undefined, trigger, own.length));
@@ -360,6 +376,20 @@ function combine(files: readonly FileJobs[], hostedBases: ReadonlySet<string>): 
     }
   }
   return { entries: sortEntries(entries), gaps };
+}
+
+/** The candidates whose file shares the longest directory prefix with `from` (several on a tie). */
+function nearest(candidates: readonly JobClass[], from: string): readonly JobClass[] {
+  if (candidates.length < 2) return candidates;
+  const anchor = from.split('/').slice(0, -1);
+  const shared = (file: string): number => {
+    const parts = file.split('/').slice(0, -1);
+    let count = 0;
+    while (count < anchor.length && count < parts.length && anchor[count] === parts[count]) count += 1;
+    return count;
+  };
+  const best = Math.max(...candidates.map((candidate) => shared(candidate.file)));
+  return candidates.filter((candidate) => shared(candidate.file) === best);
 }
 
 /** Class names that reach one of `roots` through their base lists. */
@@ -408,28 +438,49 @@ function scheduleGaps(name: string, trigger: QuartzTrigger): readonly Gap[] {
   ];
 }
 
-/** Each trigger tied to the class it runs, by class name or through a key registered for a class. */
+/** A trigger tied to a job class, with the file the tie is written in. */
+interface LinkedTrigger {
+  readonly trigger: QuartzTrigger;
+  readonly from: string;
+}
+
+/**
+ * Each trigger tied to the class it runs: by class name, through a key
+ * registered for a class, or through a `(typeof(T), trigger)` pair.
+ */
 function linkTriggers(files: readonly FileJobs[]): {
-  byClass: ReadonlyMap<string, readonly QuartzTrigger[]>;
+  byClass: ReadonlyMap<string, readonly LinkedTrigger[]>;
   unlinked: readonly QuartzTrigger[];
 } {
   const keys = new Map<string, Set<string>>();
   for (const registration of files.flatMap((item) => item.quartz.registrations)) {
     keys.set(registration.jobKey, new Set([...(keys.get(registration.jobKey) ?? []), registration.jobClass]));
   }
-  const byClass = new Map<string, QuartzTrigger[]>();
+  const pairs = files.flatMap((item) => item.quartz.pairs);
+  const byClass = new Map<string, LinkedTrigger[]>();
   const unlinked: QuartzTrigger[] = [];
+  const add = (jobClass: string, link: LinkedTrigger): void => {
+    byClass.set(jobClass, [...(byClass.get(jobClass) ?? []), link]);
+  };
   for (const trigger of files.flatMap((item) => item.quartz.triggers)) {
     const target = trigger.target;
-    let jobClass: string | undefined;
-    if (target !== undefined && 'jobClass' in target) jobClass = target.jobClass;
-    else if (target !== undefined) {
-      const classes = keys.get(target.jobKey);
-      // A key registered for two classes does not say which one runs.
-      if (classes?.size === 1) jobClass = [...classes][0];
+    if (target !== undefined && 'jobClass' in target) {
+      add(target.jobClass, { trigger, from: trigger.file });
+      continue;
     }
-    if (jobClass === undefined) unlinked.push(trigger);
-    else byClass.set(jobClass, [...(byClass.get(jobClass) ?? []), trigger]);
+    // A key registered for two classes does not say which one runs.
+    const keyed = target === undefined ? undefined : keys.get(target.jobKey);
+    if (keyed?.size === 1) {
+      add([...keyed][0] as string, { trigger, from: trigger.file });
+      continue;
+    }
+    const paired = pairs.filter(
+      (pair) =>
+        (pair.variable !== undefined && pair.variable === trigger.variable && pair.file === trigger.file) ||
+        (pair.method !== undefined && pair.method === trigger.method),
+    );
+    if (paired.length === 0) unlinked.push(trigger);
+    for (const pair of paired) add(pair.jobClass, { trigger, from: pair.file });
   }
   return { byClass, unlinked };
 }
