@@ -98,19 +98,31 @@ export const knexProvider: SchemaProvider = {
   },
 };
 
-const STRAY_CREATE = /[.]schema\s*(?:[.]\s*withSchema\s*[(][^)]*[)]\s*)?[.]\s*createTable(?:IfNotExists)?\s*[(]/;
+/** The receiver of a stray `createTable`: `<x>.schema` or `<x>.schema.withSchema(...)`. */
+const SCHEMA_RECEIVER = /[.]\s*schema\s*(?:[.]\s*withSchema\s*[(][^)]*[)]\s*)?$/;
 
+/**
+ * A real `….schema.createTable(…)` call outside a migration. Only call
+ * expressions in the syntax tree count, so the same words in a comment or a
+ * string (documentation, examples, this reader's own source) are not reported.
+ */
 function strayCreateTable(file: string, contents: string): Gap | undefined {
-  if (!/\bknex\b/i.test(contents)) return undefined;
-  const match = STRAY_CREATE.exec(contents);
-  if (match === null) return undefined;
+  if (!/\bknex\b/i.test(contents) || !contents.includes('createTable')) return undefined;
+  const source = parseSourceFile(file, contents);
+  let found: ts.CallExpression | undefined;
+  walk(source, (node) => {
+    if (found !== undefined || !ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+    if (!CREATE.has(node.expression.name.text)) return;
+    if (SCHEMA_RECEIVER.test(node.expression.expression.getText(source))) found = node;
+  });
+  if (found === undefined) return undefined;
   return {
     extractor: 'schema',
     kind: 'knex-schema-outside-migration',
     message:
       `${file} creates a table with knex.schema outside an exported migration \`up\`. It is not part of the ` +
       'migration history docgen replays, so the table is not listed.',
-    source: { file, line: contents.slice(0, match.index).split('\n').length },
+    source: { file, line: positionOf(source, found, file).line },
   };
 }
 
