@@ -3,7 +3,7 @@ import type { EndpointEntry, HttpMethod } from '../../../types/entries.js';
 import { joinPath } from '../paths.js';
 import { endpoint } from './common.js';
 import type { ReaderOutput } from './common.js';
-import type { Expr, LambdaExpr } from './model.js';
+import type { Expr, LambdaExpr, Stmt } from './model.js';
 import type { JvmProgram, Scope } from './program.js';
 import { exprText, lastName } from './program.js';
 import type { CallExpr, CodeSite } from './walk.js';
@@ -18,7 +18,9 @@ import { chainOf, codeSites, lambdaOf, statementExprs, visitExprs } from './walk
  * A router built in a method that another router includes (`add(other())`,
  * `nest(path("/a"), this::other)`) is read through the including router, so
  * its routes carry the prefix they are served under and are not repeated
- * without it.
+ * without it. A router held in a local variable
+ * (`var posts = route(...); return nest(path("/posts"), posts);`) is read
+ * where the variable is used, with the prefix it is used under.
  */
 
 const VERBS: ReadonlyMap<string, HttpMethod> = new Map([
@@ -44,6 +46,8 @@ interface Context {
   readonly expanding: ReadonlySet<string>;
   /** Method keys included by another router. */
   readonly included: Set<string>;
+  /** Local variables of the site assigned once, to a call. */
+  readonly locals: ReadonlyMap<string, Expr>;
 }
 
 export function readFunctionalRoutes(program: JvmProgram): ReaderOutput {
@@ -53,6 +57,7 @@ export function readFunctionalRoutes(program: JvmProgram): ReaderOutput {
   for (const site of sites) {
     const entries: EndpointEntry[] = [];
     const gaps: Gap[] = [];
+    const locals = singleAssignedLocals(site.body);
     const context: Context = {
       program,
       site,
@@ -61,8 +66,13 @@ export function readFunctionalRoutes(program: JvmProgram): ReaderOutput {
       gaps,
       expanding: new Set([site.key]),
       included,
+      locals,
     };
-    visitExprs(statementExprs(site.body), (expr) => {
+    // A local that is used is read where it is used, not where it is assigned.
+    const used = usedLocals(site.body, locals);
+    const roots = statementExprs(site.body).filter((expr) => ![...used].some((name) => locals.get(name) === expr));
+    visitExprs(roots, (expr) => {
+      if (expr.kind === 'name' && expr.path.length === 1 && used.has(expr.path[0] as string)) return readLocal(context, expr.path[0] as string, '');
       if (expr.kind !== 'call') return false;
       return readRouterRoot(context, expr, '');
     });
@@ -76,6 +86,58 @@ export function readFunctionalRoutes(program: JvmProgram): ReaderOutput {
     gaps.push(...result.gaps);
   }
   return { entries, gaps };
+}
+
+/** Top-level `let` statements of a body whose name is assigned exactly once, to a call. */
+function singleAssignedLocals(body: readonly Stmt[]): ReadonlyMap<string, Expr> {
+  const counts = new Map<string, number>();
+  const values = new Map<string, Expr>();
+  for (const statement of body) {
+    if (statement.kind !== 'let') continue;
+    counts.set(statement.name, (counts.get(statement.name) ?? 0) + 1);
+    if (statement.value?.kind === 'call') values.set(statement.name, statement.value);
+  }
+  // Assignments are kept as raw text (`other`); any that writes the name disqualifies it.
+  const texts: string[] = [];
+  const collect = (statements: readonly Stmt[]): void => {
+    for (const statement of statements) {
+      if (statement.kind === 'other') texts.push(statement.text);
+      else if (statement.kind === 'if') {
+        collect(statement.then);
+        collect(statement.otherwise);
+      } else if (statement.kind === 'loop') collect(statement.body);
+    }
+  };
+  collect(body);
+  visitExprs(statementExprs(body), (expr) => {
+    if (expr.kind === 'other') texts.push(expr.text);
+    return false;
+  });
+  const reassigned = (name: string): boolean =>
+    texts.some((text) => {
+      const trimmed = text.trimStart();
+      if (!trimmed.startsWith(name)) return false;
+      return /^\s*[-+*/]?=(?!=)/.test(trimmed.slice(name.length));
+    });
+  return new Map([...values].filter(([name]) => counts.get(name) === 1 && !reassigned(name)));
+}
+
+/** Locals whose name appears in an expression of the body other than their own assignment. */
+function usedLocals(body: readonly Stmt[], locals: ReadonlyMap<string, Expr>): ReadonlySet<string> {
+  const used = new Set<string>();
+  visitExprs(statementExprs(body), (expr) => {
+    if (expr.kind === 'name' && expr.path.length === 1 && locals.has(expr.path[0] as string)) used.add(expr.path[0] as string);
+    return false;
+  });
+  return used;
+}
+
+/** Read the router held in local `name` under `prefix`; false when it holds no router docgen reads. */
+function readLocal(context: Context, name: string, prefix: string): boolean {
+  const value = context.locals.get(name);
+  const key = `${context.site.key}#local:${name}`;
+  if (value?.kind !== 'call' || context.expanding.has(key)) return false;
+  return readRouterRoot({ ...context, expanding: new Set([...context.expanding, key]) }, value, prefix);
 }
 
 /** If `expr` builds a router, read it whole and return true. */
@@ -270,6 +332,7 @@ function readIncluded(context: Context, target: Expr | undefined, prefix: string
     return;
   }
   if (target.kind === 'call' && readRouterRoot(context, target, prefix)) return;
+  if (target.kind === 'name' && target.path.length === 1 && readLocal(context, target.path[0] as string, prefix)) return;
   const methodName = target.kind === 'ref'
     ? target.name
     : target.kind === 'call' && target.args.length === 0 && (target.target === undefined || lastName(target.target) === 'this')

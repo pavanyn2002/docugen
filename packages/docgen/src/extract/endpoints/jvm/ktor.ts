@@ -135,7 +135,10 @@ function readBlockStatements(context: Context, state: State, body: LambdaExpr['b
 function readCall(context: Context, state: State, call: CallExpr): void {
   if (call.target !== undefined && lastName(call.target) !== 'this') return;
   const verb = VERBS.get(call.name);
-  if (verb !== undefined) {
+  // `delete(dao, hash)` with no block calls a repository's own
+  // `fun Route.delete(dao: Dao, hash: ...)`, not Ktor's verb.
+  const ownFunction = call.lambda === undefined && lambdaOf(call) === undefined && state.functions.some((fn) => fn.method.name === call.name && fn.method.params.length === call.args.length);
+  if (verb !== undefined && !ownFunction) {
     readRoute(context, state, call, verb);
     return;
   }
@@ -145,6 +148,10 @@ function readCall(context: Context, state: State, call: CallExpr): void {
   }
   if (call.name === 'route') {
     readNestedRoute(context, state, call);
+    return;
+  }
+  if (call.name === 'resource' && call.typeArgs !== undefined && call.typeArgs.length > 0) {
+    readResourceScope(context, state, call, call.typeArgs[0] as string);
     return;
   }
   if (call.name === 'authenticate') {
@@ -188,6 +195,18 @@ function readNestedRoute(context: Context, state: State, call: CallExpr): void {
     return;
   }
   if (lambda !== undefined) readBlock({ ...context, prefix: joinPath(context.prefix, routePath) }, state, lambda);
+}
+
+/** `resource<Login> { post { } }`: the block's routes are served at the resource class's path. */
+function readResourceScope(context: Context, state: State, call: CallExpr, written: string): void {
+  const lambda = lambdaOf(call);
+  if (lambda === undefined) return;
+  const resourcePath = typedResourcePath(context.program, written, context.scope);
+  if (resourcePath === undefined) {
+    unresolved(context, state, call, `the type-safe resource '${written}'`);
+    return;
+  }
+  readBlock({ ...context, prefix: joinPath(context.prefix, resourcePath) }, state, lambda);
 }
 
 function readRoute(context: Context, state: State, call: CallExpr, method: HttpMethod, protocol?: EndpointProtocol): void {
@@ -239,8 +258,12 @@ function readExtensionCall(context: Context, state: State, call: CallExpr): void
 function typedResourcePath(program: JvmProgram, written: string, scope: Scope): string | undefined {
   const name = written.replace(/<.*$/s, '').trim();
   const simple = name.split('.').pop() as string;
-  const candidates = program.typesNamed(simple).filter((ref) => ref.type.nestedName === name || ref.type.nestedName.endsWith(`.${name}`) || ref.type.nestedName === simple || name === simple);
-  const ref = candidates.length === 1 ? candidates[0] : candidates.find((candidate) => candidate.file === scope.file);
+  const ref = name === simple
+    ? program.resolveType(simple, scope)
+    : (() => {
+        const candidates = program.typesNamed(simple).filter((candidate) => candidate.type.nestedName === name || candidate.type.nestedName.endsWith(`.${name}`));
+        return candidates.length === 1 ? candidates[0] : candidates.find((candidate) => candidate.file === scope.file);
+      })();
   if (ref === undefined) return undefined;
   const segments = ref.type.nestedName.split('.');
   let result = '';

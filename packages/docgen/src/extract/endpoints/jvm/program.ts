@@ -88,7 +88,9 @@ export class JvmProgram {
   /**
    * The declaration a type name refers to from `scope`: the same file, then an
    * explicit import, then the same package, then the only one in the repository.
-   * Several candidates and nothing to choose between them: the first by path,
+   * Several candidates left (a multi-module repository repeating a package):
+   * the one sharing the longest directory prefix with the referring file, the
+   * closest stand-in for "the same build module"; on a tie, the first by path,
    * as the previous reader did.
    */
   resolveType(name: string, scope: Scope): TypeRef | undefined {
@@ -102,8 +104,8 @@ export class JvmProgram {
       if (match !== undefined) return match;
     }
     const samePackage = candidates.filter((candidate) => candidate.file.packageName === scope.file.packageName);
-    if (samePackage.length >= 1) return samePackage[0];
-    return candidates[0];
+    const pool = samePackage.length >= 1 ? samePackage : candidates;
+    return nearestByPath(pool, scope.file.file) ?? pool[0];
   }
 
   /** Direct supertypes declared in the repository, and the names of those that are not. */
@@ -381,4 +383,23 @@ export function exprText(expr: Expr): string {
     case 'lambda':
       return '{ ... }';
   }
+}
+
+/** The candidate whose file shares strictly the most leading directories with `file`; undefined on a tie. */
+function nearestByPath(candidates: readonly TypeRef[], file: string): TypeRef | undefined {
+  const from = file.split('/');
+  let best: TypeRef | undefined;
+  let bestLength = -1;
+  let tie = false;
+  for (const candidate of candidates) {
+    const to = candidate.file.file.split('/');
+    let length = 0;
+    while (length < from.length - 1 && length < to.length - 1 && from[length] === to[length]) length += 1;
+    if (length > bestLength) {
+      best = candidate;
+      bestLength = length;
+      tie = false;
+    } else if (length === bestLength) tie = true;
+  }
+  return tie ? undefined : best;
 }

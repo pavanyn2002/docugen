@@ -1,10 +1,12 @@
 import type { Gap } from '../../../types/core.js';
 import type { EndpointEntry } from '../../../types/entries.js';
+import { compareStrings } from '../../../util/sort.js';
 import { joinPath } from '../paths.js';
 import { annotationFrom, endpoint, guardsOf, hasAnnotation, springParams } from './common.js';
 import type { ReaderOutput } from './common.js';
 import type { JvmAnnotation, JvmFile, JvmType } from './model.js';
 import type { JvmProgram, Scope } from './program.js';
+import type { ModuleScope } from './security-apply.js';
 import { annotationArg, elementsOf, exprText } from './program.js';
 import { isSpringController } from './spring-mvc.js';
 import type { CallExpr } from './walk.js';
@@ -20,6 +22,12 @@ import { statementExprs, visitExprs } from './walk.js';
  *   when none is configured).
  * - `registerWebSocketHandlers`: `registry.addHandler(handler, "/x")` and
  *   Jakarta `@ServerEndpoint("/x")` → `WS`, protocol `websocket`.
+ *
+ * `@MessageMapping` is also how Spring declares RSocket handlers. A controller
+ * is read as STOMP only when a STOMP broker configuration
+ * (`@EnableWebSocketMessageBroker`, `registerStompEndpoints` or
+ * `configureMessageBroker`) is in a build module its own module reaches;
+ * otherwise a gap says its handlers were not documented.
  */
 
 const MESSAGE_MAPPINGS: ReadonlySet<string> = new Set(['MessageMapping', 'SubscribeMapping']);
@@ -28,16 +36,20 @@ export interface RealtimeResult extends ReaderOutput {
   readonly servedTypes: ReadonlySet<JvmType>;
 }
 
-export function readRealtime(program: JvmProgram, moduleOf: (file: string) => string): RealtimeResult {
+export function readRealtime(program: JvmProgram, modules: ModuleScope): RealtimeResult {
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
   const servedTypes = new Set<JvmType>();
   const prefixes = new Map<string, string[]>();
+  const stompModules = new Set<string>();
+  const moduleOf = (file: string): string => modules.moduleOf(file);
 
   for (const file of program.files) {
     for (const type of file.types) {
       const scope: Scope = { file, type };
+      if (type.annotations.some((annotation) => annotation.name === 'EnableWebSocketMessageBroker')) stompModules.add(moduleOf(file.file));
       for (const method of type.methods) {
+        if (method.name === 'configureMessageBroker' || method.name === 'registerStompEndpoints') stompModules.add(moduleOf(file.file));
         if (method.body === undefined) continue;
         if (method.name === 'configureMessageBroker') {
           for (const call of callsNamed(method.body, 'setApplicationDestinationPrefixes')) {
@@ -73,7 +85,21 @@ export function readRealtime(program: JvmProgram, moduleOf: (file: string) => st
       if (!type.methods.some((method) => hasAnnotation(method.annotations, MESSAGE_MAPPINGS))) continue;
       if (!isSpringController(file, type)) continue;
       servedTypes.add(type);
-      entries.push(...messageHandlers(program, file, type, prefixes.get(moduleOf(file.file)) ?? [''], gaps));
+      const module = moduleOf(file.file);
+      const reached = [...stompModules].filter((stompModule) => modules.reaches(module, stompModule)).sort(compareStrings);
+      if (reached.length === 0) {
+        gaps.push(
+          gap(
+            'message-mapping-not-stomp',
+            file,
+            type.line,
+            `'${type.name}' has @MessageMapping handlers, but no STOMP broker configuration (@EnableWebSocketMessageBroker, registerStompEndpoints) is in a build module it reaches. They are probably RSocket handlers, or the broker is configured outside this repository; docgen does not document them.`,
+          ),
+        );
+        continue;
+      }
+      const modulePrefixes = reached.flatMap((stompModule) => prefixes.get(stompModule) ?? []);
+      entries.push(...messageHandlers(program, file, type, modulePrefixes.length === 0 ? [''] : [...new Set(modulePrefixes)], gaps));
     }
   }
   return { entries, gaps, servedTypes };

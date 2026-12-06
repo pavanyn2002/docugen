@@ -77,8 +77,50 @@ export function readKotlin(root: SyntaxNode, keepBodies: boolean): KotlinRead {
         break;
     }
   };
-  for (const node of namedChildren(root)) visitTop(node);
+  let stray: JvmAnnotation[] = [];
+  for (const node of namedChildren(root)) {
+    if (node.type === 'annotated_expression') {
+      stray = strayAnnotations(node);
+      continue;
+    }
+    if (stray.length > 0 && (node.type === 'class_declaration' || node.type === 'object_declaration')) {
+      const before = types.length;
+      visitTop(node);
+      const own = types[before];
+      if (own !== undefined) types[before] = { ...own, annotations: [...stray, ...own.annotations] };
+    } else if (node.type !== 'line_comment' && node.type !== 'block_comment') {
+      visitTop(node);
+    } else {
+      continue;
+    }
+    stray = [];
+  }
   return { ...(packageName === undefined ? {} : { packageName }), imports, types, functions, properties };
+}
+
+/**
+ * The Kotlin grammar mis-reads `@Resource("/a")\nclass A()` followed by a
+ * comment: the annotation becomes a top-level `annotated_expression` holding
+ * `@Resource` and a parenthesized `("/a")`, and the class loses it. The
+ * annotation is rebuilt here and given back to the class that follows.
+ */
+function strayAnnotations(node: SyntaxNode): JvmAnnotation[] {
+  const parts = namedChildren(node);
+  const annotations: JvmAnnotation[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index] as SyntaxNode;
+    if (part.type !== 'annotation') return [];
+    const annotation = readAnnotation(part);
+    const next = parts[index + 1];
+    if (annotation.args.length === 0 && next?.type === 'parenthesized_expression') {
+      const inner = namedChildren(next)[0];
+      annotations.push({ ...annotation, args: inner === undefined ? [] : [{ value: readExpr(inner) }] });
+      index += 1;
+    } else {
+      annotations.push(annotation);
+    }
+  }
+  return annotations;
 }
 
 function typeKind(node: SyntaxNode, modifiers: readonly string[]): JvmTypeKind {

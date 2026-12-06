@@ -44,7 +44,7 @@ const EMPTY: SpringResult = { found: false, entries: [], gaps: [] };
 
 /** A file that may declare endpoints, security or WebSocket configuration. */
 const RELEVANT =
-  /Mapping\b|@(?:Rest)?Controller\b|@Path\b|@ApplicationPath|@(?:Get|Post|Put|Delete|Patch|Head|Options)\b|RouterFunction|coRouter|\brouter\s*\{|\brouting\s*\{|\bRoute\.|HttpSecurity|SecurityFilterChain|WebSecurityConfigurerAdapter|@ServerEndpoint|registerStompEndpoints|registerWebSocketHandlers|configureMessageBroker|@Resource\s*\(/;
+  /Mapping\b|@(?:Rest)?Controller\b|@Path\b|@ApplicationPath|@(?:Get|Post|Put|Delete|Patch|Head|Options)\b|RouterFunction|coRouter|\brouter\s*\{|\brouting\s*\{|\bRoute\.|HttpSecurity|SecurityFilterChain|WebSecurityConfigurerAdapter|@ServerEndpoint|registerStompEndpoints|registerWebSocketHandlers|configureMessageBroker|EnableWebSocketMessageBroker|@Resource\s*\(/;
 /** A file that declares a constant a path or matcher may name. */
 const CONSTANTS =
   /\bstatic\s+final\s+String|\bfinal\s+static\s+String|\bconst\s+val\b|^\s*(?:public\s+)?String(?:\s*\[\])?\s+[A-Z_][A-Z0-9_]*\s*=|\bval\s+[A-Z_][A-Z0-9_]*\s*=\s*(?:arrayOf|listOf)/m;

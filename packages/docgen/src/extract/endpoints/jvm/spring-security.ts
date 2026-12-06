@@ -170,7 +170,7 @@ function readChain(program: JvmProgram, file: JvmFile, type: JvmType, method: Jv
 }
 
 function describeCondition(annotation: JvmAnnotation): string {
-  return annotation.args.length === 0 ? `@${annotation.name}` : `@${annotation.name}(${annotation.args.map((arg) => exprText(arg.value)).join(', ')})`;
+  return annotation.args.length === 0 ? `@${annotation.name}` : `@${annotation.name}(${annotation.args.map((arg) => (arg.name === undefined ? exprText(arg.value) : `${arg.name} = ${exprText(arg.value)}`)).join(', ')})`;
 }
 
 function readStatements(env: Env, body: readonly Stmt[]): void {

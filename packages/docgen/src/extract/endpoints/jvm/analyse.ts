@@ -37,7 +37,7 @@ export function analyseJvm(files: readonly JvmFile[], modules: ModuleScope): Jvm
   const jaxrs = readJaxrs(program, moduleOf);
   const functional = readFunctionalRoutes(program);
   const ktor = readKtor(program);
-  const realtime = readRealtime(program, moduleOf);
+  const realtime = readRealtime(program, modules);
   const security = readSecurityConfig(program);
 
   const frameworks: string[] = [];
