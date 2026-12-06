@@ -121,26 +121,63 @@ function matcher(routePath: string): (path: string) => boolean {
   };
 }
 
+/**
+ * Which declared endpoints an access log can see.
+ *
+ * GraphQL fields and tRPC procedures share one URL. Messages on a persistent
+ * connection (EVENT) never appear in an access log, and socket.io namespaces
+ * share the one engine path, so none of these is reported as never reached.
+ * gRPC methods appear as `POST /<package>.<Service>/<Method>` and WebSocket
+ * upgrades as `GET <path>`, so RPC and WS entries are compared.
+ */
+function observable(entry: EndpointEntry): boolean {
+  if (!entry.path.startsWith('/')) return false;
+  if (['QUERY', 'MUTATION', 'SUBSCRIPTION', 'EVENT'].includes(entry.method)) return false;
+  return !(entry.method === 'WS' && entry.protocol === 'socket.io');
+}
+
+/** The HTTP request method a declared method is reached with. */
+function requestMethodMatches(declared: string, observed: string): boolean {
+  if (declared === observed || declared === 'ALL') return true;
+  if (declared === 'GET' && observed === 'HEAD') return true;
+  if (declared === 'RPC') return observed === 'POST';
+  if (declared === 'WS') return observed === 'GET';
+  return false;
+}
+
+/**
+ * A google.api.http path template as a route: `{name=shelves/*}` covers the
+ * segments of its pattern, where `*` is one segment and `**` the rest.
+ */
+function expandTemplate(routePath: string): string {
+  return routePath.replace(/\{([^}=]+)=([^}]*)\}/g, (_match, _name: string, pattern: string) =>
+    pattern.split('/').map((segment) => (segment === '**' ? '*' : segment === '*' ? '{_}' : segment)).join('/'));
+}
+
+/** Default engine path of socket.io; requests to it reach the server's namespaces. */
+const SOCKET_IO_PATH = /^\/socket\.io(?:\/|$)/;
+
 export function compareTraffic(
   endpoints: readonly EndpointEntry[],
   traffic: { requests: readonly { method: string; path: string }[]; skippedLines: number },
   options: { readonly basePath?: string } = {},
 ): TrafficComparison {
-  const http = endpoints.filter((entry) => entry.path.startsWith('/') && entry.method !== 'QUERY' && entry.method !== 'MUTATION' && entry.method !== 'SUBSCRIPTION');
+  const http = endpoints.filter(observable);
+  const servesSocketIo = endpoints.some((entry) => entry.protocol === 'socket.io');
   const base = (options.basePath ?? '').replace(/\/+$/, '');
-  const routes = http.map((entry) => ({ entry, matches: matcher(`${base}${entry.path}`) }));
+  const routes = http.map((entry) => ({ entry, matches: matcher(expandTemplate(`${base}${entry.path}`)) }));
   const exercised = new Set<EndpointEntry>();
   const unknown = new Map<string, ObservedRoute>();
 
   for (const request of traffic.requests) {
     const rawPath = (request.path.split(/[?#]/)[0] ?? '').replace(/\/+$/, '') || '/';
-    const hits = routes.filter((route) =>
-      (route.entry.method === request.method || route.entry.method === 'ALL' || (request.method === 'HEAD' && route.entry.method === 'GET')) &&
-      route.matches(rawPath));
+    const hits = routes.filter((route) => requestMethodMatches(route.entry.method, request.method) && route.matches(rawPath));
     if (hits.length > 0) {
       for (const hit of hits) exercised.add(hit.entry);
       continue;
     }
+    // socket.io's polling and upgrade requests: served by the declared socket.io server.
+    if (servesSocketIo && SOCKET_IO_PATH.test(rawPath.slice(base.length))) continue;
     const path = normaliseObservedPath(rawPath);
     const key = `${request.method} ${path}`;
     const seen = unknown.get(key);

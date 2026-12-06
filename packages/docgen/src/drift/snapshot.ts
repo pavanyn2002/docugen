@@ -33,6 +33,14 @@ export const SNAPSHOT_MARKER = 'docgen:generated — do not edit by hand; regene
 export interface EndpointFacts {
   readonly method: string;
   readonly path: string;
+  /**
+   * Wire protocol for endpoints that are not plain HTTP (`grpc`, `websocket`,
+   * `socket.io`, ...). Absent for HTTP, so snapshots of HTTP-only repositories
+   * are unchanged.
+   */
+  readonly protocol?: string;
+  /** gRPC streaming direction (`client`, `server`, `bidi`); absent for a unary call. */
+  readonly streaming?: string;
   readonly application?: string;
   readonly params: readonly string[];
   /** Middleware in run order; auth guards appear here. */
@@ -138,6 +146,7 @@ export function buildSnapshot(results: ReadonlyMap<ExtractorId, ExtractResult>):
         const facts: EndpointFacts = {
           method: entry.method,
           path: entry.path,
+          ...protocolFacts(entry),
           ...(entry.application === undefined ? {} : { application: entry.application }),
           params: [...entry.params],
           guards: [...entry.middleware],
@@ -214,6 +223,14 @@ export function buildSnapshot(results: ReadonlyMap<ExtractorId, ExtractResult>):
       packages: uniqueSorted(deps.entries.flatMap((entry) => entry.externals)),
     }),
     gaps: Object.fromEntries(Object.entries(gaps).sort(([a], [b]) => compareStrings(a, b))),
+  };
+}
+
+/** `protocol` and `streaming`, only when the endpoint has them. */
+function protocolFacts(entry: EndpointsResult['entries'][number]): Pick<EndpointFacts, 'protocol' | 'streaming'> {
+  return {
+    ...(entry.protocol === undefined ? {} : { protocol: entry.protocol }),
+    ...(entry.streaming === undefined ? {} : { streaming: entry.streaming }),
   };
 }
 
