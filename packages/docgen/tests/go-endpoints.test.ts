@@ -1,9 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyseGoFile, extractGoEndpoints } from '../src/extract/endpoints/go-http.js';
 import { maskGoStrings, stripGoComments } from '../src/extract/go-source.js';
 import type { EndpointEntry } from '../src/types/entries.js';
+
+// The Go reader parses with tree-sitter; the grammar loads once, asynchronously.
+beforeAll(async () => {
+  await loadGrammar('go');
+});
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'go-gin-app');
 
@@ -45,8 +51,8 @@ describe('Gin endpoint extraction', () => {
     const result = await extractGoEndpoints({ root: FIXTURE, exclude: [] });
     const health = find(result.entries, 'GET', '/health');
     expect(health?.source).toEqual({ file: 'main.go', line: 13 });
-    expect(health?.extractionMethod).toBe('regex');
-    expect(health?.certainty).toBe('low');
+    expect(health?.extractionMethod).toBe('ast');
+    expect(health?.certainty).toBe('high');
     expect(health?.id).toBe('endpoint:GET:/health');
   });
 
@@ -144,12 +150,15 @@ describe('Gin endpoint extraction', () => {
     expect(first.entries.map((entry) => `${entry.method} ${entry.path}`)).toEqual([
       'ALL /api/admin/debug',
       'DELETE /api/admin/users/:id',
+      // `admin.Static("/assets", "./public")`: gin registers GET and HEAD on `/assets/*filepath`.
+      'GET /api/admin/assets/*filepath',
       'GET /api/admin/files/*filepath',
       'GET /api/articles',
       'GET /api/articles/:slug',
       'GET /api/profiles/:username',
       'GET /health',
       'GET /orphan',
+      'HEAD /api/admin/assets/*filepath',
       'PATCH /api/admin/users/:id',
       'POST /api/articles/:slug/comments',
       'POST /api/users',
