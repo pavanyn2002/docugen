@@ -18,7 +18,10 @@ import { blockLabel } from './ruby-routes.js';
 
 export interface Filter {
   readonly kind: 'add' | 'prepend' | 'skip';
+  /** The callback's identity: its method name, or a unique key for a block or lambda. */
   readonly name: string;
+  /** What to show when it differs from the name (a block is shown by what it calls). */
+  readonly label?: string;
   readonly only?: readonly string[];
   readonly except?: readonly string[];
   /** `if:` / `unless:`, or an `only:` that is not a literal list. */
@@ -160,7 +163,7 @@ export class ControllerIndex {
       }
       // A macro written without arguments (`load_and_authorize_resource`) parses as a bare identifier.
       if (statement.kind === 'ident') {
-        applyFilterCall({ kind: 'call', line: statement.line, name: statement.name, args: [], pairs: [], splat: false, text: statement.name }, filters);
+        applyFilterCall({ kind: 'call', line: statement.line, name: statement.name, args: [], pairs: [], splat: false, text: statement.name }, filters, declaration.file);
         continue;
       }
       if (statement.kind !== 'call' || statement.receiver !== undefined) continue;
@@ -194,7 +197,7 @@ export class ControllerIndex {
         this.applyBody(declaration, call.block.body, filters, methods, visiting);
         continue;
       }
-      applyFilterCall(call, filters);
+      applyFilterCall(call, filters, declaration.file);
     }
   }
 
@@ -328,7 +331,7 @@ function strongParams(controller: Controller, action: string): StrongParams | un
 }
 
 /** Read one class-level callback declaration into the chain. */
-function applyFilterCall(call: RubyCall, filters: Filter[]): void {
+function applyFilterCall(call: RubyCall, filters: Filter[], file: string): void {
   const name = call.name;
   const kind: Filter['kind'] | undefined = ADD_FILTERS.has(name)
     ? 'add'
@@ -355,14 +358,19 @@ function applyFilterCall(call: RubyCall, filters: Filter[]): void {
   };
 
   if (kind !== undefined) {
-    const names: string[] = [];
+    // A block or lambda is its own callback, never a redeclaration of a method of the same name:
+    // `before_action(only: :login) { set_resource }` leaves `before_action :set_resource` alone.
+    const callbacks: { readonly name: string; readonly label?: string }[] = [];
+    const block = (body: readonly RubyNode[], line: number): void => {
+      callbacks.push({ name: `block ${file}:${line}:${callbacks.length}`, label: lambdaLabel(name, body) });
+    };
     for (const arg of call.args) {
       const named = stringValue(arg) ?? constantText(arg);
-      if (named !== undefined) names.push(named);
-      else if (arg.kind === 'lambda') names.push(lambdaLabel(name, arg.body));
+      if (named !== undefined) callbacks.push({ name: named });
+      else if (arg.kind === 'lambda') block(arg.body, arg.line);
     }
-    if (call.args.length === 0 && call.block !== undefined) names.push(lambdaLabel(name, call.block.body));
-    for (const filterName of names) apply(filters, { kind, name: filterName, ...scoped() });
+    if (call.args.length === 0 && call.block !== undefined) block(call.block.body, call.line);
+    for (const callback of callbacks) apply(filters, { kind, ...callback, ...scoped() });
     return;
   }
   if (name === 'after_action' || name === 'append_after_action' || name === 'skip_after_action') {
@@ -421,7 +429,8 @@ export function filtersFor(filters: readonly Filter[], action: string): readonly
     // even though its superclass guards every action.
     remove(filter.name);
     if (!applies) continue;
-    const entry = { name: filter.name, label: filter.conditional ? `${filter.name} (conditional)` : filter.name };
+    const shown = filter.label ?? filter.name;
+    const entry = { name: filter.name, label: filter.conditional ? `${shown} (conditional)` : shown };
     if (filter.kind === 'prepend') active.unshift(entry);
     else active.push(entry);
   }

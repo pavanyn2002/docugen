@@ -126,6 +126,28 @@ describe('Rails controllers', () => {
     expect(entries.every((entry) => entry.extractionMethod === 'ast' && entry.certainty === 'high')).toBe(true);
   });
 
+  it('keeps a named filter when a subclass adds a block filter that calls the same method', async () => {
+    const result = await extract({
+      'config/routes.rb': routes('  resources :users, only: [:destroy] do\n    post :login, on: :member\n  end'),
+      'app/controllers/platform_controller.rb': lines(
+        'class PlatformController < ActionController::API',
+        '  before_action :set_resource, only: [:destroy]',
+        'end',
+      ),
+      'app/controllers/users_controller.rb': lines(
+        'class UsersController < PlatformController',
+        '  before_action(only: [:login]) { set_resource }',
+        '  def destroy',
+        '  end',
+        '  def login',
+        '  end',
+        'end',
+      ),
+    });
+    expect(find(result.entries, 'DELETE', '/users/:id')?.middleware).toEqual(['set_resource']);
+    expect(find(result.entries, 'POST', '/users/:id/login')?.middleware).toEqual(['set_resource']);
+  });
+
   it('does not list a private method as the handler of a route', async () => {
     const result = await extract({
       'config/routes.rb': routes("  get 'secret', to: 'pages#secret'"),
