@@ -2,8 +2,7 @@ import fg from 'fast-glob';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import Parser from 'tree-sitter';
-import Python from 'tree-sitter-python';
+import { descendants, field, loadGrammar, namedChildren, withTreeSync } from '../../parse/tree-sitter.js';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
@@ -234,22 +233,27 @@ export function methodsOfView(source: string, viewName: string): readonly HttpMe
   return [];
 }
 
-/** Bind decorators through syntax so multiline arguments and quoted keywords cannot change ownership. */
+/**
+ * Bind decorators through syntax so multiline arguments and quoted keywords cannot change ownership.
+ *
+ * Synchronous, so `loadGrammar('python')` must have been awaited first;
+ * {@link extractDjangoEndpoints} does that before it reads any view. A source
+ * that never names `api_view` cannot match and is not parsed at all.
+ */
 function apiViewDecorator(source: string, viewName: string): RegExpExecArray | null {
-  const parser = new Parser();
-  parser.setLanguage(Python);
-  const root = parser.parse(source).rootNode;
-  if (root.hasError) return null;
-  for (const definition of root.descendantsOfType('function_definition')) {
-    const owner = definition.parent as Parser.SyntaxNode;
-    const name = definition.childForFieldName('name') as Parser.SyntaxNode;
-    if (name.text !== viewName || owner.type !== 'decorated_definition') continue;
-    for (const decorator of owner.namedChildren.filter((child) => child.type === 'decorator')) {
-      const match = /^@api_view\s*\(\s*\[([^\]]*)\]/.exec(decorator.text);
-      if (match !== null) return match;
+  if (!source.includes('api_view')) return null;
+  return withTreeSync('python', source, (root) => {
+    if (root.hasError) return null;
+    for (const definition of descendants(root, 'function_definition')) {
+      const owner = definition.parent;
+      if (field(definition, 'name')?.text !== viewName || owner?.type !== 'decorated_definition') continue;
+      for (const decorator of namedChildren(owner).filter((child) => child.type === 'decorator')) {
+        const match = /^@api_view\s*\(\s*\[([^\]]*)\]/.exec(decorator.text);
+        if (match !== null) return match;
+      }
     }
-  }
-  return null;
+    return null;
+  });
 }
 
 export async function extractDjangoEndpoints(args: {
@@ -284,6 +288,8 @@ export async function extractDjangoEndpoints(args: {
   }
 
   if (urlFiles.size === 0) return EMPTY;
+  // `@api_view` lists are read from syntax trees, synchronously, while the URL tree is walked.
+  await loadGrammar('python');
 
   const gaps: Gap[] = [];
   const index = new PythonIndex(sources, fileSet);
