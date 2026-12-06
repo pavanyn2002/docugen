@@ -6,3 +6,4 @@
 *.jpg binary
 *.ico binary
 docs/generated/** linguist-generated=true
+*.wasm binary
