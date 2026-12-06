@@ -1,22 +1,35 @@
-import { attributesBefore, matchingBracket, simpleTypeName } from '../csharp-source.js';
-import type { CSharpAttribute, CSharpSource, CSharpTypeDecl } from '../csharp-source.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { ancestor, descendants, field, lineOf, namedChildren, walk } from '../../parse/tree-sitter.js';
+import {
+  argumentValue,
+  attributesOf,
+  baseTextsOf,
+  compact,
+  memberPath,
+  modifiersOf,
+  namespaceOf,
+  simpleTypeName,
+  stringExpr,
+  typeText,
+} from '../csharp-tree.js';
+import type { CsAttribute, StringExpr } from '../csharp-tree.js';
 
 /**
- * The first of two passes over an EF Core model.
+ * The first of two passes over an EF Core model, on the C# syntax tree.
  *
  * An EF entity is a plain class: nothing on it says "table". What makes it one
  * is a `DbSet<T>` on a context, or a call to `modelBuilder.Entity<T>()`, usually
  * in another file. So this pass records three unjudged things — the classes and
  * their public properties, the sets a context declares, and the fluent
- * configuration written for each entity — and efcore.ts decides what they mean
- * once all of them have been read.
+ * configuration written for each entity (as call chains) — and efcore.ts
+ * decides what they mean once all of them have been read.
  */
 
 export interface EfProperty {
   readonly name: string;
   /** The type as written, whitespace removed: `string?`, `ICollection<Order>`. */
   readonly type: string;
-  readonly attributes: readonly CSharpAttribute[];
+  readonly attributes: readonly CsAttribute[];
   readonly isStatic: boolean;
   /** EF maps a property by convention only when it can also write it. */
   readonly hasSetter: boolean;
@@ -27,6 +40,7 @@ export interface EfClass {
   readonly file: string;
   readonly name: string;
   readonly line: number;
+  /** Simple names of the base types. */
   readonly bases: readonly string[];
   /**
    * The bases as written, qualifier kept: `Core.Vault.Entities.Cipher`. The
@@ -36,7 +50,8 @@ export interface EfClass {
   readonly baseTexts: readonly string[];
   /** Declared with type parameters; `Foo` and `Foo<T>` are different classes. */
   readonly isGeneric: boolean;
-  readonly attributes: readonly CSharpAttribute[];
+  readonly isAbstract: boolean;
+  readonly attributes: readonly CsAttribute[];
   readonly properties: readonly EfProperty[];
   /** Declared `partial`: other declarations of the name in the same namespace are the same class. */
   readonly isPartial: boolean;
@@ -50,241 +65,329 @@ export interface EfDbSet {
   readonly line: number;
 }
 
-/** Fluent configuration for one entity, as the statements that make it up. */
-export interface EfConfigScope {
-  readonly entity: string;
-  readonly file: string;
-  readonly statements: readonly EfStatement[];
+/** One argument of a fluent call, reduced to the shapes the fluent API is written in. */
+export interface FluentArg {
+  /** `name: "x"`: the argument name. */
+  readonly name?: string;
+  /**
+   * `string`: a string expression (literal, constant, `nameof`); `member`: a
+   * lambda selecting one member (`x => x.Name`); `members`: a lambda building an
+   * anonymous object of members (`x => new { x.A, x.B }`); `lambda`: any other
+   * lambda; `bool`: `true` / `false`; `other`: anything else.
+   */
+  readonly kind: 'string' | 'member' | 'members' | 'lambda' | 'bool' | 'other';
+  readonly text: string;
+  readonly expr: StringExpr;
+  readonly member?: string;
+  readonly members?: readonly string[];
 }
 
-export interface EfStatement {
-  /** Comment-free source text, string literals intact. */
-  readonly code: string;
+export interface FluentLink {
+  /** Method name: `ToTable`, `Property`. */
+  readonly name: string;
+  /** Type arguments as written, whitespace removed: `int` for `Property<int>(...)`. */
+  readonly typeArgs?: string;
+  readonly args: readonly FluentArg[];
+}
+
+/** One call chain: `b.Property(x => x.Name).HasColumnName("n").IsRequired()`. */
+export interface FluentChain {
+  /** The identifier the chain starts from (`b`, `modelBuilder`), when it is one. */
+  readonly receiver?: string;
+  readonly links: readonly FluentLink[];
   readonly line: number;
 }
 
-const PROPERTY_HEAD =
-  /(?:^|\s)public\s+((?:(?:virtual|required|override|new|static|abstract|sealed|readonly|partial|unsafe)\s+)*)([^;{}=()]+?)\s+([A-Za-z_@]\w*)\s*$/;
-const NOT_A_PROPERTY = /\b(?:class|struct|record|interface|enum|event|delegate|operator|namespace)\b/;
-
-/** Every class and record in the file, with its public auto-style properties. */
-export function scanEfClasses(source: CSharpSource): readonly EfClass[] {
-  return source.types
-    .filter((decl) => decl.keyword === 'class' || decl.keyword === 'record')
-    .map((decl) => ({
-      file: source.file,
-      name: decl.name,
-      line: decl.line,
-      bases: decl.bases,
-      baseTexts: decl.baseTexts,
-      isGeneric: decl.isGeneric === true,
-      attributes: decl.attributes,
-      properties: readProperties(source, decl),
-      isPartial: decl.isPartial,
-      ...(decl.namespace === undefined ? {} : { namespace: decl.namespace }),
-    }));
+/** Fluent configuration for one entity, as the call chains that make it up. */
+export interface EfConfigScope {
+  readonly entity: string;
+  readonly file: string;
+  readonly chains: readonly FluentChain[];
 }
 
-function readProperties(source: CSharpSource, decl: CSharpTypeDecl): readonly EfProperty[] {
-  if (decl.bodyStart === undefined || decl.bodyEnd === undefined) return [];
-  const { flat } = source;
-  const properties: EfProperty[] = [];
-  let segmentStart = decl.bodyStart + 1;
-  let i = segmentStart;
+/** Every class and record in the file, with its public properties. */
+export function scanEfClasses(file: string, root: SyntaxNode): readonly EfClass[] {
+  return descendants(root, ['class_declaration', 'record_declaration']).flatMap((decl) => {
+    const name = field(decl, 'name')?.text;
+    if (name === undefined) return [];
+    const baseTexts = baseTextsOf(decl);
+    const modifiers = new Set(modifiersOf(decl));
+    const namespace = namespaceOf(decl, root);
+    return [
+      {
+        file,
+        name,
+        line: lineOf(field(decl, 'name') ?? decl),
+        bases: baseTexts.map(simpleTypeName),
+        baseTexts,
+        isGeneric: namedChildren(decl).some((child) => child.type === 'type_parameter_list'),
+        isAbstract: modifiers.has('abstract'),
+        attributes: attributesOf(decl),
+        properties: readProperties(decl),
+        isPartial: modifiers.has('partial'),
+        ...(namespace === undefined ? {} : { namespace }),
+      },
+    ];
+  });
+}
 
-  while (i < decl.bodyEnd) {
-    const char = flat[i];
-    if (char === ';') {
-      segmentStart = i + 1;
-    } else if (char === '(' || char === '[') {
-      // Skip a parameter list or indexer whole, so its contents never look like a member.
-      const close = matchingBracket(flat, i);
-      if (close !== -1) i = close;
-    } else if (char === '{') {
-      const close = matchingBracket(flat, i);
-      if (close === -1 || close > decl.bodyEnd) break;
-      const head = PROPERTY_HEAD.exec(flat.slice(segmentStart, i));
-      if (head !== null && !NOT_A_PROPERTY.test(head[2] as string)) {
-        const accessors = flat.slice(i + 1, close);
-        const headStart = segmentStart + head.index + (head[0].length - head[0].trimStart().length);
-        properties.push({
-          name: (head[3] as string).replace(/^@/, ''),
-          type: (head[2] as string).replace(/\s+/g, ''),
-          attributes: attributesBefore(source, headStart),
-          isStatic: /\bstatic\b/.test(head[1] as string),
-          hasSetter: /\bget\b/.test(accessors) && /\b(?:set|init)\b/.test(accessors),
-          line: source.lineAt(headStart),
-        });
-      }
-      // Whatever the block was — accessors, a method body, a nested type — the
-      // next member starts after it. An initializer (`= new();`) ends at its `;`.
-      i = close;
-      segmentStart = close + 1;
+/**
+ * Public properties declared directly in the type's body, and the positional
+ * parameters of a record, which are public init-only properties.
+ */
+function readProperties(decl: SyntaxNode): readonly EfProperty[] {
+  const properties: EfProperty[] = [];
+  if (decl.type === 'record_declaration') {
+    const parameters = namedChildren(decl).find((child) => child.type === 'parameter_list');
+    for (const parameter of parameters === undefined ? [] : namedChildren(parameters)) {
+      const name = field(parameter, 'name')?.text;
+      if (parameter.type !== 'parameter' || name === undefined) continue;
+      properties.push({
+        name: name.replace(/^@/, ''),
+        type: typeText(field(parameter, 'type')),
+        attributes: attributesOf(parameter),
+        isStatic: false,
+        hasSetter: true,
+        line: lineOf(parameter),
+      });
     }
-    i += 1;
+  }
+  const body = field(decl, 'body');
+  for (const member of body === undefined ? [] : namedChildren(body)) {
+    if (member.type !== 'property_declaration') continue;
+    const modifiers = namedChildren(member).filter((child) => child.type === 'modifier');
+    if (!modifiers.some((modifier) => modifier.text === 'public')) continue;
+    const name = field(member, 'name')?.text;
+    if (name === undefined) continue;
+    const accessors = field(member, 'accessors');
+    const accessorText = accessors === undefined ? '' : accessors.text;
+    properties.push({
+      name: name.replace(/^@/, ''),
+      type: typeText(field(member, 'type')),
+      attributes: attributesOf(member),
+      isStatic: modifiers.some((modifier) => modifier.text === 'static'),
+      // `=> expression` has no setter; `{ get; private set; }` and `init` do.
+      hasSetter: /\bget\b/.test(accessorText) && /\b(?:set|init)\b/.test(accessorText),
+      line: lineOf(modifiers[0] ?? member),
+    });
   }
   return properties;
 }
 
-const DB_SET = /\bDbSet\s*<\s*([\w.]+)\s*>\s+([A-Za-z_]\w*)\s*(?=\{|=>|=|;)/g;
-
-/** `DbSet<T>` properties of every class that derives from a DbContext. */
-export function scanDbSets(source: CSharpSource): readonly EfDbSet[] {
+/** `DbSet<T>` properties and fields of every class that derives from a DbContext. */
+export function scanDbSets(file: string, root: SyntaxNode): readonly EfDbSet[] {
   const sets: EfDbSet[] = [];
-  for (const decl of source.types) {
-    if (decl.bodyStart === undefined || decl.bodyEnd === undefined) continue;
-    if (!decl.bases.some((base) => /DbContext$/.test(base))) continue;
-    const body = source.flat.slice(decl.bodyStart, decl.bodyEnd);
-    DB_SET.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = DB_SET.exec(body)) !== null) {
-      sets.push({
-        entity: simpleTypeName(match[1] as string),
-        property: match[2] as string,
-        file: source.file,
-        line: source.lineAt(decl.bodyStart + match.index),
-      });
+  for (const decl of descendants(root, 'class_declaration')) {
+    if (!baseTextsOf(decl).some((base) => /DbContext$/.test(simpleTypeName(base)))) continue;
+    const body = field(decl, 'body');
+    for (const member of body === undefined ? [] : namedChildren(body)) {
+      if (member.type === 'property_declaration') {
+        const set = dbSetEntity(field(member, 'type'));
+        const name = field(member, 'name')?.text;
+        if (set !== undefined && name !== undefined) {
+          sets.push({ entity: set.entity, property: name, file, line: set.line });
+        }
+      } else if (member.type === 'field_declaration') {
+        const variables = namedChildren(member).find((child) => child.type === 'variable_declaration');
+        const set = dbSetEntity(variables === undefined ? undefined : field(variables, 'type'));
+        if (set === undefined || variables === undefined) continue;
+        for (const declarator of namedChildren(variables).filter((child) => child.type === 'variable_declarator')) {
+          const name = field(declarator, 'name')?.text;
+          if (name !== undefined) sets.push({ entity: set.entity, property: name, file, line: set.line });
+        }
+      }
     }
   }
   return sets;
 }
 
-const ENTITY_CALL = /\.\s*Entity\s*<\s*([\w.]+)\s*>\s*\(/g;
-const CONFIGURATION_BASE = /^IEntityTypeConfiguration\s*<\s*([\w.]+)\s*>$/;
+function dbSetEntity(type: SyntaxNode | undefined): { entity: string; line: number } | undefined {
+  if (type === undefined) return undefined;
+  const generic = type.type === 'qualified_name' ? field(type, 'name') : type;
+  if (generic?.type !== 'generic_name' || namedChildren(generic)[0]?.text !== 'DbSet') return undefined;
+  const argumentList = namedChildren(generic).find((child) => child.type === 'type_argument_list');
+  const args = argumentList === undefined ? [] : namedChildren(argumentList);
+  if (args.length !== 1) return undefined;
+  return { entity: simpleTypeName(typeText(args[0])), line: lineOf(type) };
+}
+
 /** Calls whose lambda configures a different type; their contents are not about this entity. */
-const NESTED_BUILDER = /\.\s*(?:OwnsOne|OwnsMany|ComplexProperty|UsingEntity)\s*(?:<[^<>()]*>)?\s*\(/g;
+const NESTED_BUILDERS: ReadonlySet<string> = new Set(['OwnsOne', 'OwnsMany', 'ComplexProperty', 'UsingEntity']);
 
 /**
  * Fluent configuration, grouped by the entity it is about: the statement that
- * starts with `modelBuilder.Entity<T>(...)`, and the body of every
+ * calls `modelBuilder.Entity<T>(...)` (with the statements made later on a
+ * variable it is assigned to), and the body of every
  * `IEntityTypeConfiguration<T>` class.
  */
-export function scanConfigScopes(source: CSharpSource): readonly EfConfigScope[] {
+export function scanConfigScopes(file: string, root: SyntaxNode): readonly EfConfigScope[] {
   const scopes: EfConfigScope[] = [];
+  const covered: SyntaxNode[] = [];
 
-  ENTITY_CALL.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ENTITY_CALL.exec(source.masked)) !== null) {
-    const end = statementEnd(source.masked, match.index);
-    const statements = [...splitStatements(source, match.index, end)];
+  for (const call of descendants(root, 'invocation_expression')) {
+    const entity = entityCallTarget(call);
+    if (entity === undefined) continue;
+    if (covered.some((region) => region.startIndex <= call.startIndex && call.endIndex <= region.endIndex)) continue;
+    const top = chainTop(call);
+    covered.push(top);
+    const chains = [...chainsIn(top)];
     // `var eCipher = builder.Entity<Cipher>();` then `eCipher.ToTable(...)`,
     // `eCipher.HasIndex(...)` as separate statements: bitwarden's DbContext
-    // configures every entity this way, and those statements were never read.
-    const variable = /(?:\bvar|\bEntityTypeBuilder\s*<[^<>]*>)\s+([A-Za-z_]\w*)\s*=\s*[\w.]*$/.exec(
-      source.masked.slice(Math.max(0, match.index - 120), match.index),
-    )?.[1];
-    if (variable !== undefined) statements.push(...variableStatements(source, variable, end));
-    scopes.push({
-      entity: simpleTypeName(match[1] as string),
-      file: source.file,
-      statements,
-    });
-    ENTITY_CALL.lastIndex = end;
+    // configures every entity this way.
+    if (top.parent?.type === 'variable_declarator') {
+      const variable = field(top.parent, 'name')?.text;
+      if (variable !== undefined) chains.push(...variableChains(top, variable));
+    }
+    scopes.push({ entity, file, chains });
   }
 
-  for (const decl of source.types) {
-    if (decl.bodyStart === undefined || decl.bodyEnd === undefined) continue;
-    for (const base of decl.baseTexts) {
-      const entity = CONFIGURATION_BASE.exec(base.replace(/^[\w.]*\./, ''))?.[1];
-      if (entity === undefined) continue;
-      scopes.push({
-        entity: simpleTypeName(entity),
-        file: source.file,
-        statements: splitStatements(source, decl.bodyStart + 1, decl.bodyEnd),
-      });
+  for (const decl of descendants(root, ['class_declaration', 'record_declaration'])) {
+    const body = field(decl, 'body');
+    if (body === undefined) continue;
+    const list = namedChildren(decl).find((child) => child.type === 'base_list');
+    for (const base of list === undefined ? [] : namedChildren(list)) {
+      const generic = base.type === 'qualified_name' ? field(base, 'name') : base;
+      if (generic?.type !== 'generic_name' || namedChildren(generic)[0]?.text !== 'IEntityTypeConfiguration') continue;
+      const argumentList = namedChildren(generic).find((child) => child.type === 'type_argument_list');
+      const target = argumentList === undefined ? undefined : namedChildren(argumentList)[0];
+      if (target === undefined) continue;
+      scopes.push({ entity: simpleTypeName(typeText(target)), file, chains: chainsIn(body) });
     }
   }
   return scopes;
 }
 
+/** `X.Entity<T>(...)` or `Entity<T>(...)`: the simple name of T. */
+function entityCallTarget(call: SyntaxNode): string | undefined {
+  const fn = field(call, 'function');
+  const name = fn?.type === 'member_access_expression' ? field(fn, 'name') : fn;
+  if (name?.type !== 'generic_name' || namedChildren(name)[0]?.text !== 'Entity') return undefined;
+  const argumentList = namedChildren(name).find((child) => child.type === 'type_argument_list');
+  const args = argumentList === undefined ? [] : namedChildren(argumentList);
+  return args.length === 1 ? simpleTypeName(typeText(args[0])) : undefined;
+}
+
+/** The outermost call of the chain a call belongs to: `a.B().C()` for `a.B()`. */
+export function chainTop(call: SyntaxNode): SyntaxNode {
+  let current = call;
+  for (;;) {
+    const parent = current.parent;
+    if (parent?.type !== 'member_access_expression' || field(parent, 'expression')?.id !== current.id) return current;
+    const grand = parent.parent;
+    if (grand?.type !== 'invocation_expression' || field(grand, 'function')?.id !== parent.id) return current;
+    current = grand;
+  }
+}
+
+/** Every call chain inside `region`, except what a nested builder (`OwnsOne(..., b => ...)`) configures. */
+export function chainsIn(region: SyntaxNode): FluentChain[] {
+  const chains: FluentChain[] = [];
+  walk(region, (node) => {
+    if (node.type === 'argument' && isNestedBuilderArgument(node)) return false;
+    if (node.type === 'invocation_expression' && chainTop(node).id === node.id) chains.push(readChain(node));
+    return true;
+  });
+  return chains;
+}
+
+/** An argument after the first of an `OwnsOne` / `OwnsMany` / `ComplexProperty` / `UsingEntity` call. */
+function isNestedBuilderArgument(argument: SyntaxNode): boolean {
+  const list = argument.parent;
+  const call = list?.parent;
+  if (list === null || list === undefined || call?.type !== 'invocation_expression') return false;
+  const name = methodName(field(call, 'function'));
+  if (name === undefined || !NESTED_BUILDERS.has(name)) return false;
+  const args = namedChildren(list).filter((child) => child.type === 'argument');
+  return args[0]?.id !== argument.id;
+}
+
+function methodName(fn: SyntaxNode | undefined): string | undefined {
+  const name = fn?.type === 'member_access_expression' ? field(fn, 'name') : fn;
+  if (name?.type === 'identifier') return name.text;
+  if (name?.type === 'generic_name') return namedChildren(name)[0]?.text;
+  return undefined;
+}
+
+/** Flatten `a.B(x).C<T>(y)` into its receiver and links, in call order. */
+export function readChain(top: SyntaxNode): FluentChain {
+  const links: FluentLink[] = [];
+  let current: SyntaxNode | undefined = top;
+  let receiver: string | undefined;
+  while (current !== undefined) {
+    if (current.type === 'invocation_expression') {
+      const fn = field(current, 'function');
+      const nameNode = fn?.type === 'member_access_expression' ? field(fn, 'name') : fn;
+      const name = methodName(fn);
+      const typeArgs =
+        nameNode?.type === 'generic_name'
+          ? namedChildren(nameNode).find((child) => child.type === 'type_argument_list')
+          : undefined;
+      links.unshift({
+        name: name ?? compact(fn?.text ?? ''),
+        ...(typeArgs === undefined ? {} : { typeArgs: typeText(typeArgs).replace(/^<|>$/g, '') }),
+        args: fluentArgs(field(current, 'arguments')),
+      });
+      current = fn?.type === 'member_access_expression' ? field(fn, 'expression') : undefined;
+    } else if (current.type === 'member_access_expression') {
+      current = field(current, 'expression');
+    } else {
+      if (current.type === 'identifier') receiver = current.text;
+      current = undefined;
+    }
+  }
+  return { ...(receiver === undefined ? {} : { receiver }), links, line: lineOf(top) };
+}
+
+function fluentArgs(list: SyntaxNode | undefined): readonly FluentArg[] {
+  if (list === undefined) return [];
+  return namedChildren(list)
+    .filter((child) => child.type === 'argument')
+    .map((argument) => {
+      const name = field(argument, 'name')?.text;
+      const value = argumentValue(argument);
+      const base = { ...(name === undefined ? {} : { name }), text: compact(value?.text ?? ''), expr: stringExpr(value) };
+      if (value === undefined) return { ...base, kind: 'other' as const };
+      if (value.type === 'boolean_literal') return { ...base, kind: 'bool' as const };
+      if (value.type === 'lambda_expression') {
+        const body = field(value, 'body');
+        if (body?.type === 'member_access_expression') {
+          const path = memberPath(body);
+          if (path !== undefined && path.length === 2) return { ...base, kind: 'member' as const, member: path[1] as string };
+        }
+        if (body?.type === 'anonymous_object_creation_expression') {
+          const members = descendants(body, 'member_access_expression')
+            .map((access) => field(access, 'name')?.text)
+            .filter((member): member is string => member !== undefined);
+          return { ...base, kind: 'members' as const, members };
+        }
+        return { ...base, kind: 'lambda' as const };
+      }
+      return { ...base, kind: base.expr.kind === 'unknown' ? ('other' as const) : ('string' as const) };
+    });
+}
+
 /**
- * Statements after `from` that start with `variable.`, up to the end of the
- * enclosing block. A reassignment of the variable ends the search.
+ * Chains after the declaration that start with `variable.`, up to the end of
+ * the enclosing block. A reassignment of the variable ends the search.
  */
-function variableStatements(source: CSharpSource, variable: string, from: number): readonly EfStatement[] {
-  const found: EfStatement[] = [];
-  const masked = source.masked;
-  let depth = 0;
-  let statementStart = true;
-  for (let i = from + 1; i < masked.length; i += 1) {
-    const char = masked[i] as string;
-    if (char === '{') depth += 1;
-    else if (char === '}') {
-      depth -= 1;
-      if (depth < 0) break;
+function variableChains(declaration: SyntaxNode, variable: string): readonly FluentChain[] {
+  const block = ancestor(declaration, 'block');
+  if (block === undefined) return [];
+  const found: FluentChain[] = [];
+  let stopped = false;
+  walk(block, (node) => {
+    if (stopped || node.endIndex <= declaration.endIndex) return false;
+    if (node.type === 'assignment_expression' && field(node, 'left')?.text === variable) {
+      stopped = true;
+      return false;
     }
-    if (char === ';' || char === '{' || char === '}') {
-      statementStart = true;
-      continue;
-    }
-    if (!statementStart || /\s/.test(char)) continue;
-    statementStart = false;
-    if (!masked.startsWith(variable, i) || /\w/.test(masked[i + variable.length] ?? '')) continue;
-    const rest = masked.slice(i + variable.length);
-    if (/^\s*=(?!=)/.test(rest)) break;
-    if (!/^\s*\./.test(rest)) continue;
-    const end = statementEnd(masked, i);
-    found.push(...splitStatements(source, i, end));
-    i = end;
-    statementStart = true;
-  }
+    if (node.type !== 'expression_statement') return true;
+    const expression = namedChildren(node)[0];
+    if (expression?.type !== 'invocation_expression') return true;
+    const chain = readChain(expression);
+    if (chain.receiver !== variable) return true;
+    found.push(...chainsIn(node));
+    return false;
+  });
   return found;
-}
-
-/** Offset of the `;` that ends the statement starting at `from`, brackets balanced. */
-function statementEnd(masked: string, from: number): number {
-  let depth = 0;
-  for (let i = from; i < masked.length; i += 1) {
-    const char = masked[i];
-    if (char === '(' || char === '{' || char === '[') depth += 1;
-    else if (char === ')' || char === '}' || char === ']') {
-      depth -= 1;
-      if (depth < 0) return i;
-    } else if (char === ';' && depth === 0) return i;
-  }
-  return masked.length;
-}
-
-function splitStatements(source: CSharpSource, from: number, to: number): readonly EfStatement[] {
-  // Blank what configures an owned or join type, keeping every offset in place.
-  const masked = source.masked.slice(from, to).split('');
-  const code = source.code.slice(from, to).split('');
-  NESTED_BUILDER.lastIndex = 0;
-  const text = source.masked.slice(from, to);
-  let nested: RegExpExecArray | null;
-  while ((nested = NESTED_BUILDER.exec(text)) !== null) {
-    const open = nested.index + nested[0].length - 1;
-    const close = matchingBracket(text, open);
-    if (close === -1) continue;
-    // The first argument names the navigation and is kept; the builder lambda goes.
-    const comma = firstTopLevelComma(text, open + 1, close);
-    for (let i = comma === -1 ? close : comma; i < close; i += 1) {
-      if (masked[i] !== '\n') masked[i] = ' ';
-      if (code[i] !== '\n') code[i] = ' ';
-    }
-  }
-
-  const statements: EfStatement[] = [];
-  let start = 0;
-  for (let i = 0; i <= masked.length; i += 1) {
-    if (i < masked.length && masked[i] !== ';') continue;
-    const piece = code.slice(start, i).join('');
-    if (piece.trim() !== '') {
-      const leading = piece.length - piece.trimStart().length;
-      statements.push({ code: piece.trim(), line: source.lineAt(from + start + leading) });
-    }
-    start = i + 1;
-  }
-  return statements;
-}
-
-function firstTopLevelComma(text: string, from: number, to: number): number {
-  let depth = 0;
-  for (let i = from; i < to; i += 1) {
-    const char = text[i];
-    if (char === '(' || char === '{' || char === '[') depth += 1;
-    else if (char === ')' || char === '}' || char === ']') depth -= 1;
-    else if (char === ',' && depth === 0) return i;
-  }
-  return -1;
 }
