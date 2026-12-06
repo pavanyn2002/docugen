@@ -188,7 +188,7 @@ data:
     const users = read.routers.find((router) => router.id.includes('api.example.com'))?.routes[0];
     expect(names(users)).toEqual([
       'global-auth-url http://sso.internal/verify (ingress-nginx)',
-      'auth-url https://auth.example.com/oauth2/auth (ingress-nginx)',
+      'auth-url https://auth.example.com/oauth2/auth?… (ingress-nginx)',
       'whitelist-source-range 10.0.0.0/8,192.168.0.0/16 (ingress-nginx)',
     ]);
     expect(users).toMatchObject({
@@ -332,5 +332,70 @@ spec:
     const read = readGatewayApi(all, buildKongPluginRegistry(all), buildTraefikRegistry(all));
     expect(names(read.routers[0]?.routes[0])).toEqual(['basicAuth (envoy-gateway)']);
     expect(read.routers[0]?.routes[0]?.match).toEqual({ type: 'segment-prefix', value: '/' });
+  });
+});
+
+describe('found on real configuration', () => {
+  it('does not apply a Kong plugin with a condition expression, and says so', () => {
+    const read = readKong(sources({
+      'kong.yaml': `_format_version: "3.0"
+plugins:
+  - name: key-auth
+    condition: service.name != "healthcheck-service"
+  - name: session
+services:
+  - name: app
+    url: http://app:3000
+    routes: [{ name: all, paths: [/] }]
+`,
+    }));
+    expect(names(read.routers[0]?.routes[0])).toEqual([]);
+    expect(read.routers[0]?.globalGuards).toEqual([]);
+    expect(read.gaps).toEqual([expect.objectContaining({ kind: 'gateway-plugin-conditional', source: { file: 'kong.yaml', line: 3 } })]);
+  });
+
+  it('marks an auth-url whose query was dropped, so two URLs that differ only there do not look the same', () => {
+    const all = sources({
+      'ingress.yaml': `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: public
+  annotations:
+    nginx.ingress.kubernetes.io/auth-url: http://auth.internal?code=200
+spec:
+  rules:
+    - http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: echo, port: { number: 80 } } } }
+`,
+    });
+    const read = readKubernetes(all, buildKongPluginRegistry(all), buildTraefikRegistry(all));
+    expect(names(read.routers[0]?.routes[0])).toEqual(['auth-url http://auth.internal?… (ingress-nginx)']);
+  });
+
+  it('leaves an Ingress of another controller (istio, alb) alone, with a gap when it names auth', () => {
+    const all = sources({
+      'ingress.yaml': `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bookinfo
+  annotations: { kubernetes.io/ingress.class: istio }
+spec:
+  rules: [{ http: { paths: [{ path: /productpage, pathType: Exact, backend: { service: { name: productpage, port: { number: 9080 } } } }] } }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+  annotations: { alb.ingress.kubernetes.io/auth-type: cognito }
+spec:
+  ingressClassName: alb
+  rules: [{ http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: shop, port: { number: 80 } } } }] } }]
+`,
+    });
+    const read = readKubernetes(all, buildKongPluginRegistry(all), buildTraefikRegistry(all));
+    expect(read.routers).toEqual([]);
+    expect(read.files).toEqual([]);
+    expect(read.gaps).toEqual([expect.objectContaining({ kind: 'gateway-recognised-not-read', message: expect.stringContaining('alb.ingress.kubernetes.io/auth-type') })]);
   });
 });

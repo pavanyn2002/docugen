@@ -35,7 +35,7 @@ export function readServerless(sources: readonly GatewaySource[]): GatewayReadRe
     for (const [name, fnValue] of Object.entries(record(root['functions']))) {
       const fn = record(fnValue);
       const handler = str(fn['handler']);
-      const upstreams = [name, codeDir(source.file, ''), ...(handler === undefined ? [] : [codeDir(source.file, path.posix.dirname(handler))])];
+      const upstreams = [...new Set([name, codeDir(source.file, ''), ...(handler === undefined ? [] : [codeDir(source.file, path.posix.dirname(handler))])])];
       for (const [index, eventValue] of list(fn['events']).entries()) {
         const event = record(eventValue);
         const at = refAt(source.file, doc, ['functions', name, 'events', index]);

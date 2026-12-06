@@ -79,11 +79,16 @@ function readTemplate(file: string, doc: YamlDoc, root: Record<string, Json>, re
     if (type === 'AWS::Serverless::Api' || type === 'AWS::Serverless::HttpApi') {
       const inherited = apis.get(type === 'AWS::Serverless::Api' ? 'ServerlessRestApi' : 'ServerlessHttpApi');
       const own = apiAuth(properties['Auth'], refAt(file, doc, ['Resources', id, 'Properties', 'Auth']));
-      apis.set(id, properties['Auth'] === undefined && inherited !== undefined ? inherited : own);
+      const effective = properties['Auth'] === undefined && inherited !== undefined ? inherited : own;
+      apis.set(id, effective);
       const definition = properties['DefinitionBody'];
       if (definition !== undefined) {
         const read = readApiGatewayOpenApi(file, doc, record(definition), ['Resources', id, 'Properties', 'DefinitionBody']);
-        routes.push(...read.routes);
+        // SAM writes the API's DefaultAuthorizer into every operation of the body that declares no security of its own.
+        const fallback = effective.defaultAuthorizer === undefined
+          ? undefined
+          : authorizerGuard(samAuthorizerType(effective.defaultAuthorizer, effective.authorizers), effective.defaultAuthorizer === 'AWS_IAM' ? undefined : effective.defaultAuthorizer, effective.source);
+        routes.push(...read.routes.map((route) => (fallback === undefined || route.guards.length > 0 ? route : { ...route, guards: [fallback] })));
         gaps.push(...read.gaps);
       } else if (properties['DefinitionUri'] !== undefined) {
         gaps.push(gatewayGap('gateway-recognised-not-read', `SAM API \`${id}\` takes its definition from \`DefinitionUri\`; routes in that document are read only when it is an API Gateway OpenAPI file in the repository.`, refAt(file, doc, ['Resources', id, 'Properties', 'DefinitionUri'])));
@@ -97,7 +102,7 @@ function readTemplate(file: string, doc: YamlDoc, root: Record<string, Json>, re
     if (type !== 'AWS::Serverless::Function') continue;
     const properties = record(resource['Properties']);
     const code = str(properties['CodeUri']) ?? defaultCode;
-    const upstreams = [id, ...(code === undefined ? [] : [codeDir(file, code)])];
+    const upstreams = [id, ...(code === undefined || !isLocalCode(code) ? [] : [codeDir(file, code)])];
     for (const [eventName, eventValue] of Object.entries(record(properties['Events']))) {
       const event = record(eventValue);
       const eventType = str(event['Type']);
@@ -122,7 +127,9 @@ function readTemplate(file: string, doc: YamlDoc, root: Record<string, Json>, re
         routes.push({ ...awsRoute({ label: `SAM event ${id}.${eventName}`, source: at, resource: '/{proxy+}', method: 'ANY', upstreams, guards }), match: { type: 'all' }, priority: 0 });
         continue;
       }
-      routes.push(awsRoute({ label: `SAM event ${id}.${eventName}`, source: at, resource: resourcePath, method, upstreams, guards }));
+      const route = awsRoute({ label: `SAM event ${id}.${eventName}`, source: at, resource: resourcePath, method, upstreams, guards });
+      // SAM merges an event into a DefinitionBody operation of the same path and method, with the event's auth.
+      routes.push({ ...route, priority: route.priority + 0.25 });
     }
   }
 
@@ -137,7 +144,14 @@ function readTemplate(file: string, doc: YamlDoc, root: Record<string, Json>, re
   const cfn = readCloudFormation(file, doc, resources);
   routes.push(...cfn.routes);
   gaps.push(...cfn.gaps);
-  return { routes, global: dedupeGuards(global), gaps };
+  // Each API has its own default. Only one shared by every API in the template applies to the whole template.
+  const defaults = dedupeGuards(global);
+  return { routes, global: defaults.length === 1 ? defaults : [], gaps };
+}
+
+/** A `CodeUri` that names a directory in the repository, not an S3 object or a built archive. */
+function isLocalCode(code: string): boolean {
+  return !code.includes('://') && !/\.(?:zip|jar|war)$/i.test(code);
 }
 
 function dedupeGuards(guards: readonly GatewayGuard[]): readonly GatewayGuard[] {

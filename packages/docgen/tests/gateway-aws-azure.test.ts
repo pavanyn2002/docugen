@@ -93,6 +93,56 @@ Resources:
   });
 });
 
+describe('AWS SAM, cases found in the SAM translator inputs', () => {
+  const read = readAwsTemplates(sources({
+    'template.yaml': `Transform: AWS::Serverless-2016-10-31
+Resources:
+  PoolApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Auth: { DefaultAuthorizer: Pool, Authorizers: { Pool: { UserPoolArn: arn } } }
+      DefinitionBody:
+        swagger: "2.0"
+        paths:
+          /body-only: { get: {} }
+          /merged: { get: {} }
+  IamApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Auth: { DefaultAuthorizer: AWS_IAM }
+  Fn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: s3://bucket/code.zip
+      Handler: index.handler
+      Events:
+        Merged:
+          Type: Api
+          Properties: { RestApiId: !Ref PoolApi, Path: /merged, Method: get, Auth: { Authorizer: NONE } }
+        Signed:
+          Type: Api
+          Properties: { RestApiId: !Ref IamApi, Path: /signed, Method: get }
+`,
+  }));
+  const routes = read.routers[0]?.routes ?? [];
+
+  it('gives DefinitionBody operations without security the default authorizer, and lets a merged event win', () => {
+    expect(names(routes.find((route) => route.label.endsWith('GET /body-only')))).toEqual(['cognito authorizer Pool']);
+    const body = routes.find((route) => route.label.endsWith('GET /merged'));
+    const event = routes.find((route) => route.label === 'SAM event Fn.Merged');
+    expect(names(event)).toEqual(['public']);
+    expect(event!.priority).toBeGreaterThan(body!.priority);
+  });
+
+  it('applies no template-wide default when the APIs disagree, and never treats an S3 CodeUri as a directory', () => {
+    expect(names(routes.find((route) => route.label === 'SAM event Fn.Signed'))).toEqual(['iam']);
+    expect(read.routers[0]?.globalGuards).toEqual([]);
+    expect(routes.find((route) => route.label === 'SAM event Fn.Signed')?.upstreams).toEqual(['Fn']);
+  });
+});
+
 describe('CloudFormation API Gateway', () => {
   it('assembles REST resource paths and reads method authorization; reads HTTP API routes', () => {
     const read = readAwsTemplates(sources({

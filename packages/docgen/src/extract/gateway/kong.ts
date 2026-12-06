@@ -20,11 +20,13 @@ import type { Json, YamlDoc, YamlPath } from './yaml.js';
 const AUTH_PLUGINS: ReadonlySet<string> = new Set([
   'jwt', 'key-auth', 'key-auth-enc', 'oauth2', 'basic-auth', 'hmac-auth', 'ldap-auth', 'ldap-auth-advanced',
   'openid-connect', 'oauth2-introspection', 'mtls-auth', 'jwt-signer', 'vault-auth', 'saml', 'header-cert-auth',
-  'opa', 'session',
+  'opa',
 ]);
 
 /** Bundled plugins that do not decide whether a caller may reach the route. */
 const NON_GUARD_PLUGINS: ReadonlySet<string> = new Set([
+  // `session` restores a login another auth plugin made; with no session it lets the request through.
+  'session',
   'cors', 'rate-limiting', 'rate-limiting-advanced', 'response-ratelimiting', 'request-transformer',
   'request-transformer-advanced', 'response-transformer', 'response-transformer-advanced', 'correlation-id',
   'request-size-limiting', 'proxy-cache', 'proxy-cache-advanced', 'prometheus', 'datadog', 'statsd',
@@ -35,7 +37,7 @@ const NON_GUARD_PLUGINS: ReadonlySet<string> = new Set([
   'json-threat-protection', 'degraphql', 'graphql-proxy-cache-advanced', 'graphql-rate-limiting-advanced',
   'websocket-size-limit', 'websocket-validator', 'exit-transformer', 'mocking', 'jq', 'standard-webhooks',
   'request-termination-advanced', 'tls-handshake-modifier', 'tls-metadata-headers', 'app-dynamics',
-  'response-transformer', 'ai-proxy', 'ai-prompt-guard', 'ai-prompt-template', 'ai-prompt-decorator',
+  'ai-proxy-advanced', 'ai-semantic-cache', 'ai-rate-limiting-advanced', 'ai-prompt-compressor', 'ai-proxy', 'ai-prompt-guard', 'ai-prompt-template', 'ai-prompt-decorator',
   'ai-request-transformer', 'ai-response-transformer', 'confluent', 'injection-protection', 'upstream-oauth',
 ]);
 
@@ -79,9 +81,20 @@ export function unclassifiedPluginGap(plugin: string, source: SourceRef, gateway
   );
 }
 
+function conditionalPluginGap(plugin: string, source: SourceRef): Gap {
+  return gatewayGap(
+    'gateway-plugin-conditional',
+    `Kong plugin \`${plugin}\` has a \`condition\` expression, so it applies only to some requests; docgen does not ` +
+      'evaluate plugin conditions and shows it on no endpoint.',
+    source,
+  );
+}
+
 interface PluginAt {
   readonly name: string;
   readonly enabled: boolean;
+  /** A plugin `condition` expression: it applies only to the requests the expression matches. */
+  readonly conditional: boolean;
   readonly config: Json;
   readonly source: SourceRef;
 }
@@ -115,7 +128,8 @@ function readDeclarative(file: string, doc: YamlDoc, docIndex: number): { router
     const plugin = record(value);
     const name = str(plugin['name']);
     if (name === undefined) return undefined;
-    return { name, enabled: bool(plugin['enabled']) !== false, config: plugin['config'], source: refAt(file, doc, at) };
+    const conditional = plugin['condition'] !== undefined && plugin['condition'] !== null;
+    return { name, enabled: bool(plugin['enabled']) !== false, conditional, config: plugin['config'], source: refAt(file, doc, at) };
   };
 
   // Top-level plugins: global, or scoped by a `service:` / `route:` reference.
@@ -176,7 +190,8 @@ function readDeclarative(file: string, doc: YamlDoc, docIndex: number): { router
     for (const plugin of [...effective.values()]) {
       if (!plugin.enabled) continue;
       const outcome = kongPluginGuard(plugin.name, plugin.config);
-      if (outcome.type === 'guard') guards.push({ name: outcome.name, kind: 'kong', source: plugin.source });
+      if (plugin.conditional && outcome.type !== 'none') gaps.push(conditionalPluginGap(plugin.name, plugin.source));
+      else if (outcome.type === 'guard') guards.push({ name: outcome.name, kind: 'kong', source: plugin.source });
       else if (outcome.type === 'unknown') gaps.push(unclassifiedPluginGap(plugin.name, plugin.source));
     }
 
@@ -233,7 +248,7 @@ function readDeclarative(file: string, doc: YamlDoc, docIndex: number): { router
 
   const globalGuards: GatewayGuard[] = [];
   for (const plugin of globalPlugins) {
-    if (!plugin.enabled) continue;
+    if (!plugin.enabled || plugin.conditional) continue;
     const outcome = kongPluginGuard(plugin.name, plugin.config);
     if (outcome.type === 'guard') globalGuards.push({ name: outcome.name, kind: 'kong', source: plugin.source });
   }

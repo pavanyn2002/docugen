@@ -2,6 +2,7 @@ import type { Gap, SourceRef } from '../../types/core.js';
 import type { GatewaySource } from './discover.js';
 import type { GatewayFileRead, GatewayGuard, GatewayKind, GatewayReadResult, GatewayRoute, GatewayRouter, PathMatch, Rewrite } from './types.js';
 import { gatewayGap } from './types.js';
+import { compareStrings } from '../../util/sort.js';
 import { kongAnnotationGuards, kongGlobalGuards } from './kong-k8s.js';
 import type { KongPluginRegistry } from './kong-k8s.js';
 import { resolveTraefikMiddlewares } from './traefik.js';
@@ -19,12 +20,16 @@ import type { Json, YamlDoc } from './yaml.js';
 
 const NGINX = 'nginx.ingress.kubernetes.io/';
 
-/** Which controller serves an Ingress. */
-function controllerOf(object: ReturnType<typeof k8s>): 'ingress-nginx' | 'kong' | 'traefik' {
+/** Ingress classes of controllers this pass does not read. A custom class name is assumed to be ingress-nginx. */
+const OTHER_CONTROLLER = /^(?:istio|gce|gce-internal|alb|aws-alb|haproxy|contour|ambassador|emissary|azure\/application-gateway|azure-application-gateway|cilium|openshift-default|skipper|apisix|pomerium|citrix|f5|nginx-plus|webapprouting\.kubernetes\.azure\.com)$/;
+
+/** Which controller serves an Ingress; `other` for one this pass does not read. */
+function controllerOf(object: ReturnType<typeof k8s>): 'ingress-nginx' | 'kong' | 'traefik' | 'other' {
   const ingressClass = (str(object.spec['ingressClassName']) ?? object.annotations['kubernetes.io/ingress.class'] ?? '').toLowerCase();
   const keys = Object.keys(object.annotations);
   if (ingressClass.includes('kong') || keys.some((key) => key.startsWith('konghq.com/'))) return 'kong';
   if (ingressClass.includes('traefik') || keys.some((key) => key.startsWith('traefik.ingress.kubernetes.io/'))) return 'traefik';
+  if (OTHER_CONTROLLER.test(ingressClass) && !keys.some((key) => key.startsWith(NGINX))) return 'other';
   return 'ingress-nginx';
 }
 
@@ -48,6 +53,19 @@ export function readKubernetes(sources: readonly GatewaySource[], kongPlugins: K
       const object = k8s(doc.value);
       if (object.kind !== 'Ingress') continue;
       const controller = controllerOf(object);
+      if (controller === 'other') {
+        // Its annotations are another controller's; one that names auth may be a guard docgen does not read.
+        const auth = Object.keys(object.annotations).filter((key) => /auth|allowlist|whitelist|source-range/i.test(key)).sort(compareStrings);
+        if (auth.length > 0) {
+          gaps.push(gatewayGap(
+            'gateway-recognised-not-read',
+            `Ingress \`${object.name}\` is served by another ingress controller and sets ${auth.map((key) => `\`${key}\``).join(', ')}; ` +
+              'docgen does not read that controller, so any guard it applies is not shown.',
+            refAt(source.file, doc, ['metadata', 'annotations']),
+          ));
+        }
+        continue;
+      }
       const result = readIngress(source.file, doc, object, controller, context);
       gaps.push(...result.gaps);
       for (const route of result.routes) {
@@ -88,8 +106,10 @@ function readNginxGlobalAuth(sources: readonly GatewaySource[]): { readonly guar
   return { guards: [] };
 }
 
+/** The URL without its query, which may carry credentials; `?…` marks that one was dropped. */
 function stripQuery(url: string): string {
-  return url.split('?')[0] ?? url;
+  const index = url.indexOf('?');
+  return index < 0 ? url : `${url.slice(0, index)}?…`;
 }
 
 function readIngress(
