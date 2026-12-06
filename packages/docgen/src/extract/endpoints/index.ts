@@ -25,6 +25,7 @@ import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
 import { applyGatewayPolicies } from '../gateway/index.js';
 import { extractJsRealtime } from './realtime-js.js';
+import { extractPythonRealtime } from './python-realtime.js';
 import { extractGrpc } from '../proto/index.js';
 import { buildGrpcEndpoints } from '../proto/endpoints.js';
 import { compareStrings } from '../../util/sort.js';
@@ -138,6 +139,14 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push('fastapi');
       entries.push(...withOwnership(fastapi.entries, 'fastapi', workspaces));
       gaps.push(...fastapi.gaps);
+    }
+
+    // Starlette WebSocketRoute, Django Channels, python-socketio and Flask-SocketIO.
+    const pythonRealtime = await extractPythonRealtime({ root: context.root, exclude, workspaces: workspaces.map((workspace) => workspace.dir) });
+    if (pythonRealtime.found) {
+      detected.push('python-realtime');
+      entries.push(...withOwnership(pythonRealtime.entries, 'python-realtime', workspaces));
+      gaps.push(...pythonRealtime.gaps);
     }
 
     const django = await extractDjangoEndpoints({ root: context.root, exclude });
