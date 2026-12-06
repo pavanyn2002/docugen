@@ -30,7 +30,7 @@ export const RUBY_IGNORE_GLOBS: readonly string[] = Object.freeze([
   '**/tmp/**',
 ]);
 
-export type RubyMarker = 'routes' | 'grape' | 'sinatra' | 'cable' | 'engine' | 'rackup';
+export type RubyMarker = 'routes' | 'grape' | 'sinatra' | 'cable' | 'engine' | 'rackup' | 'webrick';
 
 const MARKERS: readonly (readonly [RubyMarker, RegExp])[] = [
   ['routes', /\.routes\.(?:draw|append|prepend)\b/],
@@ -38,6 +38,7 @@ const MARKERS: readonly (readonly [RubyMarker, RegExp])[] = [
   ['sinatra', /\bSinatra::|require\s*\(?\s*['"]sinatra['"]/],
   ['cable', /\bApplicationCable::|\bActionCable::(?:Channel|Connection)\b/],
   ['engine', /\bRails::Engine\b/],
+  ['webrick', /\bHandler::WEBrick\b/],
 ];
 
 const DECLARATION = /^[ \t]*(?:class|module)[ \t]+((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)/gm;

@@ -291,6 +291,14 @@ describe('Grape', () => {
     expect(find(result.entries, 'GET', '/api/v1/users/:id')).toBeDefined();
   });
 
+  it('says grape-swagger documentation routes are not read', async () => {
+    const result = await extract({
+      'app/api/docs.rb': lines('class Docs < Grape::API', "  add_swagger_documentation mount_path: '/swagger'", 'end'),
+      'config.ru': 'run Docs\n',
+    });
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(['grape-swagger-routes-not-extracted']);
+  });
+
   it('lists an API nothing mounts at its own paths, marked unresolved', async () => {
     const result = await extract(API);
     expect(find(result.entries, 'GET', '/api/v1/users')?.finalPathResolved).toBe(false);
@@ -343,6 +351,20 @@ describe('Sinatra', () => {
     expect(listed(result.entries)).toEqual(['GET /app', 'GET /app/api/items']);
     expect(find(result.entries, 'GET', '/app/api/items')?.middleware).toEqual(['require_token!']);
     expect(find(result.entries, 'GET', '/app')?.middleware).toEqual([]);
+    expect(result.gaps).toEqual([]);
+  });
+
+  it('reads the prefix a WEBrick server mounts an application at through the Rack handler', async () => {
+    const result = await extract({
+      'lib/admin/server.rb': lines('module Admin', '  class Server < Sinatra::Base', "    get '/pages' do", '    end', '  end', 'end'),
+      'lib/commands/serve.rb': lines(
+        'def start(opts)',
+        '  @server = WEBrick::HTTPServer.new(opts)',
+        "  @server.mount '/_api', Rackup::Handler::WEBrick, Admin::Server",
+        'end',
+      ),
+    });
+    expect(listed(result.entries)).toEqual(['GET /_api/pages']);
     expect(result.gaps).toEqual([]);
   });
 

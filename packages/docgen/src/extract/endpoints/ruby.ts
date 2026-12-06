@@ -1,7 +1,7 @@
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
-import { loadRubyGrammar } from '../ruby-ast.js';
+import { loadRubyGrammar, visitRuby } from '../ruby-ast.js';
 import type { RubyNode } from '../ruby-ast.js';
 import { RubyRepo } from '../ruby-repo.js';
 import { constantText, stringValue } from '../ruby-values.js';
@@ -200,7 +200,8 @@ function runsItself(repo: RubyRepo, name: string): boolean {
 
 /**
  * Applications `config.ru` serves: `run App`, `map '/x' do run App end`,
- * `Rack::Cascade.new([A, B])` and `Rack::URLMap.new('/x' => A)`.
+ * `Rack::Cascade.new([A, B])` and `Rack::URLMap.new('/x' => A)`; and apps a
+ * WEBrick server mounts through the Rack handler.
  */
 function rackupMounts(repo: RubyRepo): ReadonlyMap<string, readonly { path: string }[]> {
   const mounts = new Map<string, { path: string }[]>();
@@ -241,5 +242,15 @@ function rackupMounts(repo: RubyRepo): ReadonlyMap<string, readonly { path: stri
     }
   };
   for (const file of repo.filesWith('rackup')) walk(repo.parse(file)?.statements ?? [], '');
+  // `server.mount '/_api', Rackup::Handler::WEBrick, App`: a Rack app served by WEBrick at a path.
+  for (const file of repo.filesWith('webrick')) {
+    visitRuby(repo.parse(file)?.statements ?? [], (node) => {
+      if (node.kind !== 'call' || node.name !== 'mount' || node.receiver === undefined) return true;
+      const handler = constantText(node.args[1]);
+      const path = stringValue(node.args[0]);
+      if (handler?.endsWith('Handler::WEBrick') === true && path !== undefined) add(constantText(node.args[2]), joinPath('', path));
+      return true;
+    });
+  }
   return mounts;
 }

@@ -216,6 +216,15 @@ class GrapeReader {
       this.route(call, context, file, nesting);
       return context;
     }
+    if (name === 'add_swagger_documentation') {
+      this.gap(
+        'grape-swagger-routes-not-extracted',
+        `\`${call.text.slice(0, 60)}\` makes grape-swagger serve its documentation routes at runtime; they are not documented.`,
+        file,
+        call.line,
+      );
+      return context;
+    }
     if (call.block !== undefined && !NON_ROUTE_BLOCKS.has(name)) {
       this.gap(
         'grape-block-not-understood',
