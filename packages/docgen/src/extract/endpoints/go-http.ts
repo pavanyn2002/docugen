@@ -1,5 +1,6 @@
 import fg from 'fast-glob';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
@@ -16,6 +17,7 @@ import { GoDirResolver, goDirOf, importAliases } from './go-packages.js';
 import { compareGaps, evaluateGoRouteGraph, provenWrapperDirs } from './go-routes.js';
 import type { GoFileAnalysis, RawGoRoute } from './go-routes.js';
 import { goFileModel } from './go-syntax.js';
+import { fillGoShapes } from '../shapes/go.js';
 
 /**
  * Go HTTP endpoints: Gin, Echo, Fiber, chi, gorilla/mux, httprouter and
@@ -243,7 +245,20 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
   await readWrapperFiles(args.root, analyses, constants, packageNames, unread);
 
   // Import aliases are resolved again with every package's real name.
-  const { entries, gaps } = evaluateGoRoutes(analyses, constants, packageNames);
+  const evaluated = evaluateGoRoutes(analyses, constants, packageNames);
+  const gaps = evaluated.gaps;
+  // Request / response shapes get their fields from the structs they name (shapes/go.ts).
+  const entries = fillGoShapes(evaluated.entries, {
+    files,
+    packageNames,
+    read: (file) => {
+      try {
+        return readFileSync(path.join(args.root, file), 'utf8');
+      } catch {
+        return undefined;
+      }
+    },
+  });
   // A router import with no registration at all (a middleware package, say) is
   // not an endpoint source; reporting it as one would produce an empty section.
   if (entries.length === 0 && gaps.filter((gap) => gap.kind !== 'source-syntax-error').length === 0) return EMPTY;

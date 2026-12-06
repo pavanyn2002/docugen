@@ -10,6 +10,7 @@ import type { CableMount } from './actioncable.js';
 import { GRAPE_ROOT, grapeClasses, grapeMounts, isGrapeApi, readGrapeApi } from './grape.js';
 import { joinPath } from './paths.js';
 import { mountedEngineGap, readRailsApps } from './rails.js';
+import { fillRubyShapes } from '../shapes/ruby.js';
 import { rubyRouteEntry } from './ruby-routes.js';
 import type { RubyRoute } from './ruby-routes.js';
 import {
@@ -151,12 +152,15 @@ export async function extractRubyEndpoints(args: { root: string; exclude: readon
   return {
     found: true,
     frameworks: [...frameworks].sort(),
-    entries: routes.map(rubyRouteEntry).sort(
-      (a, b) =>
-        compareStrings(a.path, b.path) ||
-        compareStrings(a.method, b.method) ||
-        compareStrings(a.source.file, b.source.file) ||
-        (a.source.line ?? 0) - (b.source.line ?? 0),
+    entries: fillRubyShapes(
+      routes.map(rubyRouteEntry).sort(
+        (a, b) =>
+          compareStrings(a.path, b.path) ||
+          compareStrings(a.method, b.method) ||
+          compareStrings(a.source.file, b.source.file) ||
+          (a.source.line ?? 0) - (b.source.line ?? 0),
+      ),
+      repo,
     ),
     gaps: [...gaps].sort(
       (a, b) =>

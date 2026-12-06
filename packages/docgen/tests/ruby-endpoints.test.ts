@@ -118,6 +118,12 @@ describe('Rails controllers', () => {
       kind: 'strong-params',
       name: 'user_params',
       source: { file: 'app/controllers/users_controller.rb', line: 21 },
+      // Read from the permit call at the source line (shapes, 2.0).
+      fields: [
+        { name: 'name', type: 'unknown', optional: true },
+        { name: 'email', type: 'unknown', optional: true },
+      ],
+      fieldsComplete: true,
     });
     expect(find(entries, 'GET', '/stats')?.requestShape?.name).toBe('params.permit');
     expect(find(entries, 'GET', '/stats')?.middleware).toContain('require_staff (conditional)');

@@ -9,6 +9,7 @@ import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { PhpClassLocator, readPsr4 } from '../php-classes.js';
 import { PATH_MARKER, PHP_TREE_IGNORE_GLOBS } from '../php-tree.js';
+import { fillPhpShapes } from '../shapes/php.js';
 import { SymfonyControllers } from './symfony-attributes.js';
 import type { AttributeRoute } from './symfony-attributes.js';
 import { readRouteConfig, resolveParameters } from './symfony-config.js';
@@ -179,7 +180,7 @@ async function readApplication(root: string, appDir: string, composerText: strin
     );
   }
   gaps.push(...controllers.gaps);
-  const entries = loaded.flatMap((item) => item.entries);
+  const entries = fillPhpShapes(loaded.flatMap((item) => item.entries), locator);
 
   // Controllers with routes that no import loads. API Platform and FOSRest
   // classes are read too, for their not-read gaps.

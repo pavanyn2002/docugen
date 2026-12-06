@@ -8,6 +8,7 @@ import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { PhpClassLocator, readPsr4 } from '../php-classes.js';
 import { PHP_TREE_IGNORE_GLOBS } from '../php-tree.js';
+import { fillPhpShapes } from '../shapes/php.js';
 import { ControllerIndex } from './laravel-controllers.js';
 import { readMounts } from './laravel-mounts.js';
 import type { Mount } from './laravel-mounts.js';
@@ -95,7 +96,7 @@ export async function extractLaravelEndpoints(args: { root: string; exclude: rea
     const result = evaluateApplication(app);
     gaps.push(...result.gaps);
     const controllers = new ControllerIndex(app.classes);
-    for (const route of result.routes) entries.push(toEntry(route, controllers));
+    entries.push(...fillPhpShapes(result.routes.map((route) => toEntry(route, controllers)), app.classes));
     gaps.push(...controllers.gaps);
     if (app.usesRouteAttributes) {
       gaps.push({
