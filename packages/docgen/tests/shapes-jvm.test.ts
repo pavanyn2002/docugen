@@ -212,7 +212,8 @@ describe('Kotlin shape fields', () => {
       fields: [
         { name: 'id', type: 'Long' },
         { name: 'tags', type: 'Array<String>', list: true },
-        { name: 'extra', type: 'Map<String, Int>?', optional: true, nullable: true },
+        // A response: Jackson writes a null property, so nullable does not mean optional.
+        { name: 'extra', type: 'Map<String, Int>?', nullable: true },
       ],
     });
   });

@@ -1,6 +1,6 @@
 import type { EndpointEntry, ShapeField } from '../../types/entries.js';
 import { fillEntryShapes, genericParts, memo, mergeInherited, shapeField, withFields } from './common.js';
-import type { ShapeFields } from './common.js';
+import type { ShapeFields, ShapeRole } from './common.js';
 import { readDtoFile } from './jvm-read.js';
 import type { DtoAnnotation, DtoFile, DtoImport, DtoMember, DtoType } from './jvm-read.js';
 
@@ -24,12 +24,14 @@ import type { DtoAnnotation, DtoFile, DtoImport, DtoMember, DtoType } from './jv
  * - the name is `@JsonProperty("x")` when given, otherwise the declared name
  *   converted by a class `@JsonNaming` strategy Jackson ships (snake, kebab,
  *   upper camel, lower case, lower dot), otherwise the declared name;
- * - required (not optional): `@NotNull`, `@NotBlank`, `@NotEmpty`,
- *   `@JsonProperty(required = true)`, and a Kotlin constructor property of a
- *   non-null type without a default value. A Java field without one of those
- *   annotations is optional: Jackson leaves it at its default when absent.
+ * - optional depends on the direction (see `ShapeRole`). In a request a
+ *   field is required (not optional) with `@NotNull`, `@NotBlank`,
+ *   `@NotEmpty`, `@JsonProperty(required = true)`, or as a Kotlin constructor
+ *   property of a non-null type without a default value; any other field is
+ *   optional, since Jackson leaves it at its default when absent. In a
+ *   response a field is optional only under
  *   `@JsonInclude(NON_NULL | NON_ABSENT | NON_EMPTY | NON_DEFAULT)` on the
- *   member or class makes a field optional (it may be left out of output);
+ *   member or class: Jackson writes every other property, null included;
  * - nullable: a Kotlin `T?`, a Java `@Nullable` (any package), `Optional<T>`,
  *   unless a Bean Validation constraint or `@NonNull` rejects null (Lombok's
  *   `@NonNull` makes a field non-null, not required);
@@ -80,12 +82,12 @@ const MAX_INHERITANCE = 12;
 export function fillJvmShapes(entries: readonly EndpointEntry[], sources: JvmShapeSources): EndpointEntry[] {
   const resolver = new JvmShapeResolver(sources);
   const read = memo((key: string) => {
-    const [file, name] = key.split('\u0000') as [string, string];
-    return resolver.fieldsOf(name, file);
+    const [file, name, role] = key.split('\u0000') as [string, string, ShapeRole];
+    return resolver.fieldsOf(name, file, role);
   });
-  return fillEntryShapes(entries, (shape, entry) => {
+  return fillEntryShapes(entries, (shape, entry, role) => {
     if (shape.kind !== 'java' && shape.kind !== 'kotlin') return shape;
-    return withFields(shape, read(`${entry.source.file}\u0000${shape.name}`));
+    return withFields(shape, read(`${entry.source.file}\u0000${shape.name}\u0000${role}`));
   });
 }
 
@@ -153,7 +155,7 @@ class JvmShapeResolver {
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
-  fieldsOf(written: string, fromFile: string): ShapeFields | undefined {
+  fieldsOf(written: string, fromFile: string, role: ShapeRole): ShapeFields | undefined {
     const text = written.trim();
     if (text.endsWith('[]')) return undefined;
     const base = genericParts(text).base.replace(/\?$/, '');
@@ -161,10 +163,10 @@ class JvmShapeResolver {
     const found = this.resolve(text, fromFile);
     if (found === undefined) return undefined;
     if (found.type.kind === 'enum' || found.type.kind === 'interface' || found.type.kind === 'annotation') return undefined;
-    return this.typeFields(found, new Set());
+    return this.typeFields(found, new Set(), role);
   }
 
-  private typeFields(located: Located, visited: Set<DtoType>): ShapeFields {
+  private typeFields(located: Located, visited: Set<DtoType>, role: ShapeRole): ShapeFields {
     visited.add(located.type);
     const { file, type } = located;
     let complete = !file.syntaxError && !type.annotations.some((annotation) => POLYMORPHIC_ANNOTATIONS.has(annotation.name));
@@ -174,7 +176,7 @@ class JvmShapeResolver {
       if (parent === undefined || visited.has(parent.type) || parent.type.kind === 'interface') {
         if (parent?.type.kind !== 'interface') complete = false;
       } else {
-        const read = this.typeFields(parent, visited);
+        const read = this.typeFields(parent, visited, role);
         inherited = read.fields;
         complete &&= read.complete;
       }
@@ -189,14 +191,14 @@ class JvmShapeResolver {
         complete = false;
         continue;
       }
-      const field = this.memberField(located, member, naming, classOmits);
+      const field = this.memberField(located, member, naming, classOmits, role);
       if (ignored.has(field.name) || ignored.has(member.name)) continue;
       own.push(field);
     }
     return { fields: mergeInherited(inherited, own), complete };
   }
 
-  private memberField(located: Located, member: DtoMember, naming: ((name: string) => string) | undefined, classOmits: boolean): ShapeField {
+  private memberField(located: Located, member: DtoMember, naming: ((name: string) => string) | undefined, classOmits: boolean, role: ShapeRole): ShapeField {
     const { file } = located;
     const annotations = member.annotations;
     const property = annotations.find((annotation) => annotation.name === 'JsonProperty');
@@ -223,7 +225,7 @@ class JvmShapeResolver {
     return shapeField({
       name,
       type,
-      optional: !required || omits,
+      optional: role === 'request' ? !required : omits,
       nullable,
       list: element?.list === true,
       ...(shape === undefined ? {} : { shape }),

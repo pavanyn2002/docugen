@@ -21,6 +21,15 @@ import type { EndpointEntry, ShapeField, ShapeRef } from '../../types/entries.js
  * - Nothing here adds, removes or reorders an endpoint, a guard or a gap.
  */
 
+/**
+ * Which way a shape travels. `optional` means "may be absent from the
+ * payload", which depends on the direction: a client may leave out of a
+ * request any field the server does not require, while a server leaves out of
+ * a response only what its serializer omits (`omitempty`, `@JsonInclude`,
+ * `JsonIgnoreCondition.WhenWritingNull`, Laravel `when`).
+ */
+export type ShapeRole = 'request' | 'response';
+
 /** The fields read for one shape: undefined when the declaration was not read. */
 export interface ShapeFields {
   readonly fields: readonly ShapeField[];
@@ -40,7 +49,7 @@ export function withFields(shape: ShapeRef, read: ShapeFields | undefined): Shap
  */
 export function fillEntryShapes(
   entries: readonly EndpointEntry[],
-  fill: (shape: ShapeRef, entry: EndpointEntry, role: 'request' | 'response') => ShapeRef,
+  fill: (shape: ShapeRef, entry: EndpointEntry, role: ShapeRole) => ShapeRef,
 ): EndpointEntry[] {
   return entries.map((entry) => {
     const request = entry.requestShape === undefined || entry.requestShape.fields !== undefined ? entry.requestShape : fill(entry.requestShape, entry, 'request');
