@@ -8,6 +8,7 @@ import type { Ecosystem, TechCategory } from './signatures.js';
 import { findWorkspaces, readIfPresent } from './workspaces.js';
 import type { Workspace } from './workspaces.js';
 import { compareStrings } from '../util/sort.js';
+import { detectGateways } from '../extract/gateway/discover.js';
 
 export interface DetectedTechnology {
   readonly id: string;
@@ -241,6 +242,19 @@ export async function detectStack(args: {
           : { unsupportedNote: signature.unsupportedNote }),
       });
     }
+  }
+
+  // Gateway and proxy configuration: the endpoints extractor reads it and
+  // attaches its guards, so each kind found is listed as covered.
+  for (const gateway of await detectGateways(args.root, args.exclude)) {
+    record(found, {
+      id: `gateway-${gateway.kind}`,
+      name: gateway.name,
+      category: 'gateway',
+      workspace: '',
+      evidence: { file: gateway.file },
+      covers: ['endpoints'],
+    });
   }
 
   const technologies = [...found.values()].sort(

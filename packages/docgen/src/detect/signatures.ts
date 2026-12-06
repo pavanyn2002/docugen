@@ -19,7 +19,9 @@ export type TechCategory =
   | 'job-runner'
   | 'orm'
   | 'datastore'
-  | 'runtime';
+  | 'runtime'
+  /** API gateways and reverse proxies whose committed config the endpoints extractor reads. */
+  | 'gateway';
 
 export interface TechSignature {
   readonly id: string;
