@@ -27,6 +27,7 @@ const PATH_THEN_HANDLER = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Get|Post|P
 const PATH_STRUCTURE = /^(?:Group|Route|Mount|PathPrefix|Path)$/;
 
 export function auditCall(graph: RouteGraph, frame: Frame, call: CallExpr, name: string, receiver: Value | undefined): void {
+  if (frame.analysis.support === true) return;
   if (receiver?.kind === 'typed' && isKnownNonRouterType(receiver.type.text)) return;
   if (receiver?.kind === 'string' || receiver?.kind === 'slice') return;
   const callee = call.callee;

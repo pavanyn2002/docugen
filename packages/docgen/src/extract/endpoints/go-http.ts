@@ -10,7 +10,7 @@ import { compareStrings } from '../../util/sort.js';
 import { joinPath } from './paths.js';
 import { GoConstantTable, goConstantsOf } from './go-constants.js';
 import type { GoConstantFile } from './go-constants.js';
-import { frameworkOfImport } from './go-frameworks.js';
+import { frameworkFamilyOfImport } from './go-frameworks.js';
 import type { GoFramework } from './go-frameworks.js';
 import { goDirOf, importAliases } from './go-packages.js';
 import { compareGaps, evaluateGoRouteGraph } from './go-routes.js';
@@ -66,7 +66,11 @@ function parseTree(file: string, root: SyntaxNode): ParsedGoFile {
   const model = goFileModel(file, root);
   const constants = goConstantsOf(model);
   const frameworks = detectFrameworks(model.imports, root);
-  if (frameworks.length === 0) return { constants, packageName: model.packageName };
+  if (frameworks.length === 0) {
+    // Handlers kept apart from the routes (`func (h *Handler) list(w http.ResponseWriter, ...)`).
+    if (!model.imports.some((item) => item.path === 'net/http')) return { constants, packageName: model.packageName };
+    return { constants, packageName: model.packageName, analysis: { file, dir: goDirOf(file), packageName: model.packageName, model, frameworks, support: true } };
+  }
   const syntaxGap = syntaxErrorGap('endpoints', file, root, 'Endpoints');
   return {
     constants,
@@ -91,9 +95,9 @@ function detectFrameworks(imports: GoFileAnalysis['model']['imports'], root: Syn
   const found = new Set<GoFramework>();
   const aliases = importAliases(imports);
   for (const [alias, importPath] of aliases) {
-    const framework = frameworkOfImport(importPath);
+    const framework = frameworkFamilyOfImport(importPath);
     if (framework === undefined) continue;
-    if (framework === 'net/http' && !usesServeMux(root, alias)) continue;
+    if (framework === 'net/http' && (importPath !== 'net/http' || !usesServeMux(root, alias))) continue;
     found.add(framework);
   }
   return [...found].sort(compareStrings);
@@ -116,6 +120,15 @@ function usesServeMux(root: SyntaxNode, alias: string): boolean {
  * find HTTP *clients*. The Go grammar must be loaded (`await loadGrammar('go')`).
  */
 export function analyseGoFile(file: string, rawContents: string): GoFileAnalysis | undefined {
+  const analysis = withTreeSync('go', rawContents, (root) => parseTree(file, root).analysis);
+  return analysis?.support === true ? undefined : analysis;
+}
+
+/**
+ * Like {@link analyseGoFile}, but also returns a file that imports only
+ * `net/http`, marked `support`, so the handlers it declares can be found.
+ */
+export function analyseGoSupportFile(file: string, rawContents: string): GoFileAnalysis | undefined {
   return withTreeSync('go', rawContents, (root) => parseTree(file, root).analysis);
 }
 
@@ -201,7 +214,7 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
     if (parsed.analysis !== undefined) analyses.push(parsed.analysis);
     constants.push(parsed.constants);
   }
-  if (analyses.length === 0) return EMPTY;
+  if (!analyses.some((analysis) => analysis.support !== true)) return EMPTY;
 
   // Import aliases are resolved again with every package's real name.
   const { entries, gaps } = evaluateGoRoutes(analyses, constants, packageNames);

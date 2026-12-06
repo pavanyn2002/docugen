@@ -219,6 +219,8 @@ export class GoConstantTable {
         return resolved === undefined ? undefined : { value: resolved.value, helpers: [] };
       }
       case 'call': {
+        const joined = this.pathJoin(expr, scope, options, seen, depth);
+        if (joined !== undefined) return joined === 'unresolved' ? undefined : joined;
         // `conf.BaseUri(config.ApiUri)`: a call whose only argument is a known
         // string. What the function does to it is not visible here, so it is
         // read as returning it unchanged and the caller is told so.
@@ -234,4 +236,50 @@ export class GoConstantTable {
         return undefined;
     }
   }
+
+  /**
+   * `path.Join(uriAdmin, "/lists")` from the standard library's `path`
+   * package: a pure function, so its result is computed exactly. Returns
+   * `undefined` when the call is not `path.Join`, `'unresolved'` when it is
+   * but an argument is not a known string.
+   */
+  private pathJoin(
+    expr: Extract<GoExpr, { kind: 'call' }>,
+    scope: GoConstantScope,
+    options: GoEvaluateOptions,
+    seen: ReadonlySet<string>,
+    depth: number,
+  ): GoStringValue | 'unresolved' | undefined {
+    const callee = expr.callee;
+    if (callee.kind !== 'selector' || callee.field !== 'Join' || callee.operand.kind !== 'ident') return undefined;
+    if (scope.imports.get(callee.operand.name) !== 'path') return undefined;
+    if (expr.spread) return 'unresolved';
+    const parts: GoStringValue[] = [];
+    for (const arg of expr.args) {
+      const value = this.evaluateIn(arg, scope, options, seen, depth + 1);
+      if (value === undefined) return 'unresolved';
+      parts.push(value);
+    }
+    const nonEmpty = parts.map((part) => part.value).filter((part) => part !== '');
+    return { value: nonEmpty.length === 0 ? '' : cleanPath(nonEmpty.join('/')), helpers: parts.flatMap((part) => part.helpers) };
+  }
+}
+
+/** Go's `path.Clean`: collapse slashes, resolve `.` and `..`, drop a trailing slash. */
+export function cleanPath(value: string): string {
+  if (value === '') return '.';
+  const rooted = value.startsWith('/');
+  const out: string[] = [];
+  for (const segment of value.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
+      else if (!rooted) out.push('..');
+      continue;
+    }
+    out.push(segment);
+  }
+  const joined = out.join('/');
+  if (rooted) return `/${joined}`;
+  return joined === '' ? '.' : joined;
 }

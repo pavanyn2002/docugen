@@ -220,10 +220,11 @@ function inspectBody(graph: RouteGraph, analysis: GoFileAnalysis, params: readon
       if (receiverImport === WEBSOCKET_IMPORTS.gorilla && method === 'Upgrade') websocket = true;
       if (receiverImport !== undefined && (WEBSOCKET_IMPORTS.nhooyr as readonly string[]).some((item) => receiverImport === item || receiverImport.startsWith(`${item}/`)) && method === 'Accept') websocket = true;
 
-      // Request bodies: `c.ShouldBindJSON(&req)`, `json.NewDecoder(r.Body).Decode(&req)`, `json.Unmarshal(b, &req)`.
+      // Request bodies: `c.ShouldBindJSON(&req)`, `json.NewDecoder(r.Body).Decode(&req)`. Not
+      // `json.Unmarshal(b, &x)`: nothing proves `b` is the request body (ListMonk's dashboard
+      // unmarshals a database row that way).
       if (receiverName !== undefined && contexts.has(receiverName) && BIND_METHODS.has(method) && expr.args.length === 1) addShape(requests, typeOf(expr.args[0] as GoExpr));
       if (method === 'Decode' && expr.args.length === 1 && isJsonDecoderOfRequest(receiver, contexts, pathOf)) addShape(requests, typeOf(expr.args[0] as GoExpr));
-      if (receiverImport === 'encoding/json' && method === 'Unmarshal' && expr.args.length === 2) addShape(requests, typeOf(expr.args[1] as GoExpr));
       // Fiber v3: `c.Bind().Body(&req)` / `.JSON(&req)`.
       if ((method === 'Body' || method === 'JSON') && receiver.kind === 'call' && receiver.callee.kind === 'selector' && receiver.callee.field === 'Bind' && expr.args.length === 1) {
         const base = receiver.callee.operand;

@@ -112,6 +112,15 @@ export function routerCall(graph: RouteGraph, frame: Frame, call: CallExpr, stat
         return undefined;
       }
       break;
+    case 'Static':
+    case 'StaticFS':
+    case 'StaticFile':
+    case 'StaticFileFS':
+      if (framework === 'gin') {
+        ginStaticCall(graph, frame, call, state, name);
+        return undefined;
+      }
+      break;
     case 'Any':
     case 'All': {
       // Gin/Echo `Any(path, h)` and Fiber `All(path, h)` answer every method:
@@ -401,6 +410,26 @@ function emit(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterStat
   pushRoute(graph, frame, site(frame, call), state, method, resolved.value, handlers, resolved.viaHelper, call.spread);
 }
 
+/**
+ * Gin's file servers register GET and HEAD: `StaticFile(path, file)` on the
+ * path itself, `Static(prefix, dir)` and `StaticFS(prefix, fs)` on
+ * `prefix/*filepath` (gin's own `path.Join(relativePath, "/*filepath")`).
+ */
+function ginStaticCall(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterState, name: string): void {
+  evaluateArgs(graph, frame, call.args);
+  const pathArg = call.args[0];
+  if (pathArg === undefined) return;
+  const resolved = pathValue(graph, frame, call, pathArg);
+  if (resolved === undefined) {
+    graph.gap('go-route-path-unresolved', `The path of ${labelOf(call)}(${pathArg.text}, ...) is computed, so the route is not documented.`, frame.analysis.file, call.line);
+    return;
+  }
+  const routePath = name.startsWith('StaticFile') ? resolved.value : `${resolved.value.replace(/\/+$/, '')}/*filepath`;
+  for (const method of ['GET', 'HEAD'] as const) {
+    pushRoute(graph, frame, site(frame, call), state, method, routePath, [], resolved.viaHelper, false);
+  }
+}
+
 /** Record one registration against its router; its final path is composed at the end. */
 function pushRoute(
   graph: RouteGraph,
@@ -506,6 +535,14 @@ export function builderCall(graph: RouteGraph, frame: Frame, call: CallExpr, bui
       };
       const path = builder.path;
       const prefix = path === undefined ? '' : path === 'unresolved' ? undefined : path.value;
+      if (prefix === undefined) {
+        graph.gap(
+          'go-route-path-unresolved',
+          `The prefix of ${builder.label}(...).Subrouter() is computed, so the routes of that subrouter are documented without it.`,
+          frame.analysis.file,
+          call.line,
+        );
+      }
       const target = graph.find(sub.root);
       target.mounts.push({
         parent: builder.router.root,

@@ -150,12 +150,15 @@ describe('Gin endpoint extraction', () => {
     expect(first.entries.map((entry) => `${entry.method} ${entry.path}`)).toEqual([
       'ALL /api/admin/debug',
       'DELETE /api/admin/users/:id',
+      // `admin.Static("/assets", "./public")`: gin registers GET and HEAD on `/assets/*filepath`.
+      'GET /api/admin/assets/*filepath',
       'GET /api/admin/files/*filepath',
       'GET /api/articles',
       'GET /api/articles/:slug',
       'GET /api/profiles/:username',
       'GET /health',
       'GET /orphan',
+      'HEAD /api/admin/assets/*filepath',
       'PATCH /api/admin/users/:id',
       'POST /api/articles/:slug/comments',
       'POST /api/users',

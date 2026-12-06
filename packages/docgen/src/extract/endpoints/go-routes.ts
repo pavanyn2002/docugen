@@ -39,6 +39,13 @@ export interface GoFileAnalysis {
   readonly packageName: string | undefined;
   readonly model: GoFileModel;
   readonly frameworks: readonly GoFramework[];
+  /**
+   * A file that imports `net/http` but no router: its functions are handlers
+   * and helpers that routes refer to (Portainer keeps each handler method in
+   * its own file). It is read for lookups, is evaluated only when it touches
+   * a shared router, and is not audited.
+   */
+  readonly support?: boolean;
   /** Set when the file did not parse completely. */
   readonly syntaxGap?: Gap;
 }
@@ -226,6 +233,12 @@ export class RouteGraph {
   readonly followed = new Set<string>();
   /** Routers held somewhere other than a local: `(dir, name)` for a package variable, `(dir, .field)` for a struct field. */
   readonly shared = new Map<string, RouterState>();
+  /**
+   * `(dir, .Router)` keys of routers embedded in a struct (`type Handler struct{ *mux.Router }`),
+   * with the struct's declaration. Such a struct is itself the handler, served wherever it is
+   * passed, so routes on it are documented without a mount prefix unless a mount is seen.
+   */
+  readonly embeddedRouters = new Map<string, { struct: string; source: SourceRef }>();
   readonly sharedTouchers = new Set<string>();
   readonly resultRoots = new Map<string, RouterRoot>();
   evaluations = 0;
@@ -436,14 +449,17 @@ export function evaluateGoRouteGraph(
     evaluateFunction(graph, item, env, { entry: key, depth: 0, stack: new Set([`${key}|entry`]) });
   };
 
+  // A support file's function is an entry only when it works on a shared router.
+  const entries = graph.all.filter((item) => item.analysis.support !== true || graph.sharedTouchers.has(fnKey(item)));
+
   // Entry points first: any function with no router parameter may create an engine.
-  for (const item of graph.all) if (!takesRouter(item) && !calledInOrder.has(fnKey(item))) asEntry(item, new Map());
+  for (const item of entries) if (!takesRouter(item) && !calledInOrder.has(fnKey(item))) asEntry(item, new Map());
   // A cycle of shared-router methods has no first caller; evaluate what is left.
-  for (const item of graph.all) if (!takesRouter(item) && !graph.evaluated.has(fnKey(item))) asEntry(item, new Map());
+  for (const item of entries) if (!takesRouter(item) && !graph.evaluated.has(fnKey(item))) asEntry(item, new Map());
 
   // Whatever takes a router but was never handed one that could be traced
   // still declares routes. They exist; only where they are mounted is unknown.
-  for (const item of graph.all) {
+  for (const item of entries) {
     if (graph.evaluated.has(fnKey(item))) continue;
     const env: Env = new Map();
     const signature: string[] = [];

@@ -94,10 +94,33 @@ export function frameworkSpec(id: GoFramework): GoFrameworkSpec {
   return BY_ID.get(id) as GoFrameworkSpec;
 }
 
-/** The framework an import path belongs to, if any. */
+/** A major-version suffix such as `/v2` or `/v5`. */
+const MAJOR_VERSION = /^\/v\d+$/;
+
+/**
+ * The framework an import path is, if any: the router package itself or one of
+ * its major versions (`github.com/gofiber/fiber/v2`). Subpackages such as
+ * `github.com/gofiber/fiber/v2/middleware/recover` or `net/http/httptest` are
+ * not the router, so their `New` is not a router constructor.
+ */
 export function frameworkOfImport(importPath: string): GoFramework | undefined {
   for (const spec of GO_FRAMEWORKS) {
-    if (spec.importPaths.some((fragment) => importPath === fragment || importPath.startsWith(`${fragment}/`))) return spec.id;
+    const matches = spec.importPaths.some(
+      (base) => importPath === base || (importPath.startsWith(base) && MAJOR_VERSION.test(importPath.slice(base.length))),
+    );
+    if (matches) return spec.id;
+  }
+  return undefined;
+}
+
+/**
+ * The framework whose module an import path belongs to, subpackages included
+ * (`github.com/go-chi/chi/v5/middleware` is chi's). Used to tell which files
+ * work with a router at all; {@link frameworkOfImport} says what an alias is.
+ */
+export function frameworkFamilyOfImport(importPath: string): GoFramework | undefined {
+  for (const spec of GO_FRAMEWORKS) {
+    if (spec.importPaths.some((base) => importPath === base || importPath.startsWith(`${base}/`))) return spec.id;
   }
   return undefined;
 }

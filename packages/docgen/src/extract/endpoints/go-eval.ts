@@ -29,9 +29,14 @@ export function prescanSharedRouters(graph: RouteGraph): void {
     // A struct field typed as a router is a router, wherever it is filled in.
     for (const struct of analysis.model.structs) {
       for (const item of struct.fields) {
-        if (item.embedded) continue;
         const framework = graph.routerTypeFramework(analysis, item.type);
         if (framework === undefined) continue;
+        if (item.embedded) {
+          const key = sharedKey(analysis.dir, `.${item.name}`);
+          graph.embeddedRouters.set(key, { struct: struct.name, source: { file: analysis.file, line: item.line } });
+          graph.shared.set(key, embeddedRouter(graph, key, graph.freshRouter(framework, false, true)));
+          continue;
+        }
         const state = graph.freshRouter(framework, false, baseTypeName(item.type) === 'echo.Echo');
         state.shared = true;
         state.root.untraced = {
@@ -97,9 +102,32 @@ export function prescanSharedRouters(graph: RouteGraph): void {
 }
 
 function setSharedConstructed(graph: RouteGraph, analysis: GoFileAnalysis, name: string, framework: RouterState['framework']): void {
-  const state = graph.freshRouter(framework, true, true);
+  const key = sharedKey(analysis.dir, name);
+  const state = embeddedRouter(graph, key, graph.freshRouter(framework, true, true));
   state.shared = true;
-  graph.shared.set(sharedKey(analysis.dir, name), state);
+  graph.shared.set(key, state);
+}
+
+/**
+ * A router stored in an embedded field (`Handler{Router: mux.NewRouter()}`)
+ * makes the struct itself an `http.Handler`, served wherever the struct is
+ * passed: often a `ServeHTTP` that switches on the path at run time, as in
+ * Portainer. docgen cannot see that prefix, so a fresh root stored there is
+ * marked unresolved with a gap instead of claiming its routes sit at `/`.
+ * Any other value (not embedded, or already mounted) is returned unchanged.
+ */
+export function embeddedRouter(graph: RouteGraph, key: string, state: RouterState): RouterState {
+  const embedded = graph.embeddedRouters.get(key);
+  const root = graph.find(state.root);
+  if (embedded === undefined || !state.isRoot || root.mounts.length > 0) return state;
+  root.untraced ??= {
+    kind: 'go-route-group-unresolved',
+    message:
+      `Routes are registered on the router embedded in ${embedded.struct}, which serves them wherever the struct is ` +
+      'used as a handler; docgen could not see where that is, so they are documented without a mount prefix.',
+    source: embedded.source,
+  };
+  return { ...state, resolved: false };
 }
 
 /** `gin.New()`, `chi.NewRouter()`, ...: the framework whose constructor this call is. */
@@ -316,6 +344,7 @@ function assign(graph: RouteGraph, frame: Frame, stmt: Extract<GoStmt, { kind: '
     }
     const dotted = dottedName(target);
     if (dotted === undefined || target.kind !== 'selector') return;
+    if (value?.kind === 'router') value = embeddedRouter(graph, sharedKey(frame.analysis.dir, `.${target.field}`), value);
     if (value === undefined) frame.env.delete(dotted);
     else frame.env.set(dotted, value as Value);
     // `s.api = s.router.Group("/api")`: other methods read the field too.
@@ -438,8 +467,9 @@ function evaluateComposite(graph: RouteGraph, frame: Frame, expr: Extract<GoExpr
     if (element.key === undefined || value?.kind !== 'router') continue;
     const key = sharedKey(frame.analysis.dir, `.${element.key}`);
     if (!graph.shared.has(key)) continue;
-    value.shared = true;
-    graph.shared.set(key, value);
+    const stored = embeddedRouter(graph, key, value);
+    stored.shared = true;
+    graph.shared.set(key, stored);
   }
   if (expr.type === '') return undefined;
   if (expr.type === '[]string') return { kind: 'slice', elements: expr.elements.map((element) => element.value) };
@@ -465,7 +495,8 @@ function evaluateCall(graph: RouteGraph, frame: Frame, call: CallExpr): AnyValue
     const operand = callee.operand;
     if (operand.kind === 'ident' && isPackageAlias(graph, frame, operand.name)) return packageCall(graph, frame, call, operand.name, callee.field);
     const receiver = evaluateExpression(graph, frame, operand);
-    if (receiver?.kind === 'router') return routerCall(graph, frame, call, receiver, callee.field);
+    const router = receiver?.kind === 'router' ? receiver : promotedRouter(graph, frame, operand, callee.field, receiver);
+    if (router !== undefined) return routerCall(graph, frame, call, router, callee.field);
     if (receiver?.kind === 'route') return builderCall(graph, frame, call, receiver, callee.field);
     return methodCall(graph, frame, call, callee.field, receiver);
   }
@@ -473,6 +504,26 @@ function evaluateCall(graph: RouteGraph, frame: Frame, call: CallExpr): AnyValue
   evaluateExpression(graph, frame, callee);
   evaluateArgs(graph, frame, call.args);
   return undefined;
+}
+
+/**
+ * `h.Handle(...)` where `h` is a repository struct that embeds a router and
+ * declares no method of that name: Go promotes the router's method, so the
+ * call registers on the embedded router (`h.Router`).
+ */
+function promotedRouter(graph: RouteGraph, frame: Frame, operand: GoExpr, name: string, receiver: AnyValue | undefined): RouterState | undefined {
+  if (receiver?.kind !== 'typed' || receiver.type.dir === undefined) return undefined;
+  if (graph.methodsNamed(frame.analysis.dir, name, receiver.type).length > 0) return undefined;
+  const declared = graph.struct(receiver.type.dir, receiver.type.name);
+  const owner = declared === undefined ? undefined : graph.analyses.find((item) => item.file === declared.file);
+  if (declared === undefined || owner === undefined) return undefined;
+  const embedded = declared.struct.fields.filter((item) => item.embedded && graph.routerTypeFramework(owner, item.type) !== undefined);
+  if (embedded.length !== 1) return undefined;
+  const field = (embedded[0] as (typeof embedded)[number]).name;
+  const dotted = dottedName(operand);
+  const local = dotted === undefined ? undefined : frame.env.get(`${dotted}.${field}`);
+  if (local?.kind === 'router') return local;
+  return graph.shared.get(sharedKey(receiver.type.dir, `.${field}`));
 }
 
 /** `pkg.F(...)`: a framework constructor, the default mux, a function of this repository, or a library call. */
