@@ -75,12 +75,13 @@ function truth(check, dir, repo) {
   return JSON.parse(run('python3', argv, here));
 }
 
-// `{name:pattern}` first (gorilla/mux, chi, ASP.NET constraints; the pattern may hold `:` and
-// one level of braces), then `:name` and `*name` (a named catch-all) segments, then any remaining `{name}`.
+// Every brace form first, so a constraint such as `{id:int}` or `{id:[0-9]+}` (gorilla/mux, chi,
+// ASP.NET; the pattern may hold `:` and one level of braces) is never read as an Express `:param`,
+// and `{*slug}` / `{id?}` stay one segment. Then `:name` and `*name` (a named catch-all).
 const normalisePath = (value) => value
   .replace(/\{\w+:(?:[^{}]|\{[^{}]*\})*\}/g, '{}')
+  .replace(/\{[^{}]+\}/g, '{}')
   .replace(/[:*](\w+)\??/g, '{}')
-  .replace(/\{[^}]+\}/g, '{}')
   .replace(/\/+$/, '') || '/';
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
