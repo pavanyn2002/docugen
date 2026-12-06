@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import { extractLaravelEndpoints } from '../src/extract/endpoints/laravel.js';
 import { evaluateLaravelRoutes } from '../src/extract/endpoints/laravel-routes.js';
 import { foldLaravelMigrations, laravelMigrationsProvider } from '../src/extract/schema/laravel-migrations.js';
@@ -8,6 +9,9 @@ import { extractLaravelJobs } from '../src/extract/jobs/laravel-jobs.js';
 import { phpString, readPhpSource } from '../src/extract/php-source.js';
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'laravel-app');
+
+// evaluateLaravelRoutes reads the PHP syntax tree synchronously; the grammar is loaded once up front.
+beforeAll(() => loadGrammar('php'));
 
 const routesOf = (body: string): readonly string[] =>
   evaluateLaravelRoutes('routes/web.php', `<?php\n${body}\n`, {})
@@ -175,11 +179,11 @@ describe('Laravel endpoints from a repository', () => {
     );
   });
 
-  it('is deterministic and low certainty', async () => {
+  it('is deterministic and read from the syntax tree', async () => {
     const first = await extractLaravelEndpoints({ root: FIXTURE, exclude: [] });
     const second = await extractLaravelEndpoints({ root: FIXTURE, exclude: [] });
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
-    expect(first.entries.every((entry) => entry.certainty === 'low' && entry.extractionMethod === 'regex')).toBe(true);
+    expect(first.entries.every((entry) => entry.certainty === 'high' && entry.extractionMethod === 'ast')).toBe(true);
   });
 
   it('finds nothing outside a Laravel application', async () => {
