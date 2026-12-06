@@ -16,6 +16,7 @@ import { mikroOrmProvider } from './mikro-orm.js';
 import { railsSchemaProvider, railsStructureSqlGlobs } from './rails-schema.js';
 import { laravelMigrationsProvider } from './laravel-migrations.js';
 import { efCoreProvider } from './efcore.js';
+import { doctrineProvider } from './doctrine.js';
 import type { SchemaProvider } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
@@ -46,6 +47,7 @@ const PROVIDERS: readonly SchemaProvider[] = Object.freeze([
   gormProvider,
   laravelMigrationsProvider,
   efCoreProvider,
+  doctrineProvider,
 ]);
 
 export const schemaExtractor: Extractor<SchemaEntry> = {
@@ -109,7 +111,7 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
             'no-schema-source-detected',
             'No Prisma schema, Mongoose model, SQL migration, TypeORM entity, Sequelize model, ' +
               'Drizzle table, Knex migration, MikroORM entity, Python model, JPA entity, GORM struct, Rails schema, ' +
-              'Laravel migration, or EF Core DbContext was found.',
+              'Laravel migration, Doctrine entity, or EF Core DbContext was found.',
           ),
         ],
         Date.now() - startedAt,

@@ -23,6 +23,7 @@ It needs network access for the first clone of each repository, plus `git` and
 |---|---|---|---|
 | `fastapi-routes` | `truth/fastapi_routes.py`: walks the app's syntax tree through every `include_router`, evaluating prefixes and carrying `dependencies=` (including guards that router subclasses add in their constructor) | `snapshot.json` endpoints | precision, recall, exact guard sets |
 | `sqlalchemy-columns` | `truth/sqlalchemy_columns.py`: every `__tablename__` class and its `Column`/`mapped_column` attributes, following mixins | `snapshot.json` tables | table recall, column precision and recall |
+| `sqlite-columns` | `truth/sqlite_columns.py`: the tables and columns of a SQLite database the project commits (built by its ORM from the code), opened read-only | `snapshot.json` tables | table recall, column precision and recall |
 | `openapi-operations` | `truth/openapi_operations.py`: the OpenAPI document the project generates from its running server; or `truth/openapi_yaml_operations.py`: a YAML OpenAPI document, which may come from a separate pinned repository (`truthRepository`), such as a project's hand-maintained API documentation | `snapshot.json` endpoints under `endpointFiles` | precision, recall |
 | `go-swag-routes` | `truth/go_swag_routes.py`: the swag `// @Router /path [method]` comments above Go handlers, read as text; registration happens elsewhere, through the router's own calls | `snapshot.json` endpoints under `endpointFiles` | precision, recall |
 

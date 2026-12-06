@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import { foldLaravelMigrations } from '../src/extract/schema/laravel-migrations.js';
+
+// foldLaravelMigrations reads the PHP syntax tree synchronously; the grammar is loaded once up front.
+beforeAll(() => loadGrammar('php'));
 
 const php = (body: string): string =>
   `<?php\nreturn new class extends Migration {\n    public function up(): void\n    {\n${body}\n    }\n};\n`;

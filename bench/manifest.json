@@ -101,6 +101,21 @@
           "minimum": { "endpoints.recall": 0.85, "endpoints.precision": 0.86 }
         }
       ]
+    },
+    {
+      "name": "symfony-demo",
+      "url": "https://github.com/symfony/demo.git",
+      "commit": "fe7df848585e029f9385d9c36a7bdbfc0d2e9f2f",
+      "stack": "Symfony, Doctrine ORM",
+      "checks": [
+        {
+          "kind": "sqlite-columns",
+          "truth": ["sqlite_columns.py", "data/database.sqlite"],
+          "measure": ["columns"],
+          "$comment": "Truth is the SQLite database the project commits, built by Doctrine's schema tool from the entities in src/Entity; it is opened read-only and only its schema is read. docgen reads the entities' Doctrine attributes, applies the naming strategy configured in config/packages/doctrine.yaml (underscore) and derives the ManyToMany join table symfony_demo_post_tag from the JoinTable attribute.",
+          "minimum": { "tables.recall": 1, "columns.precision": 1, "columns.recall": 1 }
+        }
+      ]
     }
   ]
 }

@@ -9,7 +9,8 @@
  * - Targets are cloned into the cache directory and never built, installed or run.
  * - docgen runs with --no-config-exec, so no config file from a target executes.
  * - Truth scripts are this repository's own files, run with `python3 -I`; they
- *   parse the target with Python's `ast` and never import it.
+ *   parse the target with Python's `ast` and never import it (sqlite_columns.py
+ *   opens a committed SQLite file read-only and reads its schema).
  *
  * Exit code 1 when any measured value is below the manifest's minimum.
  */
@@ -128,7 +129,7 @@ function measureEndpoints(snapshot, expected, check) {
 }
 
 /** Checks scored by `measureColumns`: their truth is `{ tables: { name: [column, ...] } }`. */
-const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns']);
+const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns', 'sqlite-columns']);
 
 /**
  * `tableFiles` limits the measured tables to those read from files under that

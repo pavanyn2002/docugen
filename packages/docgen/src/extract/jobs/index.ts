@@ -15,6 +15,7 @@ import { extractSpringJobs } from './spring-jobs.js';
 import { extractRailsJobs } from './rails-jobs.js';
 import { extractLaravelJobs } from './laravel-jobs.js';
 import { extractDotnetJobs } from './dotnet-jobs.js';
+import { extractSymfonyJobs } from './symfony-jobs.js';
 import { compareStrings } from '../../util/sort.js';
 
 /**
@@ -109,6 +110,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
       await extractRailsJobs({ root: context.root, exclude }),
       await extractLaravelJobs({ root: context.root, exclude }),
       await extractDotnetJobs({ root: context.root, exclude }),
+      await extractSymfonyJobs({ root: context.root, exclude }),
     ]) {
       for (const entry of other.entries) {
         if (entry.runtime !== undefined) detected.add(entry.runtime);
@@ -125,7 +127,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
             'jobs',
             'no-job-source-detected',
             'No queue consumer, cron schedule, scheduled workflow, Celery/RQ/APScheduler job, Spring ' +
-              'scheduled method or message listener, or Rails, Laravel or .NET job was found.',
+              'scheduled method or message listener, or Rails, Laravel, Symfony or .NET job was found.',
           ),
         ],
         Date.now() - startedAt,

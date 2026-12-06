@@ -243,7 +243,8 @@ describe('Laravel migrations', () => {
 
     expect(kinds).toContain('laravel-migration-raw-sql');
     expect(kinds).toContain('laravel-migration-statement-not-folded');
-    expect(kinds).toContain('php-parsed-heuristically');
+    // Read from the syntax tree since 2.0: no heuristic-reader notice.
+    expect(kinds).not.toContain('php-parsed-heuristically');
   });
 
   it('ignores down() and a computed table name', () => {
