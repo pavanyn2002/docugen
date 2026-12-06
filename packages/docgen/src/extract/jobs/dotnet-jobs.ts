@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
@@ -7,6 +6,7 @@ import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { CSHARP_IGNORE_GLOBS, compact, matchingBracket, readCSharpSource, topLevelRanges } from '../csharp-source.js';
 import type { CSharpSource, CSharpTypeDecl } from '../csharp-source.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Background work in .NET services: hosted services, Hangfire recurring jobs
@@ -43,7 +43,7 @@ export async function extractDotnetJobs(args: {
   const sources = new Map<string, string>();
   for (const file of files) {
     try {
-      sources.set(file, await fs.readFile(path.join(args.root, file), 'utf8'));
+      sources.set(file, await readRepoText(path.join(args.root, file)));
     } catch {
       continue;
     }

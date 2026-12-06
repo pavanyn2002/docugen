@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, Skip } from '../../types/core.js';
 import type { DepsResult, ModuleEntry } from '../../types/entries.js';
@@ -10,6 +9,7 @@ import { literalString, parseSourceFile, ts } from '../../util/ts-ast.js';
 import type { Extractor, ExtractorContext } from '../types.js';
 import { inapplicable, skip } from '../types.js';
 import { compareStrings } from '../../util/sort.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * The internal module dependency graph.
@@ -65,7 +65,7 @@ export const depsExtractor: Extractor<ModuleEntry> = {
     for (const relative of files) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }

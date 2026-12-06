@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
@@ -8,6 +7,7 @@ import { compareStrings } from '../../util/sort.js';
 import { parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { JS_TEST_SOURCE_GLOBS, PYTHON_TEST_GLOBS } from '../test-sources.js';
 import { lineOf, stripPythonComments } from './python.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * GraphQL operations: the fields of the Query, Mutation and Subscription
@@ -116,7 +116,7 @@ export async function extractGraphqlOperations(args: { root: string; exclude: re
 
 async function read(root: string, file: string): Promise<string | undefined> {
   try {
-    return await fs.readFile(path.join(root, file), 'utf8');
+    return await readRepoText(path.join(root, file));
   } catch {
     return undefined;
   }

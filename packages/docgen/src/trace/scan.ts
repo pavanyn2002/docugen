@@ -1,10 +1,10 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../util/glob.js';
 import path from 'node:path';
 import { DEFAULT_TEST_GLOBS } from '../config/paths.js';
 import { KIND_PREFIXES } from '../requirements/types.js';
 import { toPosix } from '../util/paths.js';
 import { compareStrings } from '../util/sort.js';
+import { readRepoText } from '../util/repo-files.js';
 
 /**
  * Find where the test suite cites a requirement.
@@ -55,7 +55,7 @@ export async function scanTestReferences(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }

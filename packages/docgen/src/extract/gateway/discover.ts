@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { readYaml } from './yaml.js';
 import type { YamlRead } from './yaml.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Finding gateway and proxy configuration in a repository.
@@ -149,7 +150,7 @@ async function readSmall(absolute: string): Promise<string | undefined> {
   try {
     const stat = await fs.stat(absolute);
     if (!stat.isFile() || stat.size > MAX_BYTES) return undefined;
-    return await fs.readFile(absolute, 'utf8');
+    return await readRepoText(absolute);
   } catch {
     return undefined;
   }

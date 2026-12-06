@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
@@ -10,6 +9,7 @@ import { compareStrings } from '../../util/sort.js';
 import { loadPathAliases } from '../../util/tsconfig.js';
 import { parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * tRPC procedures.
@@ -91,7 +91,7 @@ export async function extractTrpcEndpoints(args: { root: string; exclude: readon
   const loadBindings = async (file: string): Promise<ModuleBindings | undefined> => {
     if (bindingsCache.has(file)) return bindingsCache.get(file);
     try {
-      const contents = await fs.readFile(path.join(args.root, file), 'utf8');
+      const contents = await readRepoText(path.join(args.root, file));
       const bindings = readModuleBindings(parseSourceFile(file, contents));
       bindingsCache.set(file, bindings);
       return bindings;
@@ -108,7 +108,7 @@ export async function extractTrpcEndpoints(args: { root: string; exclude: readon
   for (const file of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, file), 'utf8');
+      contents = await readRepoText(path.join(args.root, file));
     } catch {
       continue;
     }

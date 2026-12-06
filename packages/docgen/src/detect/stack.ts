@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../util/glob.js';
 import path from 'node:path';
 import type { ExtractorId, SourceRef } from '../types/core.js';
 import { DocgenError, describeUnknownError } from '../util/errors.js';

@@ -1,6 +1,5 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
@@ -24,6 +23,7 @@ import type { CallArguments, PythonJobFile, PythonJobsResult } from './python-ca
 
 export type { PythonJobFile, PythonJobsResult } from './python-call-args.js';
 import { parseApschedulerJobs, parseRqJobs, readRqQueues } from './python-queue-jobs.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Background work declared in Python: Celery, RQ and APScheduler.
@@ -47,7 +47,7 @@ export async function extractPythonJobs(args: {
   for (const file of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, file), 'utf8');
+      contents = await readRepoText(path.join(args.root, file));
     } catch {
       continue;
     }

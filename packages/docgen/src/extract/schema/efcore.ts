@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
@@ -14,6 +13,7 @@ import { scanConfigScopes, scanDbSets, scanEfClasses } from './efcore-scan.js';
 import type { EfClass, EfConfigScope, EfDbSet, EfProperty } from './efcore-scan.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Entity Framework Core models.
@@ -47,7 +47,7 @@ export const efCoreProvider: SchemaProvider = {
     const contents = new Map<string, string>();
     for (const relative of files) {
       try {
-        contents.set(relative, await fs.readFile(path.join(context.root, relative), 'utf8'));
+        contents.set(relative, await readRepoText(path.join(context.root, relative)));
       } catch {
         continue;
       }

@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import YAML from 'yaml';
 import type { Gap } from '../../types/core.js';
@@ -16,6 +15,7 @@ import {
   rubyStatements,
 } from '../ruby-source.js';
 import type { RubyStatement } from '../ruby-source.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Background work in a Rails application.
@@ -51,7 +51,7 @@ export async function extractRailsJobs(args: {
 }): Promise<RailsJobsResult> {
   const ignore = [...args.exclude, ...RUBY_IGNORE_GLOBS];
   const read = (relative: string): Promise<string | undefined> =>
-    fs.readFile(path.join(args.root, relative), 'utf8').then(
+    readRepoText(path.join(args.root, relative)).then(
       (contents) => contents,
       () => undefined,
     );

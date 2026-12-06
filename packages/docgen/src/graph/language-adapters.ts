@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../util/glob.js';
 import { DocgenError, validationMessages } from '../util/errors.js';
 import { compareStrings } from '../util/sort.js';
 import { validateEvidenceGraph } from './builder.js';

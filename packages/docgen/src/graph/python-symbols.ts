@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fg from 'fast-glob';
+import fg from '../util/glob.js';
 import { loadGrammar } from '../parse/tree-sitter.js';
 import { compareStrings } from '../util/sort.js';
 import { toPosix } from '../util/paths.js';
