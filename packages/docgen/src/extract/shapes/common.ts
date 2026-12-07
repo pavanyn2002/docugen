@@ -1,4 +1,5 @@
 import type { EndpointEntry, ShapeField, ShapeRef } from '../../types/entries.js';
+import { compareStrings } from '../../util/sort.js';
 
 /**
  * Shared plumbing for the readers that fill `ShapeRef.fields` for the Java /
@@ -132,4 +133,86 @@ export function genericParts(type: string): { readonly base: string; readonly ar
   const open = text.indexOf('<');
   if (open === -1 || !text.endsWith('>')) return { base: text, args: [] };
   return { base: text.slice(0, open).trim(), args: splitTopLevel(text.slice(open + 1, -1)) };
+}
+
+/**
+ * A read that also says which declarations its fields' `shape` names
+ * resolved to: field `shape` name → the declaration (a reader's own handle).
+ */
+export interface NestedRead<T> extends ShapeFields {
+  readonly nested: ReadonlyMap<string, T>;
+}
+
+/** A shape read for an endpoint, as the starting point of the nested walk. */
+export interface NestedRoot<T> {
+  readonly kind: string;
+  readonly role: ShapeRole;
+  readonly read: NestedRead<T>;
+}
+
+/** Nested declarations deeper than this are not read (a chain this long is almost always generated code). */
+export const MAX_NESTED_DEPTH = 8;
+
+/**
+ * The declarations the fields of `roots` name, read with their fields, and
+ * the ones their fields name in turn: what the snapshot's `shapes` section
+ * needs so a change inside a nested type is seen. Each is read in the role of
+ * the shape that refers to it, and named with the parent's kind and the
+ * field's `shape` text, so the catalogue's `fieldShapeKey` links the two. A
+ * visited set keyed by kind, role, name and declaration ends cycles; the walk
+ * stops at {@link MAX_NESTED_DEPTH}. Sorted like the TypeScript resolver's
+ * nested shapes (kind, name, file), each distinct reading once.
+ */
+export function collectNested<T>(
+  roots: readonly NestedRoot<T>[],
+  walk: {
+    /** A stable identity for a declaration. */
+    readonly id: (target: T) => string;
+    readonly read: (target: T, role: ShapeRole) => NestedRead<T> | undefined;
+    /** The reference the catalogue will see: same kind, name and source as the reader's endpoint shapes. */
+    readonly ref: (name: string, kind: string, target: T) => ShapeRef;
+  },
+): ShapeRef[] {
+  const out = new Map<string, ShapeRef>();
+  const seen = new Set<string>();
+  let level: { name: string; target: T; kind: string; role: ShapeRole }[] = [];
+  const enqueue = (read: NestedRead<T>, kind: string, role: ShapeRole, into: typeof level): void => {
+    for (const [name, target] of read.nested) {
+      const key = `${kind}\u0000${role}\u0000${name}\u0000${walk.id(target)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      into.push({ name, target, kind, role });
+    }
+  };
+  for (const root of roots) enqueue(root.read, root.kind, root.role, level);
+  for (let depth = 1; depth <= MAX_NESTED_DEPTH && level.length > 0; depth += 1) {
+    const next: typeof level = [];
+    for (const item of level) {
+      const read = walk.read(item.target, item.role);
+      if (read === undefined) continue;
+      const shape = withFields(walk.ref(item.name, item.kind, item.target), read);
+      out.set(JSON.stringify(shape), shape);
+      enqueue(read, item.kind, item.role, next);
+    }
+    level = next;
+  }
+  return sortShapes([...out.values()]);
+}
+
+/** Kind, name, then declaring file: the order `EndpointsResult.shapes` uses. */
+export function sortShapes(shapes: readonly ShapeRef[]): ShapeRef[] {
+  return [...shapes].sort(
+    (a, b) =>
+      compareStrings(a.kind, b.kind) ||
+      compareStrings(a.name, b.name) ||
+      compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
+      compareStrings(JSON.stringify(a), JSON.stringify(b)),
+  );
+}
+
+/** Several readers' or applications' shapes as one list: each distinct reading once, sorted by {@link sortShapes}. */
+export function mergeShapes(...lists: readonly (readonly ShapeRef[] | undefined)[]): ShapeRef[] {
+  const out = new Map<string, ShapeRef>();
+  for (const shape of lists.flatMap((list) => list ?? [])) out.set(JSON.stringify(shape), shape);
+  return sortShapes([...out.values()]);
 }

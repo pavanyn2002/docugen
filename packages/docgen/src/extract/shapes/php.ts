@@ -5,8 +5,8 @@ import type { PhpClassLocator } from '../php-classes.js';
 import { classDeclaration, parentNameOf } from '../php-classes.js';
 import { argumentAt, argumentsOf, attributesOf, evaluate, importsOf, namespaceOf, resolveClassName, stringOf } from '../php-tree.js';
 import type { PhpAttribute, PhpEvalContext } from '../php-tree.js';
-import type { ShapeFields } from './common.js';
-import { fillEntryShapes, memo, mergeInherited, shapeField, withFields } from './common.js';
+import type { NestedRead, NestedRoot } from './common.js';
+import { collectNested, fillEntryShapes, memo, mergeInherited, shapeField, withFields } from './common.js';
 import { returnedEntries } from './php-arrays.js';
 import type { ArrayReader, EntrySet, KeyedEntry } from './php-arrays.js';
 import { eitherRule, ruleEntry, ruleFields } from './php-rules.js';
@@ -81,13 +81,42 @@ interface ClassScope {
   readonly parent?: string;
 }
 
-export function fillPhpShapes(entries: readonly EndpointEntry[], locator: PhpClassLocator): EndpointEntry[] {
+/** The class a field's `shape` names: read as `kind` from `file`. */
+interface PhpTarget {
+  readonly kind: string;
+  readonly file: string;
+  /** Short class name, as the endpoint readers name shapes. */
+  readonly name: string;
+}
+
+/** A read with the classes its fields' `shape` names resolved to. */
+type PhpRead = NestedRead<PhpTarget>;
+
+const NO_NESTED: ReadonlyMap<string, PhpTarget> = new Map();
+
+/**
+ * Entries with their shapes' fields, and the nested classes those fields name
+ * (for `EndpointsResult.shapes`), named like the endpoint readers' shapes: the
+ * short class name, the parent's kind and the declaring file.
+ */
+export function fillPhpShapes(entries: readonly EndpointEntry[], locator: PhpClassLocator): { entries: EndpointEntry[]; shapes: ShapeRef[] } {
   const reader = new PhpShapeReader(locator);
-  return fillEntryShapes(entries, (shape) => withFields(shape, reader.read(shape)));
+  const roots: NestedRoot<PhpTarget>[] = [];
+  const filled = fillEntryShapes(entries, (shape, _entry, role) => {
+    const read = reader.read(shape);
+    if (read !== undefined && shape.kind !== undefined) roots.push({ kind: shape.kind, role, read });
+    return withFields(shape, read);
+  });
+  const shapes = collectNested(roots, {
+    id: (target) => `${target.kind}\0${target.file}\0${target.name}`,
+    read: (target) => reader.target(target),
+    ref: (name, kind, target) => ({ name, kind, source: { file: target.file } }),
+  });
+  return { entries: filled, shapes };
 }
 
 class PhpShapeReader {
-  private readonly cached: (key: string) => ShapeFields | undefined;
+  private readonly cached: (key: string) => PhpRead | undefined;
 
   constructor(private readonly locator: PhpClassLocator) {
     this.cached = memo((key) => {
@@ -96,26 +125,33 @@ class PhpShapeReader {
     });
   }
 
-  read(shape: ShapeRef): ShapeFields | undefined {
+  read(shape: ShapeRef): PhpRead | undefined {
     if (shape.source === undefined) return undefined;
     return this.cached(`${shape.kind ?? ''}\0${shape.source.file}\0${shape.name}`);
   }
 
+  /** A nested class, read like an endpoint shape of the same kind. */
+  target(target: PhpTarget): PhpRead | undefined {
+    return this.cached(`${target.kind}\0${target.file}\0${target.name}`);
+  }
+
   /** Nothing certain read (no field, and not complete) counts as not read. */
-  private compute(kind: string, file: string, name: string): ShapeFields | undefined {
+  private compute(kind: string, file: string, name: string): PhpRead | undefined {
     const read = this.computeRaw(kind, file, name);
     return read === undefined || (read.fields.length === 0 && !read.complete) ? undefined : read;
   }
 
-  private computeRaw(kind: string, file: string, name: string): ShapeFields | undefined {
+  private computeRaw(kind: string, file: string, name: string): PhpRead | undefined {
     switch (kind) {
       case 'form-request': {
         const set = this.returned(file, name, 'rules', FORM_REQUEST, (scope) => this.ruleReader(scope));
-        return set === undefined ? undefined : ruleFields(set);
+        return set === undefined ? undefined : { ...ruleFields(set), nested: NO_NESTED };
       }
       case 'json-resource': {
         const set = this.returned(file, name, 'toArray', undefined, (scope) => this.resourceReader(scope));
-        return set === undefined ? undefined : { fields: set.entries.map((entry) => entry.field), complete: set.complete };
+        if (set === undefined) return undefined;
+        const fields = set.entries.map((entry) => entry.field);
+        return { fields, complete: set.complete, nested: nestedOf(fields, set.entries) };
       }
       case 'symfony-request-payload':
         return this.payload(file, name, 0);
@@ -197,9 +233,10 @@ class PhpShapeReader {
     const entry = (key: string, value: SyntaxNode, conditional: boolean): ResourceEntry => {
       const helper = conditionalHelper(value);
       const shown = helper === undefined ? value : helper.value;
-      const described = shown === undefined ? { type: 'mixed' } : this.describeValue(shown, scope);
+      const { target, ...described } = shown === undefined ? { type: 'mixed' } : this.describeValue(shown, scope);
       const optional = conditional || helper !== undefined;
-      return { key, conditional: optional, field: shapeField({ name: key, ...described, optional }) };
+      const resourceField = shapeField({ name: key, ...described, optional });
+      return { key, conditional: optional, field: resourceField, ...(target === undefined || resourceField.shape === undefined ? {} : { target }) };
     };
     return {
       context: scope.context,
@@ -227,7 +264,7 @@ class PhpShapeReader {
   }
 
   /** Type, list and nested shape of a resource value as far as the code shows them. */
-  private describeValue(node: SyntaxNode, scope: ClassScope): { type: string; list?: boolean; shape?: string } {
+  private describeValue(node: SyntaxNode, scope: ClassScope): Described {
     switch (node.type) {
       case 'string':
       case 'encapsed_string':
@@ -253,7 +290,7 @@ class PhpShapeReader {
   }
 
   /** `new UserResource($u)`, `UserResource::make($u)`, `UserResource::collection($us)`. */
-  private nestedResource(node: SyntaxNode, scope: ClassScope): { type: string; list?: boolean; shape?: string } | undefined {
+  private nestedResource(node: SyntaxNode, scope: ClassScope): Described | undefined {
     let written: string | undefined;
     let list = false;
     if (node.type === 'object_creation_expression') {
@@ -265,36 +302,41 @@ class PhpShapeReader {
       written = field(node, 'scope')?.text;
     }
     const className = written === undefined ? undefined : resolveClassName(written, scope.context);
-    if (className === undefined || this.locator.factsOf(className) === undefined) return undefined;
+    const facts = className === undefined ? undefined : this.locator.factsOf(className);
+    if (className === undefined || facts === undefined) return undefined;
     const short = className.split('\\').pop() as string;
     if (this.locator.extendsAny(className, RESOURCE_COLLECTION)) return { type: short, list: true };
     if (!this.locator.extendsAny(className, JSON_RESOURCE)) return undefined;
-    return { type: short, ...(list ? { list: true } : {}), shape: short };
+    return { type: short, ...(list ? { list: true } : {}), shape: short, target: { kind: 'json-resource', file: facts.file, name: short } };
   }
 
   /** A `#[MapRequestPayload]` class: what Symfony's serializer fills from the request body. */
-  private payload(file: string, name: string, depth: number): ShapeFields | undefined {
+  private payload(file: string, name: string, depth: number): PhpRead | undefined {
     if (depth > MAX_PARENTS) return undefined;
     return this.withClass(file, name, (scope) => {
       let complete = !scope.syntaxError;
       let inherited: readonly ShapeField[] = [];
+      let inheritedNested: ReadonlyMap<string, PhpTarget> = NO_NESTED;
       if (scope.parent !== undefined) {
         const parentFile = this.locator.factsOf(scope.parent)?.file;
         const parent = parentFile === undefined ? undefined : this.payload(parentFile, scope.parent, depth + 1);
         if (parent === undefined) complete = false;
         else {
           inherited = parent.fields;
+          inheritedNested = parent.nested;
           complete &&= parent.complete;
         }
       }
       const own = payloadFields(scope, (type) => this.payloadShape(type, scope));
       if (own.serializedPath) complete = false;
-      return { fields: mergeInherited(inherited, own.fields), complete };
+      const fields = mergeInherited(inherited, own.fields);
+      const targets = [...inheritedNested].map(([shape, target]) => ({ field: { shape }, target }));
+      return { fields, complete, nested: nestedOf(fields, [...own.targets, ...targets]) };
     });
   }
 
-  /** The short name of a class in the repository a property's type names; enums are not shapes. */
-  private payloadShape(type: string, scope: ClassScope): string | undefined {
+  /** The class in the repository a property's type names; enums are not shapes. */
+  private payloadShape(type: string, scope: ClassScope): PhpTarget | undefined {
     const bare = type.replace(/^\?/, '');
     if (!/^\\?[A-Z][\w\\]*$/.test(bare)) return undefined;
     const className = resolveClassName(bare, scope.context);
@@ -302,12 +344,32 @@ class PhpShapeReader {
     if (className === undefined || facts === undefined) return undefined;
     const short = className.split('\\').pop() as string;
     const text = this.locator.read(facts.file) ?? '';
-    return new RegExp(`\\benum\\s+${short}\\b`).test(text) ? undefined : short;
+    return new RegExp(`\\benum\\s+${short}\\b`).test(text) ? undefined : { kind: 'symfony-request-payload', file: facts.file, name: short };
   }
+}
+
+/** What the code shows of a resource value; `target` is the class `shape` names. */
+interface Described {
+  readonly type: string;
+  readonly list?: boolean;
+  readonly shape?: string;
+  readonly target?: PhpTarget;
 }
 
 interface ResourceEntry extends KeyedEntry {
   readonly field: ShapeField;
+  readonly target?: PhpTarget;
+}
+
+/** The first target for each `shape` the final fields still name. */
+function nestedOf(fields: readonly ShapeField[], found: readonly { readonly field: { readonly shape?: string }; readonly target?: PhpTarget }[]): ReadonlyMap<string, PhpTarget> {
+  const named = new Set(fields.map((item) => item.shape).filter((shape): shape is string => shape !== undefined));
+  const nested = new Map<string, PhpTarget>();
+  for (const item of found) {
+    const shape = item.field.shape;
+    if (shape !== undefined && item.target !== undefined && named.has(shape) && !nested.has(shape)) nested.set(shape, item.target);
+  }
+  return nested;
 }
 
 /** The value argument of `$this->when(...)` and the other conditional helpers, or undefined for any other value. */
@@ -325,8 +387,12 @@ function shortName(attribute: PhpAttribute): string {
 }
 
 /** Fields of one payload class, own members only, constructor parameters first. */
-function payloadFields(scope: ClassScope, shapeOf: (type: string) => string | undefined): { fields: ShapeField[]; serializedPath: boolean } {
+function payloadFields(
+  scope: ClassScope,
+  shapeOf: (type: string) => PhpTarget | undefined,
+): { fields: ShapeField[]; serializedPath: boolean; targets: { field: ShapeField; target: PhpTarget }[] } {
   const fields: ShapeField[] = [];
+  const targets: { field: ShapeField; target: PhpTarget }[] = [];
   let serializedPath = false;
   const body = field(scope.declaration, 'body');
   const members = body === undefined ? [] : namedChildren(body);
@@ -348,17 +414,20 @@ function payloadFields(scope: ClassScope, shapeOf: (type: string) => string | un
     const nullable = written.startsWith('?') || written.split('|').includes('null') || written === 'mixed';
     const validated = attributes.some((attribute) => REQUIRED_ATTRIBUTES.has(shortName(attribute)));
     const list = /^\??(array|iterable)$/i.test(written);
-    const shape = shapeOf(written);
+    const target = shapeOf(written);
     const field = shapeField({
       name: wire ?? name,
       type: written,
       optional: !(required || validated),
       nullable: nullable && !validated,
       list,
-      ...(shape === undefined ? {} : { shape }),
+      ...(target === undefined ? {} : { shape: target.name }),
     });
     const at = fields.findIndex((item) => item.name === field.name);
-    if (at === -1) fields.push(field);
+    if (at === -1) {
+      fields.push(field);
+      if (target !== undefined) targets.push({ field, target });
+    }
   };
 
   const constructor = members.find((member) => member.type === 'method_declaration' && field(member, 'name')?.text === '__construct');
@@ -389,5 +458,5 @@ function payloadFields(scope: ClassScope, shapeOf: (type: string) => string | un
       add(member, property, field(setterParameters[0] as SyntaxNode, 'type'), false);
     }
   }
-  return { fields, serializedPath };
+  return { fields, serializedPath, targets };
 }

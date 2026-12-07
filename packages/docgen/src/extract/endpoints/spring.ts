@@ -2,7 +2,7 @@ import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry } from '../../types/entries.js';
+import type { EndpointEntry, ShapeRef } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { JVM_TEST_GLOBS } from '../test-sources.js';
@@ -34,6 +34,8 @@ export interface SpringResult {
   readonly gaps: readonly Gap[];
   /** The JVM frameworks that produced entries or gaps. Absent when nothing was found. */
   readonly frameworks?: readonly string[];
+  /** Shapes only referred to from fields of the entries' shapes (shapes/jvm.ts). */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 export interface SpringFileAnalysis {
@@ -138,12 +140,13 @@ export async function extractSpringEndpoints(args: { root: string; exclude: read
   if (analysis.entries.length === 0 && analysis.gaps.length === 0 && gaps.length === 0) return EMPTY;
   const extra = analysis.entries.length > 0 ? await contextPathGaps(args) : [];
   // Request / response shapes get their fields from the declarations they name (shapes/jvm.ts).
-  const entries = fillJvmShapes(analysis.entries, { contents, declaredIn, scopeOf: (file) => parsed.get(file) });
+  const shaped = fillJvmShapes(analysis.entries, { contents, declaredIn, scopeOf: (file) => parsed.get(file) });
   return {
     found: true,
-    entries,
+    entries: shaped.entries,
     gaps: [...gaps, ...analysis.gaps, ...extra],
     frameworks: analysis.frameworks,
+    ...(shaped.shapes.length === 0 ? {} : { shapes: shaped.shapes }),
   };
 }
 

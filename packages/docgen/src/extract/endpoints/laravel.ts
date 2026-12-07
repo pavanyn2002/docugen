@@ -2,12 +2,13 @@ import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry } from '../../types/entries.js';
+import type { EndpointEntry, ShapeRef } from '../../types/entries.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { PhpClassLocator, readPsr4 } from '../php-classes.js';
 import { PHP_TREE_IGNORE_GLOBS } from '../php-tree.js';
+import { mergeShapes } from '../shapes/common.js';
 import { fillPhpShapes } from '../shapes/php.js';
 import { ControllerIndex } from './laravel-controllers.js';
 import { readMounts } from './laravel-mounts.js';
@@ -29,6 +30,8 @@ export interface LaravelResult {
   readonly found: boolean;
   readonly entries: readonly EndpointEntry[];
   readonly gaps: readonly Gap[];
+  /** Classes only referred to from fields of the entries' shapes (shapes/php.ts). */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 const EMPTY: LaravelResult = { found: false, entries: [], gaps: [] };
@@ -84,6 +87,7 @@ export async function extractLaravelEndpoints(args: { root: string; exclude: rea
 
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
+  let shapes: ShapeRef[] = [];
   let found = false;
 
   for (const marker of markers) {
@@ -96,7 +100,9 @@ export async function extractLaravelEndpoints(args: { root: string; exclude: rea
     const result = evaluateApplication(app);
     gaps.push(...result.gaps);
     const controllers = new ControllerIndex(app.classes);
-    entries.push(...fillPhpShapes(result.routes.map((route) => toEntry(route, controllers)), app.classes));
+    const shaped = fillPhpShapes(result.routes.map((route) => toEntry(route, controllers)), app.classes);
+    entries.push(...shaped.entries);
+    shapes = mergeShapes(shapes, shaped.shapes);
     gaps.push(...controllers.gaps);
     if (app.usesRouteAttributes) {
       gaps.push({
@@ -128,6 +134,7 @@ export async function extractLaravelEndpoints(args: { root: string; exclude: rea
         (a.source?.line ?? 0) - (b.source?.line ?? 0) ||
         compareStrings(a.message, b.message),
     ),
+    ...(shapes.length === 0 ? {} : { shapes }),
   };
 }
 

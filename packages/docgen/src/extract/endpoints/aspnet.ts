@@ -2,7 +2,7 @@ import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry } from '../../types/entries.js';
+import type { EndpointEntry, ShapeRef } from '../../types/entries.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
@@ -37,6 +37,8 @@ export interface AspNetResult {
   readonly found: boolean;
   readonly entries: readonly EndpointEntry[];
   readonly gaps: readonly Gap[];
+  /** Types only referred to from fields of the entries' shapes (shapes/csharp.ts). */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 const EMPTY: AspNetResult = { found: false, entries: [], gaps: [] };
@@ -209,7 +211,8 @@ export async function extractAspNetEndpoints(args: { root: string; exclude: read
   const result = analyseAspNetSources(contents);
   if (!result.found) return result;
   // Request / response shapes get their fields from the types they name (shapes/csharp.ts).
-  return { ...result, entries: fillCSharpShapes(result.entries, { sources: contents, projectFiles: await readProjectFiles(args) }) };
+  const shaped = fillCSharpShapes(result.entries, { sources: contents, projectFiles: await readProjectFiles(args) });
+  return { ...result, entries: shaped.entries, ...(shaped.shapes.length === 0 ? {} : { shapes: shaped.shapes }) };
 }
 
 /** `.csproj` and `Directory.Build.props` contents: they set the nullable context shapes are read in. */
