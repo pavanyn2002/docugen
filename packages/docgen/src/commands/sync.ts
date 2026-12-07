@@ -9,6 +9,8 @@ export interface SyncCommandOptions {
   /** Report what would change without writing. */
   readonly dryRun?: boolean;
   readonly json?: boolean;
+  /** Reuse unchanged extractor results (`.docgen/cache/extract`). The CLI turns it on unless `--no-cache`. */
+  readonly cache?: boolean;
   readonly logger: Logger;
 }
 
@@ -36,6 +38,7 @@ export async function runSyncCommand(options: SyncCommandOptions): Promise<void>
     config,
     logger: options.logger,
     ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
+    ...(options.cache === undefined ? {} : { cache: options.cache }),
   });
 
   if (options.json === true) {

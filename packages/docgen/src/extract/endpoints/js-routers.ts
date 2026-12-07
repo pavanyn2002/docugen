@@ -1,8 +1,7 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';
-import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
+import type { EndpointEntry, EndpointProtocol, HttpMethod, ShapeRef } from '../../types/entries.js';
 import { readModuleBindings, resolveImport, resolveSymbolToFile } from '../../util/modules.js';
 import type { ModuleBindings } from '../../util/modules.js';
 import { toPosix } from '../../util/paths.js';
@@ -13,6 +12,7 @@ import { literalString, parseSourceFile, positionOf, ts } from '../../util/ts-as
 import { joinPath, paramsOf } from './paths.js';
 import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
 import { chainRoot, declarationOf, exportValue, isFunctionLike, requireSpecifier, unwrap } from './js-router-ast.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * A shared engine for JavaScript routers that are built by method calls on an
@@ -60,6 +60,8 @@ interface RouteFact {
   readonly path: string;
   readonly middleware: readonly string[];
   readonly requestShape?: ShapeRef;
+  /** Set for a route that upgrades to a WebSocket (method `WS`). */
+  readonly protocol?: EndpointProtocol;
   readonly position: SourceRef & { readonly line: number; readonly column: number };
   readonly order: number;
 }
@@ -173,7 +175,7 @@ export class RouterEngine {
     if (this.modules.has(file)) return this.modules.get(file);
     let module: JsModule | undefined;
     try {
-      const contents = await fs.readFile(path.join(this.root, file), 'utf8');
+      const contents = await readRepoText(path.join(this.root, file));
       const source = parseSourceFile(file, contents);
       module = { file, source, bindings: readModuleBindings(source), destructuredRequires: readDestructuredRequires(source) };
     } catch {
@@ -187,7 +189,7 @@ export class RouterEngine {
   /** A file outside the scanned sources, such as package.json. Undefined when absent. */
   async readText(relative: string): Promise<string | undefined> {
     try {
-      return await fs.readFile(path.join(this.root, relative), 'utf8');
+      return await readRepoText(path.join(this.root, relative));
     } catch {
       return undefined;
     }
@@ -291,6 +293,7 @@ export class RouterEngine {
     path: string;
     middleware: readonly string[];
     requestShape?: ShapeRef;
+    protocol?: EndpointProtocol;
   }): void {
     const callee = context.call.expression;
     const anchor = ts.isPropertyAccessExpression(callee) ? callee.name : context.call;
@@ -301,6 +304,7 @@ export class RouterEngine {
         path: fact.path,
         middleware: fact.middleware,
         ...(fact.requestShape === undefined ? {} : { requestShape: fact.requestShape }),
+        ...(fact.protocol === undefined ? {} : { protocol: fact.protocol }),
         position: this.position(context.module, anchor),
         order: context.call.getEnd(),
       });
@@ -618,6 +622,7 @@ export class RouterEngine {
           handler: { file: route.position.file, line: route.position.line },
           middleware: [...new Set(middleware)],
           ...(route.requestShape === undefined ? {} : { requestShape: route.requestShape }),
+          ...(route.protocol === undefined ? {} : { protocol: route.protocol }),
         });
         if (placement.orphan !== undefined) reportedOrphans.add(placement.orphan);
         if (placement.unmounted !== undefined) reportedUnmounted.add(placement.unmounted);
@@ -821,7 +826,7 @@ export async function extractWithAdapter(
   let mentioned = false;
   for (const file of files) {
     try {
-      const text = await fs.readFile(path.join(args.root, file), 'utf8');
+      const text = await readRepoText(path.join(args.root, file));
       contents.set(file, text);
       if (adapter.repoHint.test(text)) mentioned = true;
     } catch {

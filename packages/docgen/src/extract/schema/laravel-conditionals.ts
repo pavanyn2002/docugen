@@ -1,11 +1,13 @@
-import { phpMatching, phpString, splitPhpArgs } from '../php-source.js';
-import type { PhpSource, PhpSpan } from '../php-source.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { field, namedChildren } from '../../parse/tree-sitter.js';
+import { argumentsOf, staticCallChain, stringOf, evaluate } from '../php-tree.js';
+import type { PhpEvalContext } from '../php-tree.js';
 import type { TableState } from './laravel-blueprint.js';
 
 /**
  * `if` / `elseif` / `else` around schema changes in a Laravel migration.
  *
- * Only one branch of a conditional runs, but a reader that scans every
+ * Only one branch of a conditional runs, but a reader that applies every
  * `Schema::` call in order applies all of them. koel's
  * `promote_public_ids` migration rebuilds `albums` and `artists` one way on
  * SQLite and another way everywhere else; applying both dropped their `id`
@@ -18,18 +20,21 @@ import type { TableState } from './laravel-blueprint.js';
  * - a database-driver check keeps the generic branch: the final `else`, or the
  *   body of an `if (driver !== 'sqlite')` with no else;
  * - any other condition is unknowable, and no branch is applied.
+ *
+ * Conditionals are read from the PHP syntax tree, so they hold nodes: they are
+ * valid only inside the `withTree` callback that read the file.
  */
 
-export interface PhpBranch extends PhpSpan {
-  /** The condition's source text; undefined for the final `else`. */
-  readonly condition?: string;
+export interface PhpBranch {
+  /** The condition's expression; undefined for the final `else`. */
+  readonly condition?: SyntaxNode;
+  /** The branch body: a block, a single statement, or an alternative-syntax block. */
+  readonly body: SyntaxNode;
 }
 
 export interface PhpConditional {
-  /** Offset of the opening `if`. */
-  readonly at: number;
-  /** Offset just past the last branch. */
-  readonly end: number;
+  /** The `if_statement`, for the line a report points at. */
+  readonly node: SyntaxNode;
   readonly branches: readonly PhpBranch[];
 }
 
@@ -39,72 +44,51 @@ export interface BranchChoice {
   readonly reason: string;
 }
 
-/** Every conditional chain that starts inside `span`, nested ones included. */
-export function findConditionals(source: PhpSource, span: PhpSpan): readonly PhpConditional[] {
-  const conditionals: PhpConditional[] = [];
-  const consumed = new Set<number>();
-  const keyword = /(?<![\w$>:\\])if\s*\(/g;
-  keyword.lastIndex = span.start;
-  let match: RegExpExecArray | null;
-  while ((match = keyword.exec(source.masked)) !== null && match.index < span.end) {
-    if (consumed.has(match.index)) continue;
-    const conditional = readConditional(source, match.index, consumed);
-    if (conditional !== undefined) conditionals.push(conditional);
-  }
-  return conditionals;
-}
-
-/** The chain starting at the `if` at `at`, or undefined when it cannot be read. */
-export function readConditional(source: PhpSource, at: number, consumed = new Set<number>()): PhpConditional | undefined {
-  const { masked, code } = source;
+/**
+ * The chain of an `if_statement`: its body, each `elseif` (also spelled
+ * `else if`), and the final `else`.
+ */
+export function readConditional(node: SyntaxNode): PhpConditional | undefined {
   const branches: PhpBranch[] = [];
-  let cursor = at;
-  for (;;) {
-    consumed.add(cursor);
-    const open = masked.indexOf('(', cursor);
-    const close = open === -1 ? -1 : phpMatching(masked, open);
-    if (close === -1) return undefined;
-    const body = readBody(masked, close + 1);
-    if (body === undefined) return undefined;
-    branches.push({ ...body.span, condition: code.slice(open + 1, close) });
-    const rest = masked.slice(body.next, body.next + 40);
-    const elseIf = /^\s*(?:else\s+if|elseif)\s*\(/.exec(rest);
-    if (elseIf !== null) {
-      cursor = body.next + elseIf[0].lastIndexOf('if');
-      continue;
+  let current: SyntaxNode | undefined = node;
+  while (current !== undefined) {
+    const condition = innerCondition(field(current, 'condition'));
+    const body = field(current, 'body');
+    if (condition === undefined || body === undefined) return undefined;
+    branches.push({ condition, body });
+    let next: SyntaxNode | undefined;
+    for (const alternative of namedChildren(current).filter((child) => child.type === 'else_if_clause' || child.type === 'else_clause')) {
+      const altBody = field(alternative, 'body');
+      if (altBody === undefined) return undefined;
+      if (alternative.type === 'else_if_clause') {
+        const altCondition = innerCondition(field(alternative, 'condition'));
+        if (altCondition === undefined) return undefined;
+        branches.push({ condition: altCondition, body: altBody });
+      } else if (altBody.type === 'if_statement') {
+        // `else if (...)`: the same chain, written in two words.
+        next = altBody;
+      } else {
+        branches.push({ body: altBody });
+      }
     }
-    const otherwise = /^\s*else\b/.exec(rest);
-    if (otherwise === null) return { at, end: body.next, branches };
-    const last = readBody(masked, body.next + otherwise[0].length);
-    if (last === undefined) return undefined;
-    branches.push(last.span);
-    return { at, end: last.next, branches };
+    current = next;
   }
+  return { node, branches };
 }
 
-/** A braced block, or a single statement up to its semicolon. Alternative syntax (`if (): endif;`) is not read. */
-function readBody(masked: string, from: number): { span: PhpSpan; next: number } | undefined {
-  let start = from;
-  while (start < masked.length && /\s/.test(masked[start] as string)) start += 1;
-  if (masked[start] === '{') {
-    const close = phpMatching(masked, start);
-    return close === -1 ? undefined : { span: { start: start + 1, end: close }, next: close + 1 };
-  }
-  if (masked[start] === ':') return undefined;
-  let depth = 0;
-  for (let index = start; index < masked.length; index += 1) {
-    const char = masked[index];
-    if (char === '(' || char === '[' || char === '{') depth += 1;
-    else if (char === ')' || char === ']' || char === '}') depth -= 1;
-    else if (char === ';' && depth === 0) return { span: { start, end: index + 1 }, next: index + 1 };
-  }
-  return undefined;
+function innerCondition(node: SyntaxNode | undefined): SyntaxNode | undefined {
+  if (node === undefined) return undefined;
+  return node.type === 'parenthesized_expression' ? (namedChildren(node)[0] ?? undefined) : node;
 }
 
 /** Decide which branch of a chain a fresh migration run takes. */
-export function chooseBranch(conditional: PhpConditional, tables: ReadonlyMap<string, TableState>): BranchChoice {
+export function chooseBranch(
+  conditional: PhpConditional,
+  tables: ReadonlyMap<string, TableState>,
+  context: PhpEvalContext,
+): BranchChoice {
   const guards = conditional.branches.map((branch) =>
-    branch.condition === undefined ? undefined : evaluateGuard(branch.condition, tables),
+    branch.condition === undefined ? undefined : evaluateGuard(branch.condition, tables, context),
   );
   if (conditional.branches.every((branch, index) => branch.condition === undefined || guards[index] !== undefined)) {
     return {
@@ -112,7 +96,7 @@ export function chooseBranch(conditional: PhpConditional, tables: ReadonlyMap<st
       reason: 'its condition was evaluated against the schema folded from the earlier migrations',
     };
   }
-  const conditions = conditional.branches.flatMap((branch) => (branch.condition === undefined ? [] : [branch.condition]));
+  const conditions = conditional.branches.flatMap((branch) => (branch.condition === undefined ? [] : [branch.condition.text]));
   if (conditions.every(isDriverCheck)) {
     const otherwise = conditional.branches.findIndex((branch) => branch.condition === undefined);
     if (otherwise !== -1) {
@@ -128,7 +112,7 @@ export function chooseBranch(conditional: PhpConditional, tables: ReadonlyMap<st
 
 /** How a branch is named in a gap message. */
 export function describeBranch(branch: PhpBranch): string {
-  return branch.condition === undefined ? 'else' : `if (${compact(branch.condition)})`;
+  return branch.condition === undefined ? 'else' : `if (${compact(branch.condition.text)})`;
 }
 
 export function compact(text: string): string {
@@ -137,30 +121,51 @@ export function compact(text: string): string {
 }
 
 /** `Schema::hasTable('x')` or `Schema::hasColumn('t', 'c')`, optionally negated; undefined for anything else. */
-function evaluateGuard(condition: string, tables: ReadonlyMap<string, TableState>): boolean | undefined {
-  let text = condition.trim();
+function evaluateGuard(
+  condition: SyntaxNode,
+  tables: ReadonlyMap<string, TableState>,
+  context: PhpEvalContext,
+): boolean | undefined {
+  let node: SyntaxNode | undefined = condition;
   let negated = false;
-  while (text.startsWith('!')) {
-    negated = !negated;
-    text = text.slice(1).trim();
+  for (;;) {
+    if (node?.type === 'parenthesized_expression') {
+      node = namedChildren(node)[0];
+      continue;
+    }
+    if (node?.type === 'unary_op_expression' && node.text.trimStart().startsWith('!')) {
+      negated = !negated;
+      node = namedChildren(node)[0];
+      continue;
+    }
+    break;
   }
-  const call = /^Schema\s*::\s*(hasTable|hasColumn)\s*\(([\s\S]*)\)$/.exec(text);
-  if (call === null) return undefined;
-  const inner = call[2] as string;
-  const args = splitPhpArgs(inner, { start: 0, end: inner.length }).map((span) => phpString(inner.slice(span.start, span.end)));
+  if (node === undefined) return undefined;
+  const chain = staticCallChain(node);
+  if (chain === undefined || !isSchemaFacade(chain.scope) || chain.links.length !== 1) return undefined;
+  const call = chain.links[0];
+  if (call === undefined) return undefined;
+  const args = argumentsOf(call.node).map((arg) => (arg.name === undefined && !arg.spread ? stringOf(evaluate(arg.value, context)) : undefined));
   let value: boolean;
-  if (call[1] === 'hasTable') {
+  if (call.name === 'hasTable') {
     if (args.length !== 1 || args[0] === undefined) return undefined;
     value = tables.has(args[0]);
-  } else {
+  } else if (call.name === 'hasColumn') {
     const [tableName, column] = args;
     if (args.length !== 2 || tableName === undefined || column === undefined) return undefined;
     const table = tables.get(tableName);
     // A table this reader never saw created proves nothing about its columns.
     if (table === undefined) return undefined;
     value = table.fields.has(column);
+  } else {
+    return undefined;
   }
   return negated ? !value : value;
+}
+
+/** `Schema`, `\Schema` or the facade's full name. */
+export function isSchemaFacade(scope: string): boolean {
+  return /^\\?(?:Illuminate\\Support\\Facades\\)?Schema$/.test(scope);
 }
 
 const DRIVER = /getDriverName\s*\(|config\s*\(\s*['"]database\.default['"]/;

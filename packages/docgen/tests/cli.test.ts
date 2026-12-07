@@ -162,7 +162,7 @@ describe('docgen index', () => {
     expect(fingerprints?.files.map((entry) => entry.file)).toEqual(['package.json', 'src/app.ts']);
     expect(partitions?.partitions.some((partition) => partition.key === 'src/app.ts')).toBe(true);
     await expect(fs.readFile(path.join(path.dirname(file), '.gitignore'), 'utf8')).resolves.toBe(
-      '*\n!.gitignore\n',
+      '# Created by docgen: a rebuildable local cache.\n*\n',
     );
 
     const clean = await runExtraction({

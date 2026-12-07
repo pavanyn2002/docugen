@@ -23,6 +23,8 @@ npx @pavanyn/docugen ask --mine     # the questions waiting on you
 
 **New here? Start with [Getting started](docs/getting-started.md): your first run takes about five minutes.**
 
+**Upgrading from 1.x?** Read [Upgrading to 2.0](docs/upgrading-to-2.md): a JS/TS config file is no longer executed, and the first `sync` finds more than 1.x did.
+
 ---
 
 ## Why it exists
@@ -89,9 +91,10 @@ Every number is checked against something `docugen` did not produce, never again
 
 | Repository | Checked against | Result |
 |---|---|---|
-| [immich](https://github.com/immich-app/immich) (NestJS, 3,800 files) | The OpenAPI spec its running server generates | **291 of 291** operations at the exact path; every route shows the global guard that protects it |
+| [immich](https://github.com/immich-app/immich) (NestJS, 3,800 files) | The OpenAPI spec its running server generates | **291 of 291** operations at the exact path, none extra (routes hidden from the spec on purpose are marked as such); every route shows the global guard that protects it |
 | [mealie](https://github.com/mealie-recipes/mealie) (FastAPI, 1,800 files) | A separate program walking the syntax tree | **292 of 292** endpoint paths and guards; 69 of 69 tables; 488 of 488 columns |
-| Eleven more production codebases, including Sentry, Cal.com, Mastodon and Bitwarden | The framework declarations found in source | Before-and-after counts in [Supported stacks](docs/supported-stacks.md#measured-on-large-repositories) |
+| Twelve more, for Laravel, Symfony, Go, Spring, Rails and ASP.NET Core, including eShop, firefly-iii, photoprism, forem, jellyfin and Mastodon | Generated or hand-maintained API specs, committed SQL schemas, EF Core model snapshots, annotate comments | Precision and recall for each, and why any value is below 1, in [Benchmarks](docs/engineering/BENCHMARKS.md#accuracy-suite-bench) |
+| Eleven production codebases, including Sentry, Cal.com, Mastodon and Bitwarden | The framework declarations found in source | Before-and-after counts in [Supported stacks](docs/supported-stacks.md#measured-on-large-repositories) |
 
 In AI mode, a second pass re-checks every statement against the code and removes what it cannot confirm. On mealie that removed 92 of 352 feature-card statements and 166 of 1,495 guide statements; an independent reviewer then found 55 of 57 statements on the regenerated cross-cutting pages supported by the code. The full write-up is in [Docugen 1.5 functional validation](docs/releases/1.5.0.md).
 
@@ -99,11 +102,12 @@ In AI mode, a second pass re-checks every statement against the code and removes
 
 | | |
 |---|---|
-| **Languages and frameworks** | JavaScript and TypeScript (Express, Fastify, Koa, Hono, NestJS, Next.js, React Router) · Python (FastAPI, Flask, Django, Django REST Framework) · Java and Kotlin (Spring Boot) · Go (Gin, Echo, Fiber, chi) · Ruby (Rails) · PHP (Laravel) · C# (ASP.NET Core) |
-| **Data layers** | Prisma, Drizzle, Knex, TypeORM, MikroORM, Sequelize, Mongoose, SQLAlchemy, SQLModel, Django models, JPA, GORM, Rails schema, Laravel migrations, EF Core, plain SQL migrations |
-| **Also** | OpenAPI and Swagger files, cross-checked against the code and never trusted over it |
+| **Languages and frameworks** | JavaScript and TypeScript (Express, Fastify, Koa, Hono, NestJS, Next.js, React Router, tRPC, GraphQL) · Python (FastAPI, Flask, Django, Django REST Framework, Strawberry, Graphene) · Java and Kotlin (Spring MVC and WebFlux, JAX-RS, Quarkus, Micronaut, Ktor) · Go (Gin, Echo, Fiber, chi, gorilla/mux, httprouter, `net/http`) · Ruby (Rails, Grape, Sinatra) · PHP (Laravel, Symfony) · C# (ASP.NET Core) |
+| **Data layers** | Prisma, Drizzle, Knex, TypeORM, MikroORM, Sequelize, Mongoose, SQLAlchemy, SQLModel, Django models, JPA, GORM, ent, Rails schema, Laravel migrations, Doctrine, EF Core, plain SQL migrations |
+| **Persistent connections and RPC** | SignalR and gRPC (ASP.NET Core), Go WebSocket upgrades, Spring STOMP and WebSocket, Ktor `webSocket`, Rails ActionCable |
+| **Also** | OpenAPI and Swagger files, cross-checked against the code and never trusted over it · guards applied by Kong, Kubernetes Ingress, Gateway API, Traefik, nginx, Envoy, Istio, AWS API Gateway and Azure API Management configuration committed in the repository |
 
-JavaScript and TypeScript are read from the compiler's syntax tree. The other languages are read by pattern matching and marked `~heuristic`. [Supported stacks](docs/supported-stacks.md) has the full matrix and every known limit.
+JavaScript and TypeScript are read from the compiler's syntax tree. Java, Kotlin, Go, Ruby, PHP and C# are read from tree-sitter syntax trees, shipped as WebAssembly, so nothing is compiled at install. Python is still read by pattern matching and marked `~heuristic`. [Supported stacks](docs/supported-stacks.md) has the full matrix and every known limit.
 
 ## Two lanes, one clear cost
 
@@ -116,6 +120,7 @@ JavaScript and TypeScript are read from the compiler's syntax tree. The other la
 ## Guarantees
 
 - **Deterministic.** Same evidence in, same bytes out. Sorting is locale-independent, paths are POSIX, line endings are LF, and generated pages carry an evidence fingerprint instead of a commit hash. The suite runs on Windows, Linux and macOS, and the packed CLI is exercised on the minimum supported Node 20.11.
+- **Never runs your code.** Docgen reads the repository; it never builds, installs or executes it. Since 2.0 that includes `docgen.config.ts`: it is read from its syntax tree, and executing it needs an explicit `--allow-config-exec`.
 - **Two lanes, never mixed.** Only `bootstrap`, `document` and `audit-docs` call a model. `audit-docs --no-model` sends nothing.
 - **Graph-grounded inference.** The model sees a bounded, extracted-only neighbourhood for one surface plus line-numbered excerpts. Citations to anything it was not shown are rejected.
 - **No secrets.** `.env` values are never read or recorded, only variable names and where they are used. Secret-like and credential-shaped literal defaults are discarded before anything is built.
@@ -141,6 +146,7 @@ Endpoints, OpenAPI specs, schemas and environment declarations belong to the nea
 | [Getting started](docs/getting-started.md) | Your first run, in about five minutes |
 | [AI mode](docs/ai-mode.md) | The written guide: what it produces, how each sentence is checked, what it costs |
 | [The trust model](docs/trust-model.md) | What each badge guarantees |
+| [Upgrading to 2.0](docs/upgrading-to-2.md) | Config files no longer run; regenerating once; CI gates |
 | [Supported stacks](docs/supported-stacks.md) | What is read, and how accurately |
 | [Command reference](docs/commands.md) | Every command, every flag |
 | [For developers](docs/for-developers.md) | The daily loop: answering questions without writing docs |

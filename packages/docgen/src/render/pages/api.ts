@@ -5,6 +5,8 @@ import { renderGaps, renderInapplicable, renderProvenance, renderUnsupportedForP
 import { certaintyBadge, code, note, renderFrontMatter, section, sourceLink, table, warning } from '../markdown.js';
 import type { Surface } from '../../surface/types.js';
 import { workspaceLabel } from '../../detect/ownership.js';
+import { isProtocolEntry, renderGrpcServices, renderRealtime } from './api-protocols.js';
+import { shapeLinks } from './api-shapes.js';
 
 /** api.md — every endpoint the service serves, grouped by resource. */
 export function renderApiPage(args: {
@@ -27,6 +29,7 @@ export function renderApiPage(args: {
   const specChecked = result.detected.includes('openapi-spec');
   if (specChecked && result.openapi !== undefined) {
     const summary = result.openapi;
+    const hiddenFromSpec = result.entries.filter((entry) => entry.specExcluded === true && entry.specStatus !== undefined).length;
     body += section('OpenAPI comparison', table(
       [
         { header: 'Result', render: (row: { label: string; count: number }) => row.label },
@@ -35,6 +38,10 @@ export function renderApiPage(args: {
       [
         { label: 'Operations compared in an applicable runtime', count: summary.operationsCompared },
         { label: 'Code endpoints absent from the applicable spec', count: summary.codeEndpointsAbsent },
+        // Shown only when present, so pages of repositories without hidden routes do not change.
+        ...(hiddenFromSpec > 0
+          ? [{ label: 'Code endpoints hidden from the spec on purpose (`_hidden_` below)', count: hiddenFromSpec }]
+          : []),
         { label: 'Spec operations without handlers', count: summary.specOperationsWithoutHandlers },
         { label: 'Operations skipped because scope was ambiguous', count: summary.operationsSkippedAmbiguous },
         { label: 'Distinct ambiguous source documents', count: summary.ambiguousDocuments },
@@ -58,15 +65,20 @@ export function renderApiPage(args: {
   // same fifteen names on all 302 routes, burying the one guard per route
   // that differs. A row still says when shared middleware applies, so no row
   // reads as unprotected because its guards moved up.
-  const shared = sharedMiddleware(result.entries);
+  // gRPC methods and realtime connections have their own sections below the HTTP table.
+  const httpEntries = result.entries.filter((entry) => !isProtocolEntry(entry));
+  const protocolEntries = result.entries.filter(isProtocolEntry);
+  const shared = sharedMiddleware(httpEntries);
+  // Shapes whose fields were read are listed once below; endpoint rows link to them.
+  const shapes = shapeLinks(result, outDir);
   const ownMiddleware = (entry: EndpointEntry): readonly string[] =>
     entry.middleware.slice(shared.get(entry.application ?? '')?.length ?? 0);
 
   const columns = [
-    ...(result.entries.some((entry) => entry.workspace !== undefined)
+    ...(httpEntries.some((entry) => entry.workspace !== undefined)
       ? [{ header: 'Workspace', render: (entry: EndpointEntry) => code(workspaceLabel(entry.workspace ?? '')) }]
       : []),
-    ...(new Set(result.entries.map((entry) => entry.application).filter(Boolean)).size > 1
+    ...(new Set(httpEntries.map((entry) => entry.application).filter(Boolean)).size > 1
       ? [{ header: 'Application', render: (entry: EndpointEntry) => code(applicationLabel(entry)) }]
       : []),
     { header: 'Method', render: (entry: EndpointEntry) => `\`${entry.method}\`` },
@@ -81,12 +93,18 @@ export function renderApiPage(args: {
     },
     {
       header: 'Request',
-      render: (entry: EndpointEntry) => entry.requestShape === undefined ? '—' : code(entry.requestShape.name),
+      render: (entry: EndpointEntry) => shapes.cell(entry.requestShape),
     },
+    // Shown only when a reader names response shapes, so other pages do not change.
+    ...(httpEntries.some((entry) => entry.responseShape !== undefined)
+      ? [{ header: 'Response', render: (entry: EndpointEntry) => shapes.cell(entry.responseShape) }]
+      : []),
     ...(specChecked ? [{
       header: 'In spec',
       render: (entry: EndpointEntry) =>
-        entry.specStatus === 'match' ? 'yes' : entry.specStatus === undefined ? '—' : '**no**',
+        entry.specStatus === 'match' ? 'yes'
+          : entry.specExcluded === true ? '_hidden_'
+          : entry.specStatus === undefined ? '—' : '**no**',
     }] : []),
     {
       header: 'Source',
@@ -100,7 +118,7 @@ export function renderApiPage(args: {
   const endpointSurfaces = args.surfaces.filter((surface) => surface.endpoints.length > 0);
   if (args.surfaceNotes.length > 0) body += note(args.surfaceNotes);
   if (shared.size > 0) {
-    const multiple = new Set(result.entries.map((entry) => entry.application ?? '')).size > 1;
+    const multiple = new Set(httpEntries.map((entry) => entry.application ?? '')).size > 1;
     body += section('Middleware shared by every route', [
       'Every route of the application runs these first, in this order. Rows marked _shared_ run them, then',
       'the middleware listed on the row.',
@@ -111,18 +129,49 @@ export function renderApiPage(args: {
       '',
     ].join('\n'));
   }
-  body += section(`Endpoints (${result.entries.length})`, '');
+  body += renderGatewayPolicies(result, outDir);
+  // A repository that serves only gRPC or realtime endpoints has no HTTP table.
+  if (httpEntries.length > 0 || protocolEntries.length === 0) body += section(`Endpoints (${httpEntries.length})`, '');
   for (const surface of endpointSurfaces) {
     const rows = surface.endpoints.map((id) => byId.get(id))
-      .filter((entry): entry is EndpointEntry => entry !== undefined);
+      .filter((entry): entry is EndpointEntry => entry !== undefined && !isProtocolEntry(entry));
     if (rows.length === 0) continue;
     for (const row of rows) grouped.add(row.id);
     body += section(surface.title, table(columns, rows), 3);
   }
-  const ungrouped = result.entries.filter((entry) => !grouped.has(entry.id));
+  const ungrouped = httpEntries.filter((entry) => !grouped.has(entry.id));
   if (ungrouped.length > 0) body += section('Other', table(columns, ungrouped), 3);
+  body += renderGrpcServices(protocolEntries, outDir, applicationLabel, shapes.cell);
+  body += renderRealtime(protocolEntries, outDir, applicationLabel);
+  body += shapes.section;
   body += renderGaps(result.gaps, outDir);
   return body;
+}
+
+/**
+ * Gateway and proxy configuration files the endpoints extractor read, and the
+ * guards each one put on endpoints. The guards themselves are in each row's
+ * Middleware, labelled `(gateway: <kind>)`; this says where they came from.
+ */
+function renderGatewayPolicies(result: EndpointsResult, outDir: string): string {
+  const files = result.gateways ?? [];
+  if (files.length === 0) return '';
+  type Row = (typeof files)[number];
+  return section('Gateway and proxy policies', [
+    'Guards applied in front of the code by an API gateway or reverse proxy, read from these files. They run before',
+    'the application and are listed first in each endpoint\'s middleware, labelled `(gateway: <kind>)`.',
+    '',
+    table(
+      [
+        { header: 'File', render: (row: Row) => sourceLink({ file: row.file }, outDir) },
+        { header: 'Gateway', render: (row: Row) => code(row.kind) },
+        { header: 'Routes read', render: (row: Row) => String(row.routes) },
+        { header: 'Guards applied', render: (row: Row) => (row.guards.length === 0 ? '—' : row.guards.map((guard) => `\`${guard}\``).join(', ')) },
+        { header: 'Endpoints guarded', render: (row: Row) => String(row.endpoints) },
+      ],
+      files,
+    ),
+  ].join('\n'));
 }
 
 /**

@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { methodsOfView } from '../src/extract/endpoints/django.js';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
+
+// `@api_view` decorators are read from a WebAssembly syntax tree. methodsOfView
+// is synchronous, so the grammar is loaded once, asynchronously, beforehand,
+// as extractDjangoEndpoints does.
+beforeAll(async () => {
+  await loadGrammar('python');
+});
 
 describe('Django view decorator ownership', () => {
   it('reads the decorator attached to the requested function without crossing another definition', () => {

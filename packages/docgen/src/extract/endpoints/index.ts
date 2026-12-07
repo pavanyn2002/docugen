@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Gap, Skip } from '../../types/core.js';
-import type { EndpointEntry, EndpointsResult } from '../../types/entries.js';
+import type { EndpointEntry, EndpointsResult, ShapeRef } from '../../types/entries.js';
 import type { Extractor, ExtractorContext } from '../types.js';
 import type { Workspace } from '../../detect/workspaces.js';
 import { inapplicable, skip } from '../types.js';
@@ -16,15 +16,26 @@ import { extractGoEndpoints } from './go-http.js';
 import { extractFastifyEndpoints } from './fastify.js';
 import { extractKoaEndpoints } from './koa.js';
 import { extractHonoEndpoints } from './hono.js';
-import { extractRailsEndpoints } from './rails.js';
+import { extractRubyEndpoints } from './ruby.js';
 import { extractLaravelEndpoints } from './laravel.js';
+import { extractSymfonyEndpoints } from './symfony.js';
 import { extractAspNetEndpoints } from './aspnet.js';
 import { extractTrpcEndpoints } from './trpc.js';
 import { extractGraphqlOperations } from './graphql.js';
 import { crossCheckAgainstSpec } from './openapi.js';
+import { applyGatewayPolicies } from '../gateway/index.js';
+import { extractJsRealtime } from './realtime-js.js';
+import { extractPythonRealtime } from './python-realtime.js';
+import { extractGrpc } from '../proto/index.js';
+import { buildGrpcEndpoints } from '../proto/endpoints.js';
+import { resolveEndpointShapes } from '../shapes/index.js';
+import { mergeShapes } from '../shapes/common.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { findWorkspaces } from '../../detect/workspaces.js';
+
+/** Methods of endpoints that are not HTTP operations (gRPC, WebSocket connections and their events). */
+const NON_HTTP_METHODS: ReadonlySet<string> = new Set(['RPC', 'WS', 'EVENT']);
 
 /**
  * Every API endpoint the repo serves.
@@ -46,6 +57,8 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
 
     const entries: EndpointEntry[] = [];
     const gaps: Gap[] = [];
+    // Types only the fields of the JVM, Go, PHP and C# readers' shapes name.
+    const nested: (readonly ShapeRef[] | undefined)[] = [];
     const skips: Skip[] = [];
     const detected: string[] = [];
 
@@ -103,9 +116,26 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...result.gaps);
     }
 
+    // NestJS gateways, socket.io and plain WebSocket servers.
+    const realtime = await extractJsRealtime({ root: context.root, exclude, workspaces: workspaces.map((workspace) => workspace.dir) });
+    if (realtime.found) {
+      if (realtime.nest.entries.length > 0) detected.push('nestjs-websockets');
+      if (realtime.servers.entries.length > 0) detected.push('node-realtime');
+      entries.push(...withOwnership(realtime.nest.entries, 'nestjs', workspaces), ...withOwnership(realtime.servers.entries, 'realtime', workspaces));
+      gaps.push(...realtime.nest.gaps, ...realtime.servers.gaps);
+    }
+
+    // Rails, Grape, Sinatra and ActionCable are read together: they mount one another.
+    const ruby = await extractRubyEndpoints({ root: context.root, exclude });
+    if (ruby.found) {
+      detected.push(...ruby.frameworks);
+      entries.push(...withOwnership(ruby.entries, 'rails', workspaces));
+      gaps.push(...ruby.gaps);
+    }
+
     for (const [kind, extractOther] of [
-      ['rails', extractRailsEndpoints],
       ['laravel', extractLaravelEndpoints],
+      ['symfony', extractSymfonyEndpoints],
       ['aspnet', extractAspNetEndpoints],
     ] as const) {
       const result = await extractOther({ root: context.root, exclude });
@@ -113,6 +143,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push(kind);
       entries.push(...withOwnership(result.entries, kind, workspaces));
       gaps.push(...result.gaps);
+      nested.push(result.shapes);
     }
 
     const fastapi = await extractFastApiEndpoints({ root: context.root, exclude });
@@ -120,6 +151,14 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push('fastapi');
       entries.push(...withOwnership(fastapi.entries, 'fastapi', workspaces));
       gaps.push(...fastapi.gaps);
+    }
+
+    // Starlette WebSocketRoute, Django Channels, python-socketio and Flask-SocketIO.
+    const pythonRealtime = await extractPythonRealtime({ root: context.root, exclude, workspaces: workspaces.map((workspace) => workspace.dir) });
+    if (pythonRealtime.found) {
+      detected.push('python-realtime');
+      entries.push(...withOwnership(pythonRealtime.entries, 'python-realtime', workspaces));
+      gaps.push(...pythonRealtime.gaps);
     }
 
     const django = await extractDjangoEndpoints({ root: context.root, exclude });
@@ -138,9 +177,10 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
 
     const spring = await extractSpringEndpoints({ root: context.root, exclude });
     if (spring.found) {
-      detected.push('spring');
+      detected.push(...(spring.frameworks !== undefined && spring.frameworks.length > 0 ? spring.frameworks : ['spring']));
       entries.push(...withOwnership(spring.entries, 'spring', workspaces));
       gaps.push(...spring.gaps);
+      nested.push(spring.shapes);
     }
 
     const go = await extractGoEndpoints({ root: context.root, exclude });
@@ -148,6 +188,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push(...go.frameworks);
       entries.push(...withOwnership(go.entries, 'go', workspaces));
       gaps.push(...go.gaps);
+      nested.push(go.shapes);
     }
 
     // GraphQL fields and tRPC procedures are operations, not URL routes. They
@@ -167,6 +208,16 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       gaps.push(...graphql.gaps);
     }
 
+    // gRPC services from .proto contracts and the servers that implement them; RPC
+    // entries another reader found (ASP.NET MapGrpcService) are reconciled with them.
+    const grpc = await extractGrpc({ root: context.root, exclude });
+    if (grpc.found) {
+      const built = await buildGrpcEndpoints(context.root, grpc, entries, workspaces);
+      entries.splice(0, entries.length, ...entries.filter((entry) => !built.consumed.has(entry)), ...built.entries);
+      gaps.splice(0, gaps.length, ...gaps.filter((gap) => !built.superseded(gap)), ...built.gaps);
+      detected.push('grpc');
+    }
+
     if (detected.length === 0) {
       return inapplicable<EndpointEntry>(
         'endpoints',
@@ -175,8 +226,9 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
             'endpoints',
             'no-endpoint-source-detected',
             'No Express, Fastify, Koa or Hono router, NestJS controller, Next.js API handler, Vercel function, FastAPI route, ' +
-              'Flask route, Django urlconf, Spring controller, Go router (Gin, Echo, Fiber, chi), Rails or Laravel ' +
-              'route file, ASP.NET controller or minimal API, tRPC router or GraphQL schema was found.',
+              'Flask route, Django urlconf, Spring, JAX-RS, Micronaut or Ktor route, Go router (Gin, Echo, Fiber, chi), Rails, Grape, ' +
+              'Sinatra, Laravel or Symfony route file, ASP.NET controller or minimal API, tRPC router, GraphQL schema, ' +
+              'gRPC .proto service or WebSocket server was found.',
           ),
         ],
         Date.now() - startedAt,
@@ -184,29 +236,43 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     }
 
     const { deduped, duplicateGaps } = resolveDuplicates(entries);
+    // Guards applied by gateways and proxies in front of the code (src/extract/gateway).
+    const gateway = await applyGatewayPolicies({ root: context.root, exclude, config: context.config, entries: deduped, workspaces: workspaces.map((workspace) => workspace.dir) });
+    detected.push(...gateway.detected);
 
-    // Code first, spec second — the spec annotates, it never overrides.
+    // Code first, spec second — the spec annotates, it never overrides. gRPC methods and
+    // WebSocket connections and events are not HTTP operations an OpenAPI document lists.
+    const persistent = gateway.entries.filter((entry) => NON_HTTP_METHODS.has(entry.method));
     const crossCheck = await crossCheckAgainstSpec({
       root: context.root,
       exclude,
-      entries: deduped,
+      entries: gateway.entries.filter((entry) => !NON_HTTP_METHODS.has(entry.method)),
       workspaces,
       expressOwnership: express.sourceOwnership,
     });
     if (crossCheck.specFound) detected.push('openapi-spec');
+    // Fields of the request and response shapes the readers named (src/extract/shapes).
+    const shaped = await resolveEndpointShapes({ root: context.root, exclude, entries: [...crossCheck.annotated, ...persistent, ...operations] });
+    const readerShapes = mergeShapes(...nested);
+    const shapes =
+      readerShapes.length === 0
+        ? shaped.shapes
+        : [...shaped.shapes, ...readerShapes].sort(
+            (a, b) => compareStrings(a.kind, b.kind) || compareStrings(a.name, b.name) || compareStrings(a.source?.file ?? '', b.source?.file ?? ''),
+          );
 
     return {
       extractor: 'endpoints',
       applicable: true,
       detected: [...detected].sort(),
-      entries: [...crossCheck.annotated, ...operations].sort(
+      entries: [...shaped.entries].sort(
         (a, b) =>
           compareStrings(a.workspace ?? '', b.workspace ?? '') ||
           compareStrings(a.application ?? '', b.application ?? '') ||
           compareStrings(a.path, b.path) || compareStrings(a.method, b.method) ||
           compareStrings(a.id, b.id),
       ),
-      gaps: [...gaps, ...duplicateGaps, ...crossCheck.gaps].sort(
+      gaps: [...gaps, ...duplicateGaps, ...gateway.gaps, ...crossCheck.gaps, ...shaped.gaps].sort(
         (a, b) =>
           compareStrings(a.kind, b.kind) ||
           compareStrings(a.source?.file ?? '', b.source?.file ?? '') ||
@@ -216,6 +282,8 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       ),
       skips,
       ...(crossCheck.summary === undefined ? {} : { openapi: crossCheck.summary }),
+      ...(gateway.summary.length === 0 ? {} : { gateways: gateway.summary }),
+      ...(shapes.length === 0 ? {} : { shapes }),
       durationMs: Date.now() - startedAt,
     };
   },

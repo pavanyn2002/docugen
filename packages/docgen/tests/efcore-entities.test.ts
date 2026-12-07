@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { analyseEfCoreSources } from '../src/extract/schema/efcore.js';
 import type { SchemaEntry } from '../src/types/entries.js';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import type { SchemaProviderResult } from '../src/extract/schema/types.js';
+
+beforeAll(() => loadGrammar('c_sharp'));
 
 const analyse = (files: Record<string, string>): SchemaProviderResult =>
   analyseEfCoreSources(new Map(Object.entries(files)));

@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
@@ -15,6 +14,7 @@ import { JS_TEST_SOURCE_GLOBS } from '../test-sources.js';
 import type { Workspace } from '../../detect/workspaces.js';
 import { applicationScope, owningWorkspace } from '../../detect/ownership.js';
 import { evaluateStaticString, type StaticModule } from './static-string.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 // `search` is a real Express method (the WebDAV SEARCH verb): directus serves
 // every collection's batch read as `router.search('/', ...)`, 23 routes that
@@ -170,7 +170,7 @@ export async function extractExpressEndpoints(args: {
   const loadModule = async (file: string): Promise<StaticModule | undefined> => {
     if (moduleCache.has(file)) return moduleCache.get(file);
     try {
-      const contents = await fs.readFile(path.join(args.root, file), 'utf8');
+      const contents = await readRepoText(path.join(args.root, file));
       const source = parseSourceFile(file, contents);
       const module = { file, source, bindings: readModuleBindings(source) };
       moduleCache.set(file, module);
@@ -186,7 +186,7 @@ export async function extractExpressEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }

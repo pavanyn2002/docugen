@@ -1,43 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fg from 'fast-glob';
-import Parser from 'tree-sitter';
-import Python from 'tree-sitter-python';
+import fg from '../util/glob.js';
+import { loadGrammar } from '../parse/tree-sitter.js';
 import { compareStrings } from '../util/sort.js';
 import { toPosix } from '../util/paths.js';
 import { EvidenceGraphBuilder } from './builder.js';
 import { graphEdgeId, graphNodeId } from './ids.js';
+import { readPythonModule } from './python-module.js';
+import type { PythonExpression, PythonModule, PythonSymbol } from './python-module.js';
 import type { EvidenceGraph, GraphNode, GraphProvenance } from './types.js';
-
-type PythonSymbolKind = 'function' | 'class' | 'method' | 'constructor';
-
-interface PythonSymbol {
-  readonly id: string;
-  readonly file: string;
-  readonly name: string;
-  readonly qualifiedName: string;
-  readonly scope: readonly string[];
-  readonly kind: PythonSymbolKind;
-  readonly node: Parser.SyntaxNode;
-  readonly line: number;
-  readonly column: number;
-  /** Includes decorators, allowing extracted route evidence to resolve to the definition. */
-  readonly fullStartLine: number;
-}
-
-interface PythonImportBinding {
-  readonly localName: string;
-  readonly moduleSpecifier: string;
-  readonly importedName?: string;
-}
-
-interface PythonModule {
-  readonly file: string;
-  readonly root: Parser.SyntaxNode;
-  readonly symbols: readonly PythonSymbol[];
-  readonly symbolByNodeId: ReadonlyMap<number, PythonSymbol>;
-  readonly imports: ReadonlyMap<string, PythonImportBinding>;
-}
 
 interface PythonResolutionContext {
   readonly modules: readonly PythonModule[];
@@ -56,97 +27,6 @@ function provenance(file: string, line: number, column = 1): GraphProvenance {
     extractionMethods: ['ast'],
     certainty: 'high',
     evidence: [{ file, line, column }],
-  };
-}
-
-function definitionNode(node: Parser.SyntaxNode): Parser.SyntaxNode {
-  return node.parent?.type === 'decorated_definition' ? node.parent : node;
-}
-
-/** These fields are mandatory in the official grammar; syntax-error trees are rejected before analysis. */
-function requiredField(node: Parser.SyntaxNode, name: string): Parser.SyntaxNode {
-  return node.childForFieldName(name) as Parser.SyntaxNode;
-}
-
-function importPart(node: Parser.SyntaxNode): { readonly name: string; readonly alias?: string } {
-  if (node.type !== 'aliased_import') return { name: node.text };
-  return { name: requiredField(node, 'name').text, alias: requiredField(node, 'alias').text };
-}
-
-function readImports(root: Parser.SyntaxNode): ReadonlyMap<string, PythonImportBinding> {
-  const bindings = new Map<string, PythonImportBinding>();
-  for (const statement of root.namedChildren) {
-    if (statement.type === 'import_from_statement') {
-      const moduleSpecifier = requiredField(statement, 'module_name').text;
-      for (const node of statement.childrenForFieldName('name')) {
-        const part = importPart(node);
-        const importedName = part.name.split('.').at(-1) as string;
-        const localName = part.alias ?? importedName;
-        bindings.set(localName, { localName, moduleSpecifier, importedName });
-      }
-      continue;
-    }
-    if (statement.type !== 'import_statement') continue;
-    for (const node of statement.childrenForFieldName('name')) {
-      const part = importPart(node);
-      const localName = part.alias ?? (part.name.split('.')[0] as string);
-      bindings.set(localName, { localName, moduleSpecifier: part.name });
-    }
-  }
-  return bindings;
-}
-
-function analysePythonModule(file: string, root: Parser.SyntaxNode): PythonModule {
-  const symbols: PythonSymbol[] = [];
-  const symbolByNodeId = new Map<number, PythonSymbol>();
-  const usedIds = new Set<string>();
-
-  const visit = (
-    node: Parser.SyntaxNode,
-    scope: readonly string[],
-    directClass?: string,
-  ): void => {
-    if (node.type === 'class_definition' || node.type === 'function_definition') {
-      const name = requiredField(node, 'name').text;
-      const qualifiedName = [...scope, name].join('.');
-      const kind: PythonSymbolKind = node.type === 'class_definition'
-        ? 'class'
-        : directClass === undefined ? 'function' : name === '__init__' ? 'constructor' : 'method';
-      const start = definitionNode(node).startPosition;
-      // `if x: def f(): ... else: def f(): ...` declares one name twice. The
-      // first keeps the plain id; a later one is told apart by position.
-      let id = graphNodeId('symbol', `${file}#${kind}:${qualifiedName}`);
-      if (usedIds.has(id)) id = `${id}@${node.startPosition.row + 1}:${node.startPosition.column + 1}`;
-      usedIds.add(id);
-      const symbol: PythonSymbol = {
-        id,
-        file,
-        name,
-        qualifiedName,
-        scope,
-        kind,
-        node,
-        line: node.startPosition.row + 1,
-        column: node.startPosition.column + 1,
-        fullStartLine: start.row + 1,
-      };
-      symbols.push(symbol);
-      symbolByNodeId.set(node.id, symbol);
-      for (const child of requiredField(node, 'body').namedChildren) {
-        visit(child, [...scope, name], kind === 'class' ? qualifiedName : undefined);
-      }
-      return;
-    }
-    for (const child of node.namedChildren) visit(child, scope, directClass);
-  };
-
-  visit(root, []);
-  return {
-    file,
-    root,
-    symbols: symbols.sort((a, b) => compareStrings(a.id, b.id)),
-    symbolByNodeId,
-    imports: readImports(root),
   };
 }
 
@@ -197,19 +77,6 @@ function resolveModuleFile(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function nearestCaller(node: Parser.SyntaxNode, module: PythonModule): PythonSymbol | undefined {
-  let current: Parser.SyntaxNode | null = node.parent;
-  while (current !== null) {
-    const symbol = module.symbolByNodeId.get(current.id);
-    if (symbol !== undefined && symbol.kind !== 'class') {
-      const body = requiredField(symbol.node, 'body');
-      if (node.startIndex >= body.startIndex && node.endIndex <= body.endIndex) return symbol;
-    }
-    current = current.parent;
-  }
-  return undefined;
-}
-
 function scopeVisible(candidate: PythonSymbol, caller: PythonSymbol): boolean {
   const bodyScope = [...caller.scope, caller.name];
   return (
@@ -225,16 +92,6 @@ function resolveLocal(module: PythonModule, caller: PythonSymbol, name: string):
   const best = matches[0];
   if (best === undefined || matches[1]?.scope.length === best.scope.length) return undefined;
   return best;
-}
-
-function hasLocalBinding(caller: PythonSymbol, name: string): boolean {
-  const parameters = caller.node.childForFieldName('parameters');
-  if (parameters?.descendantsOfType('identifier').some((node) => node.text === name) === true) return true;
-  for (const assignment of caller.node.descendantsOfType(['assignment', 'named_expression'])) {
-    const left = assignment.childForFieldName('left') ?? assignment.childForFieldName('name');
-    if (left?.descendantsOfType('identifier').some((node) => node.text === name) === true) return true;
-  }
-  return false;
 }
 
 function topLevelSymbol(module: PythonModule, name: string): PythonSymbol | undefined {
@@ -281,7 +138,7 @@ function resolveIdentifier(
   name: string,
   context: PythonResolutionContext,
 ): PythonSymbol | undefined {
-  if (hasLocalBinding(caller, name)) return undefined;
+  if (caller.localNames.has(name)) return undefined;
   return resolveLocal(module, caller, name) ?? resolveImported(module, name, context);
 }
 
@@ -299,11 +156,12 @@ function enclosingClass(module: PythonModule, caller: PythonSymbol): PythonSymbo
 function resolveAttribute(
   module: PythonModule,
   caller: PythonSymbol,
-  node: Parser.SyntaxNode,
+  expression: PythonExpression,
   context: PythonResolutionContext,
 ): PythonSymbol | undefined {
-  const object = requiredField(node, 'object');
-  const attribute = requiredField(node, 'attribute').text;
+  const object = expression.object;
+  const attribute = expression.attribute;
+  if (object === undefined || attribute === undefined) return undefined;
   if (object.type === 'identifier' && (object.text === 'self' || object.text === 'cls')) {
     const owner = enclosingClass(module, caller);
     if (owner === undefined) return undefined;
@@ -312,7 +170,7 @@ function resolveAttribute(
     );
     return matches.length === 1 ? matches[0] : undefined;
   }
-  if (object.type !== 'identifier') return undefined;
+  if (object.type !== 'identifier' || object.text === undefined) return undefined;
   const binding = module.imports.get(object.text);
   if (binding?.importedName !== undefined) return undefined;
   const targetFile =
@@ -338,7 +196,7 @@ function addPythonNodes(builder: EvidenceGraphBuilder, modules: readonly PythonM
           language: 'python',
           parserBackend: 'tree-sitter',
           exportedNames: symbol.scope.length === 0 && !symbol.name.startsWith('_') ? [symbol.name] : [],
-          isAsync: symbol.node.text.trimStart().startsWith('async '),
+          isAsync: symbol.isAsync,
         },
       });
       builder.addEdge({
@@ -367,10 +225,9 @@ function addPythonInheritance(builder: EvidenceGraphBuilder, context: PythonReso
     if (!emitsModule(context, module.file)) continue;
     for (const symbol of module.symbols) {
       if (symbol.kind !== 'class') continue;
-      const superclasses = symbol.node.childForFieldName('superclasses');
-      for (const base of superclasses?.namedChildren ?? []) {
+      for (const base of symbol.superclasses) {
         let target: PythonSymbol | undefined;
-        if (base.type === 'identifier') {
+        if (base.type === 'identifier' && base.text !== undefined) {
           target = topLevelSymbol(module, base.text) ?? resolveImported(module, base.text, context);
         } else if (base.type === 'attribute') {
           const fakeCaller = symbol;
@@ -382,7 +239,7 @@ function addPythonInheritance(builder: EvidenceGraphBuilder, context: PythonReso
           kind: 'extends',
           from: symbol.id,
           to: target.id,
-          provenance: provenance(module.file, base.startPosition.row + 1, base.startPosition.column + 1),
+          provenance: provenance(module.file, base.line, base.column),
         });
       }
     }
@@ -392,16 +249,8 @@ function addPythonInheritance(builder: EvidenceGraphBuilder, context: PythonReso
 function addPythonCalls(builder: EvidenceGraphBuilder, context: PythonResolutionContext): void {
   for (const module of context.modules) {
     if (!emitsModule(context, module.file)) continue;
-    for (const call of module.root.descendantsOfType('call')) {
-      const caller = nearestCaller(call, module);
-      const expression = requiredField(call, 'function');
-      if (caller === undefined) continue;
-      let target: PythonSymbol | undefined;
-      if (expression.type === 'identifier') {
-        target = resolveIdentifier(module, caller, expression.text, context);
-      } else if (expression.type === 'attribute') {
-        target = resolveAttribute(module, caller, expression, context);
-      }
+    for (const { caller, callee } of module.calls) {
+      const target = resolvePythonExpression(module, caller, callee, context);
       if (target === undefined || target.id === caller.id) continue;
       const kind = target.kind === 'class' ? 'instantiates' : 'calls';
       builder.addEdge({
@@ -409,11 +258,7 @@ function addPythonCalls(builder: EvidenceGraphBuilder, context: PythonResolution
         kind,
         from: caller.id,
         to: target.id,
-        provenance: provenance(
-          module.file,
-          expression.startPosition.row + 1,
-          expression.startPosition.column + 1,
-        ),
+        provenance: provenance(module.file, callee.line, callee.column),
       });
     }
   }
@@ -461,11 +306,13 @@ function pythonSchemaCandidates(graph: EvidenceGraph, symbol: PythonSymbol): rea
 function resolvePythonExpression(
   module: PythonModule,
   caller: PythonSymbol,
-  node: Parser.SyntaxNode,
+  expression: PythonExpression,
   context: PythonResolutionContext,
 ): PythonSymbol | undefined {
-  if (node.type === 'identifier') return resolveIdentifier(module, caller, node.text, context);
-  if (node.type === 'attribute') return resolveAttribute(module, caller, node, context);
+  if (expression.type === 'identifier' && expression.text !== undefined) {
+    return resolveIdentifier(module, caller, expression.text, context);
+  }
+  if (expression.type === 'attribute') return resolveAttribute(module, caller, expression, context);
   return undefined;
 }
 
@@ -476,13 +323,13 @@ function addPythonDatabaseReference(args: {
   readonly model: PythonSymbol;
   readonly operation: string;
   readonly orm: 'django-or-sqlalchemy' | 'sqlalchemy';
-  readonly sourceNode: Parser.SyntaxNode;
+  readonly sourceNode: PythonExpression;
 }): void {
   const candidates = pythonSchemaCandidates(args.graph, args.model);
   const source = {
     file: args.caller.file,
-    line: args.sourceNode.startPosition.row + 1,
-    column: args.sourceNode.startPosition.column + 1,
+    line: args.sourceNode.line,
+    column: args.sourceNode.column,
   };
   if (candidates.length !== 1) {
     if (candidates.length > 1) {
@@ -529,21 +376,15 @@ function addPythonDatabaseEdges(
 ): void {
   for (const module of context.modules) {
     if (!emitsModule(context, module.file)) continue;
-    for (const call of module.root.descendantsOfType('call')) {
-      const caller = nearestCaller(call, module);
-      const expression = call.childForFieldName('function');
-      if (caller === undefined || expression === null) continue;
-
-      if (expression.type === 'attribute' && PYTHON_MODEL_OPERATIONS.has(expression.childForFieldName('attribute')?.text ?? '')) {
-        const operation = expression.childForFieldName('attribute')?.text;
-        const manager = expression.childForFieldName('object');
-        if (operation !== undefined && manager?.type === 'attribute') {
-          const managerName = manager.childForFieldName('attribute')?.text;
-          const modelExpression = manager.childForFieldName('object');
-          if (
-            (managerName === 'objects' || managerName === 'query') &&
-            modelExpression !== null
-          ) {
+    for (const { caller, callee: expression, firstArgument } of module.calls) {
+      // `Model.objects.filter(...)` / `Model.query.get(...)`
+      const operation = expression.type === 'attribute' ? expression.attribute : undefined;
+      if (operation !== undefined && PYTHON_MODEL_OPERATIONS.has(operation)) {
+        const manager = expression.object;
+        if (manager?.type === 'attribute') {
+          const managerName = manager.attribute;
+          const modelExpression = manager.object;
+          if ((managerName === 'objects' || managerName === 'query') && modelExpression !== undefined) {
             const model = resolvePythonExpression(module, caller, modelExpression, context);
             if (model?.kind === 'class') {
               addPythonDatabaseReference({
@@ -560,29 +401,26 @@ function addPythonDatabaseEdges(
         }
       }
 
-      if (
-        expression.type === 'identifier' &&
-        SQLALCHEMY_MODEL_OPERATIONS.has(expression.text)
-      ) {
-        const binding = module.imports.get(expression.text);
+      // `select(Model)` with `select` imported from sqlalchemy.
+      const name = expression.type === 'identifier' ? expression.text : undefined;
+      if (name !== undefined && SQLALCHEMY_MODEL_OPERATIONS.has(name)) {
+        const binding = module.imports.get(name);
         if (
-          binding?.importedName === expression.text &&
-          (binding.moduleSpecifier === 'sqlalchemy' || binding.moduleSpecifier.startsWith('sqlalchemy.'))
+          binding?.importedName === name &&
+          (binding.moduleSpecifier === 'sqlalchemy' || binding.moduleSpecifier.startsWith('sqlalchemy.')) &&
+          firstArgument !== undefined
         ) {
-          const argument = call.childForFieldName('arguments')?.namedChildren[0];
-          if (argument !== undefined) {
-            const model = resolvePythonExpression(module, caller, argument, context);
-            if (model?.kind === 'class') {
-              addPythonDatabaseReference({
-                builder,
-                graph,
-                caller,
-                model,
-                operation: expression.text,
-                orm: 'sqlalchemy',
-                sourceNode: argument,
-              });
-            }
+          const model = resolvePythonExpression(module, caller, firstArgument, context);
+          if (model?.kind === 'class') {
+            addPythonDatabaseReference({
+              builder,
+              graph,
+              caller,
+              model,
+              operation: name,
+              orm: 'sqlalchemy',
+              sourceNode: firstArgument,
+            });
           }
         }
       }
@@ -623,15 +461,6 @@ function addPythonExtractedLinks(
   }
 }
 
-function firstError(node: Parser.SyntaxNode): Parser.SyntaxNode | undefined {
-  if (node.isError || node.isMissing) return node;
-  for (const child of node.children) {
-    const error = firstError(child);
-    if (error !== undefined) return error;
-  }
-  return undefined;
-}
-
 export interface PythonSymbolOptions {
   readonly graph: EvidenceGraph;
   readonly root: string;
@@ -639,7 +468,12 @@ export interface PythonSymbolOptions {
   readonly partitionFiles?: ReadonlySet<string>;
 }
 
-/** Add Python symbol evidence using the official Tree-sitter Python grammar. */
+/**
+ * Add Python symbol evidence using the official tree-sitter Python grammar,
+ * compiled to WebAssembly (`grammars/python.wasm`). Each file is parsed once,
+ * read into plain data by `python-module.ts`, and its tree freed; names are
+ * then resolved across modules from that data.
+ */
 export async function enrichGraphWithPythonSymbols(options: PythonSymbolOptions): Promise<EvidenceGraph> {
   const files = (
     await fg(['**/*.py'], {
@@ -653,13 +487,12 @@ export async function enrichGraphWithPythonSymbols(options: PythonSymbolOptions)
     .sort(compareStrings);
 
   // Most repositories in a mixed fleet are not Python projects. Avoid loading
-  // and initialising the native parser when this adapter has nothing to do.
+  // and initialising the grammar when this adapter has nothing to do.
   if (files.length === 0) return options.graph;
 
-  const parser = new Parser();
-  parser.setLanguage(Python);
+  await loadGrammar('python');
   const modules: PythonModule[] = [];
-  const syntaxErrors: { readonly file: string; readonly node: Parser.SyntaxNode }[] = [];
+  const syntaxErrors: { readonly file: string; readonly line: number; readonly column: number }[] = [];
   for (const file of files) {
     let contents: string;
     try {
@@ -670,12 +503,15 @@ export async function enrichGraphWithPythonSymbols(options: PythonSymbolOptions)
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw error;
     }
-    const root = parser.parse(contents).rootNode;
-    if (root.hasError) {
-      syntaxErrors.push({ file, node: firstError(root) ?? root });
+    // Calls and local bindings are only read where edges are emitted; every
+    // module still contributes its definitions and imports to name resolution.
+    const readCalls = options.partitionFiles === undefined || options.partitionFiles.has(file);
+    const reading = readPythonModule(file, contents, readCalls);
+    if ('syntaxError' in reading) {
+      syntaxErrors.push({ file, ...reading.syntaxError });
       continue;
     }
-    modules.push(analysePythonModule(file, root));
+    modules.push(reading.module);
   }
 
   const builder = new EvidenceGraphBuilder();
@@ -688,11 +524,7 @@ export async function enrichGraphWithPythonSymbols(options: PythonSymbolOptions)
       extractor: 'symbol',
       kind: 'python-syntax-error',
       message: 'Python symbol indexing skipped this file because Tree-sitter found invalid syntax.',
-      source: {
-        file: error.file,
-        line: error.node.startPosition.row + 1,
-        column: error.node.startPosition.column + 1,
-      },
+      source: { file: error.file, line: error.line, column: error.column },
     });
   }
 

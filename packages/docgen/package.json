@@ -1,6 +1,6 @@
 {
   "name": "@pavanyn/docugen",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "description": "Deterministic codebase documentation engine. Extracts what the code proves; never states what it cannot verify.",
   "type": "module",
   "license": "MIT",
@@ -35,6 +35,7 @@
   },
   "files": [
     "dist",
+    "grammars",
     "prompts",
     "LICENSE",
     "README.md"
@@ -45,6 +46,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "grammars:check": "node scripts/vendor-grammars.mjs --check",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "verify": "npm run typecheck && npm test && npm run build"
   },
@@ -54,9 +56,8 @@
     "jiti": "^2.4.2",
     "picocolors": "^1.1.1",
     "picomatch": "^4.0.5",
-    "tree-sitter": "0.25.1",
-    "tree-sitter-python": "0.25.0",
     "typescript": "^5.9.3",
+    "web-tree-sitter": "0.25.10",
     "yaml": "^2.9.0",
     "zod": "^4.6.7"
   },

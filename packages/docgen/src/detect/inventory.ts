@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { SourceRef } from '../types/core.js';
@@ -19,6 +19,7 @@ import { TECH_SIGNATURES } from './signatures.js';
 import { normalizeDependencyName } from './stack.js';
 import type { StackReport } from './stack.js';
 import { MANIFEST_FILES } from './workspaces.js';
+import { readRepoText } from '../util/repo-files.js';
 
 /**
  * The technology inventory behind `tech-stack.md`.
@@ -299,7 +300,7 @@ export async function buildInventory(args: {
   };
   const read = async (relative: string): Promise<string | undefined> => {
     try {
-      return await fs.readFile(path.join(root, relative), 'utf8');
+      return await readRepoText(path.join(root, relative));
     } catch {
       return undefined;
     }
@@ -421,7 +422,7 @@ export async function buildInventory(args: {
   );
   const technologies: TechnologyRow[] = stack.technologies
     // Data stores are listed in their own section; a client library's version is not the store's.
-    .filter((tech) => tech.category !== 'language' && tech.category !== 'datastore')
+    .filter((tech) => tech.category !== 'language' && tech.category !== 'datastore' && tech.category !== 'gateway')
     .map((tech) => {
       const wanted = signatureDependencies.get(tech.id) ?? [];
       const matches = [
@@ -595,6 +596,10 @@ export async function buildInventory(args: {
         source: { file, line: provider.line },
       });
     }
+  }
+  // Gateways and proxies are deployment configuration, listed with the platforms.
+  for (const tech of stack.technologies) {
+    if (tech.category === 'gateway') platforms.push({ name: 'API gateway or proxy', detail: tech.name, source: tech.evidence });
   }
   platforms.sort(
     (a, b) => compareStrings(a.name, b.name) || compareStrings(a.source.file, b.source.file) || compareStrings(a.detail ?? '', b.detail ?? ''),

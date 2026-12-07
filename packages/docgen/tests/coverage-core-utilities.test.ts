@@ -213,7 +213,15 @@ describe('filesystem safety and source aliases', () => {
     await expect(loadConfig({ root })).rejects.toMatchObject({ code: 'config-invalid', message: expect.stringContaining('(root)') });
     await fs.rm(path.join(root, 'docgen.config.json'));
     await fs.writeFile(path.join(root, 'docgen.config.mjs'), 'throw new Error("config failed");');
-    await expect(loadConfig({ root })).rejects.toMatchObject({ code: 'config-unparseable' });
+    // Since 2.0 a module that is not a plain literal is refused before anything runs...
+    await expect(loadConfig({ root })).rejects.toMatchObject({ code: 'config-exec-refused' });
+    // ...and only when execution is allowed does its own error surface.
+    process.env.DOCGEN_ALLOW_CONFIG_EXEC = '1';
+    try {
+      await expect(loadConfig({ root })).rejects.toMatchObject({ code: 'config-unparseable' });
+    } finally {
+      delete process.env.DOCGEN_ALLOW_CONFIG_EXEC;
+    }
   });
   it('falls back to unknown engine version for absent or malformed package metadata', async () => {
     vi.resetModules();

@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 1.6.0
-evidence_fingerprint: sha256:6ef7235e7de07946fb624b88a24c85727ed1df4fb56bdd09e7b8a3f2c9acf150
+engine_version: 2.0.0
+evidence_fingerprint: sha256:43650c44fee8ed03a27f6998de3521d1a7c3b2c995e84dbfd94f68aaade4045b
 confidence: verified
 ---
 
@@ -11,20 +11,11 @@ confidence: verified
 
 # Database schema
 
-Read from `knex`. Every row links to the code it came from.
+No schema were found in this repository.
 
-## Tables and collections (0)
-
-_None._
-
-## Not determined (1)
+- No Prisma schema, Mongoose model, SQL migration, TypeORM entity, Sequelize model, Drizzle table, Knex migration, MikroORM entity, Python model, JPA entity, GORM struct, Rails schema, Laravel migration, Doctrine entity, or EF Core DbContext was found.
 
 > [!NOTE]
-> These are things docgen could not establish from the code. They are **not** claims
-> that something is missing or broken — they mark the limits of what static analysis
-> could prove here.
-
-| Kind | Detail | Source |
-| --- | --- | --- |
-| `knex-schema-outside-migration` | packages/docgen/src/extract/schema/knex-table.ts creates a table with knex.schema outside an exported migration `up`. It is not part of the migration history docgen replays, so the table is not listed. | [packages/docgen/src/extract/schema/knex-table.ts:9](../../packages/docgen/src/extract/schema/knex-table.ts#L9) |
+> docgen found no technology here that it recognises as a source for this section.
+> If that is wrong, the stack may not be supported yet — see the detected stack in `README.md`.
 

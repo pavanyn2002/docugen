@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
@@ -13,6 +13,7 @@ import { evaluateStaticString, type StaticModule } from './static-string.js';
 import { joinPath, paramsOf } from './paths.js';
 import { applyNestMiddleware, parseNestMiddleware } from './nest-middleware.js';
 import type { MiddlewareBinding } from './nest-middleware.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * NestJS controllers.
@@ -69,7 +70,7 @@ export async function extractNestEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }
@@ -160,6 +161,10 @@ export function parseNestController(
     // `@Controller({ version })` or `@Version()` selects the handler by API version,
     // so controllers sharing a path for different versions do not compete.
     const controllerVersioned = controllerDeclaresVersion(controller.arguments[0]);
+    // `@ApiExcludeController()` / `@ApiExcludeEndpoint()` hide routes from the
+    // generated OpenAPI document. They are still served, so they are documented,
+    // marked as deliberately absent from the spec.
+    const controllerHidden = hidesFromSpec(findDecorator(node, 'ApiExcludeController'));
 
     for (const member of node.members) {
       if (!ts.isMethodDeclaration(member) || !ts.isIdentifier(member.name)) continue;
@@ -196,9 +201,15 @@ export function parseNestController(
             ...(controllerVersioned || findDecorator(member, 'Version') !== undefined
               ? { requestConstrained: true }
               : {}),
+            ...(controllerHidden || hidesFromSpec(findDecorator(member, 'ApiExcludeEndpoint'))
+              ? { specExcluded: true }
+              : {}),
             ...(bodyShape(member, source) === undefined
               ? {}
               : { requestShape: bodyShape(member, source) as ShapeRef }),
+            ...(returnShape(member, source) === undefined
+              ? {}
+              : { responseShape: returnShape(member, source) as ShapeRef }),
           });
         }
       }
@@ -266,6 +277,48 @@ function bodyShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRe
   return undefined;
 }
 
+/** Types a handler can return that are not a response body shape. */
+const NOT_A_SHAPE = new Set(['void', 'any', 'unknown', 'never', 'undefined', 'null', 'string', 'number', 'boolean', 'object', 'Object',
+  'Buffer', 'StreamableFile', 'Readable', 'Response', 'Record', 'Map', 'Set', 'Date']);
+
+/**
+ * The declared return type of a handler, unwrapped from `Promise<T>` or
+ * `Observable<T>`, when it names a type (`AlbumResponseDto`,
+ * `AlbumResponseDto[]`). Nest serialises the returned value as the body.
+ * Absent when the handler writes the response itself (`@Res()` without
+ * `passthrough`), returns a primitive, or declares no return type.
+ */
+function returnShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRef | undefined {
+  let type = method.type;
+  if (type === undefined) return undefined;
+  for (const parameter of method.parameters) {
+    const response = findDecorator(parameter, 'Res') ?? findDecorator(parameter, 'Response');
+    if (response === undefined) continue;
+    const options = response.arguments[0];
+    const passthrough = options !== undefined && ts.isObjectLiteralExpression(options) &&
+      getProperty(options, 'passthrough')?.kind === ts.SyntaxKind.TrueKeyword;
+    if (!passthrough) return undefined;
+  }
+  while (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) &&
+    (type.typeName.text === 'Promise' || type.typeName.text === 'Observable') && type.typeArguments?.length === 1) {
+    type = type.typeArguments[0] as ts.TypeNode;
+  }
+  const named = ts.isArrayTypeNode(type) ? type.elementType : type;
+  if (!ts.isTypeReferenceNode(named) || named.typeArguments !== undefined) return undefined;
+  if (ts.isIdentifier(named.typeName) && NOT_A_SHAPE.has(named.typeName.text)) return undefined;
+  return { name: type.getText(source).replace(/\s+/g, ' '), kind: 'typescript' };
+}
+
+/**
+ * True for `@ApiExcludeEndpoint()` / `@ApiExcludeController()`, whose optional
+ * argument defaults to `true`; `@ApiExcludeEndpoint(false)` hides nothing.
+ */
+function hidesFromSpec(decorator: ts.CallExpression | undefined): boolean {
+  if (decorator === undefined) return false;
+  const [argument] = decorator.arguments;
+  return argument === undefined || argument.kind !== ts.SyntaxKind.FalseKeyword;
+}
+
 function findDecorator(node: ts.Node, name: string): ts.CallExpression | undefined {
   const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) : undefined;
   if (decorators === undefined) return undefined;
@@ -302,7 +355,7 @@ async function staticEvaluation(root: string, files: readonly string[]): Promise
       if (cache.has(file)) return cache.get(file);
       let module: StaticModule | undefined;
       try {
-        const source = parseSourceFile(file, await fs.readFile(path.join(root, file), 'utf8'));
+        const source = parseSourceFile(file, await readRepoText(path.join(root, file)));
         module = { file, source, bindings: readModuleBindings(source) };
       } catch {
         module = undefined;
@@ -570,7 +623,7 @@ async function applyRootModules(
   for (const file of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(root, file), 'utf8');
+      contents = await readRepoText(path.join(root, file));
     } catch {
       continue;
     }
@@ -744,7 +797,7 @@ async function scanRouteMetadata(root: string, files: readonly string[]): Promis
   for (const file of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(root, file), 'utf8');
+      contents = await readRepoText(path.join(root, file));
     } catch {
       continue;
     }

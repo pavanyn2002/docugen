@@ -28,11 +28,12 @@ Available on every command.
 | Flag | Effect |
 |---|---|
 | `--cwd <path>` | Target repo root. Default: current directory. A path that does not exist is an error, not an empty repo. |
-| `-c, --config <path>` | Explicit config file. Default: auto-discover `docgen.config.{ts,js,mjs,json}`. |
+| `-c, --config <path>` | Explicit config file. Default: auto-discover `docgen.config.{ts,mts,mjs,js,cjs,json}`. |
 | `--verbose` | Diagnostic output, including per-extractor detail. |
 | `--quiet` | Errors only. |
 | `--color` / `--no-color` | Force or disable ANSI colour. Respects `NO_COLOR` and `FORCE_COLOR`. |
-| `--no-config-exec` | Never execute a `docgen.config.{ts,mts,mjs,js,cjs}`. Those files are evaluated as code, so this is the setting for a repository you do not trust. `docgen.config.json` is still read. Same as `DOCGEN_NO_CONFIG_EXEC=1`. |
+| `--allow-config-exec` | Let docgen execute a `docgen.config.{ts,mts,mjs,js,cjs}` that it cannot read as a plain literal. By default (since 2.0) such a file is read from its syntax tree, nothing in it runs, and one that needs execution is refused with `config-exec-refused`. Use only for a repository you trust. Same as `DOCGEN_ALLOW_CONFIG_EXEC=1`. |
+| `--no-config-exec` | Never execute a JS/TS config, even with `--allow-config-exec`. A plain-literal config and `docgen.config.json` are still read. Same as `DOCGEN_NO_CONFIG_EXEC=1`. Set it on shared CI runners. |
 | `-v, --version` | Engine version. |
 
 Diagnostics go to stderr; `--json` payloads go to stdout. You can pipe one without the other.
@@ -274,10 +275,21 @@ docgen extract --dry-run --json
 | `-o, --out <path>` | Override the output directory. |
 | `--only <ids>` | Restrict to some extractors: `routes`, `schema`, `endpoints`, `jobs`, `config`, `deps`. |
 | `--dry-run` | Report what would be generated, writing nothing. |
+| `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable summary on stdout. Its `written` array includes `.gitattributes` only when that file was created or modified. |
 
 Output is byte-identical across runs, so regenerating produces no diff unless the code changed.
 With `--dry-run`, no files are written and `written` is empty.
+
+Extractor results are cached in `.docgen/cache/extract/` (git-ignored). An
+extractor's result is reused only when the docgen build, its installed
+dependencies, the Node version, the configuration, the scanned file list and
+every file it read are unchanged; otherwise it is recomputed. After restoring
+files in a way that keeps their size and modification time (`cp -p`,
+`rsync -t`, a CI cache), run once with `--no-cache`. `--dry-run` reads the cache but never writes it. The cache holds
+the results and each input's path, size, modification time and sha256
+digest: no file contents and no configuration values. `sync` and `check`
+use the same cache and take the same `--no-cache` flag.
 
 ---
 
@@ -585,6 +597,7 @@ docgen sync --json
 | Flag | Effect |
 |---|---|
 | `--dry-run` | Report what would change without writing. |
+| `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable output on stdout. |
 
 Re-renders from the current code and the committed cards and answers, writes only files whose bytes actually differ, and deletes pages for surfaces that no longer exist.
@@ -614,6 +627,7 @@ docgen check --json
 | `--base <ref>` | Git comparison base for change-scoped plan and handoff policies. |
 | `--as-of <timestamp>` | Override exception evaluation time for reproducible audits. |
 | `--strict` | Also fail on unanswered questions and untriaged answers. |
+| `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable output on stdout. |
 
 Never calls a model, so it costs nothing per pull request and cannot be flaky. Three kinds of drift are reported separately:
@@ -678,14 +692,18 @@ Each change is classified by a fixed rule:
 
 | Impact | Examples |
 |---|---|
-| `breaking` | Endpoint, route, table, column, relation or job removed. Path parameters, shape name, column type or primary key changed. Column became NOT NULL or unique. NOT NULL column added without a default. New middleware on an endpoint. Code default removed from a configuration value. Queue channel changed. |
+| `breaking` | Endpoint, route, table, column, relation or job removed. Path parameters, column type or primary key changed. A request or response shape replaced by another named shape. Column became NOT NULL or unique. NOT NULL column added without a default. New middleware on an endpoint. Code default removed from a configuration value. Queue channel changed. |
 | `security` | An endpoint or route lost a guard or middleware. |
 | `additive` | Endpoint, route, table, nullable column, relation, configuration value or job added. |
-| `info` | Handler moved to another file, middleware reordered, default changed, schedule changed, package imported or dropped, more or fewer undetermined constructs. |
+| `info` | Handler moved to another file, middleware reordered, default changed, schedule changed, package imported or dropped, more or fewer undetermined constructs. A request or response shape that becomes known or can no longer be read (since 2.0). An endpoint newly hidden from, or included in, the generated API spec (`specExcluded`). Mount path became resolved or unresolved. |
 
 The rules apply to extracted facts. A guard renamed from `auth` to
 `requireAuth` is reported as one removed and one added, because the tool cannot
 prove the two are the same.
+
+After upgrading docgen, the first comparison against a snapshot written by the
+older version also reports what the new readers see for the first time. See
+[Upgrading to 2.0](upgrading-to-2.md#step-3-ci-gates).
 
 ---
 

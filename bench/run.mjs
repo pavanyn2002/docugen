@@ -9,7 +9,8 @@
  * - Targets are cloned into the cache directory and never built, installed or run.
  * - docgen runs with --no-config-exec, so no config file from a target executes.
  * - Truth scripts are this repository's own files, run with `python3 -I`; they
- *   parse the target with Python's `ast` and never import it.
+ *   parse the target with Python's `ast` (or read it as text) and never import it
+ *   (sqlite_columns.py opens a committed SQLite file read-only and reads its schema).
  *
  * Exit code 1 when any measured value is below the manifest's minimum.
  */
@@ -60,20 +61,73 @@ function extract(dir) {
   return { snapshot, seconds };
 }
 
-function truth(check, dir) {
+/** Truth scripts whose first argument is a spec file rather than the repository. */
+const SPEC_SCRIPTS = new Set(['openapi_operations.py', 'openapi_yaml_operations.py']);
+
+/**
+ * A check's truth may live in another repository (`truthRepository`: a
+ * project's separately published API documentation); it is checked out
+ * beside the target the same way and only read.
+ */
+function truth(check, dir, repo) {
   const [script, ...rest] = check.truth;
-  const argv = ['-I', path.join(here, 'truth', script), ...(script === 'openapi_operations.py' ? [path.join(dir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
+  const specDir = check.truthRepository === undefined ? dir : checkout({ name: `${repo.name}-truth`, ...check.truthRepository });
+  const argv = ['-I', path.join(here, 'truth', script), ...(SPEC_SCRIPTS.has(script) ? [path.join(specDir, rest[0]), ...rest.slice(1)] : [dir, ...rest])];
   return JSON.parse(run('python3', argv, here));
 }
 
-const normalisePath = (value) => value.replace(/:(\w+)\??/g, '{}').replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '') || '/';
+// Every brace form first, so a constraint such as `{id:int}` or `{id:[0-9]+}` (gorilla/mux, chi,
+// ASP.NET; the pattern may hold `:` and one level of braces) is never read as an Express `:param`,
+// and `{*slug}` / `{id?}` stay one segment. Then `:name` and `*name` (a named catch-all).
+const normalisePath = (value) => value
+  .replace(/\{\w+:(?:[^{}]|\{[^{}]*\})*\}/g, '{}')
+  .replace(/\{[^{}]+\}/g, '{}')
+  .replace(/[:*](\w+)\??/g, '{}')
+  .replace(/\/+$/, '') || '/';
+/** Rails optional segments: `/(/locale/:locale)/api/x` is served as `/api/x` too. */
+const withoutOptional = (value) => {
+  let previous;
+  let current = value;
+  do {
+    previous = current;
+    current = current.replace(/\([^()]*\)/g, '');
+  } while (current !== previous);
+  return current.replace(/\/{2,}/g, '/');
+};
 const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 
+/**
+ * gRPC checks score one kind of entry each: `grpc-rpcs` the RPC methods,
+ * `grpc-http-bindings` the HTTP routes transcoded from google.api.http
+ * options (their source is the .proto file). Other kinds score every entry.
+ */
+const NON_HTTP = new Set(['RPC', 'WS', 'EVENT']);
+const KIND_SCOPE = {
+  'grpc-rpcs': (facts) => facts.method === 'RPC',
+  'grpc-http-bindings': (facts) => !NON_HTTP.has(facts.method) && facts.file.endsWith('.proto'),
+};
+
 function measureEndpoints(snapshot, expected, check) {
-  const extracted = Object.values(snapshot.endpoints ?? {})
-    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles));
+  // `optionalSegments: "omit"` compares Rails routes in the form without their optional groups;
+  // `endpointPaths` keeps only extracted routes under a path prefix (the part of the app a spec covers).
+  const pathOf = (value) => normalisePath(check.optionalSegments === 'omit' ? withoutOptional(value) : value);
+  const inScope = Object.values(snapshot.endpoints ?? {})
+    .filter((facts) => check.endpointFiles === undefined || facts.file.startsWith(check.endpointFiles))
+    .filter((facts) => check.endpointPaths === undefined || pathOf(facts.path).startsWith(check.endpointPaths))
+    .filter(KIND_SCOPE[check.kind] ?? (() => true));
+  // An OpenAPI document describes only what its server publishes: routes under
+  // its base path that the code does not hide from it. Routes the code itself
+  // marks hidden (@ApiExcludeEndpoint, include_in_schema=False, ...) and routes
+  // outside the base path cannot be in the spec, so they are counted
+  // separately instead of being scored as false positives.
+  // The spec's base path: openapi_operations.py takes `<spec> [base]`, openapi_union.py `<base> <spec>...`.
+  const specBase = check.kind !== 'openapi-operations' ? '' : (check.truth[0] === 'openapi_union.py' ? check.truth[1] : check.truth[2]) ?? '';
+  const outsideBase = (facts) => specBase !== '' && facts.path !== specBase && !facts.path.startsWith(`${specBase}/`);
+  const hidden = check.kind === 'openapi-operations' ? inScope.filter((facts) => facts.specExcluded === true && !outsideBase(facts)) : [];
+  const outside = check.kind === 'openapi-operations' ? inScope.filter(outsideBase) : [];
+  const extracted = inScope.filter((facts) => !hidden.includes(facts) && !outside.includes(facts));
   const got = new Map();
-  for (const facts of extracted) got.set(`${facts.method} ${normalisePath(facts.path)}`, facts);
+  for (const facts of extracted) got.set(`${facts.method} ${pathOf(facts.path)}`, facts);
   const want = new Map(expected.map((item) => [`${item.method} ${normalisePath(item.path)}`, item]));
   const matched = [...want.keys()].filter((key) => got.has(key));
   const result = {
@@ -84,6 +138,11 @@ function measureEndpoints(snapshot, expected, check) {
     'endpoints.recall': ratio(matched.length, want.size),
     missing: [...want.keys()].filter((key) => !got.has(key)).slice(0, 10),
     unexpected: [...got.keys()].filter((key) => !want.has(key)).slice(0, 10),
+    ...(check.kind === 'openapi-operations' ? {
+      'endpoints.hiddenFromSpec': hidden.length,
+      'endpoints.outsideSpecBase': outside.length,
+      ...(outside.length > 0 ? { outsideSpecBase: outside.map((facts) => `${facts.method} ${facts.path}`).sort().slice(0, 10) } : {}),
+    } : {}),
   };
   if (check.measure.includes('guards')) {
     const exact = matched.filter((key) => {
@@ -97,8 +156,18 @@ function measureEndpoints(snapshot, expected, check) {
   return result;
 }
 
-function measureColumns(snapshot, expected) {
-  const tables = new Map(Object.values(snapshot.tables ?? {}).map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
+/** Checks scored by `measureColumns`: their truth is `{ tables: { name: [column, ...] } }`. */
+const COLUMN_KINDS = new Set(['sqlalchemy-columns', 'sql-ddl-columns', 'sqlite-columns', 'efcore-snapshot-columns', 'rails-annotate-columns']);
+
+/**
+ * `tableFiles` limits the measured tables to those read from files under that
+ * prefix (the ORM's model sources), so a table docgen also reads from the very
+ * SQL file used as truth cannot stand in for one the model reader missed.
+ */
+function measureColumns(snapshot, expected, check) {
+  const tables = new Map(Object.values(snapshot.tables ?? {})
+    .filter((facts) => check.tableFiles === undefined || facts.file.startsWith(check.tableFiles))
+    .map((facts) => [facts.name, new Set(Object.keys(facts.columns))]));
   let truthColumns = 0;
   let found = 0;
   let extractedOnTruthTables = 0;
@@ -135,9 +204,9 @@ for (const repo of manifest.repositories) {
   const { snapshot, seconds } = extract(dir);
   log(`  extracted in ${seconds.toFixed(1)}s`);
   for (const check of repo.checks) {
-    const expected = truth(check, dir);
-    const measured = check.kind === 'sqlalchemy-columns'
-      ? measureColumns(snapshot, expected)
+    const expected = truth(check, dir, repo);
+    const measured = COLUMN_KINDS.has(check.kind)
+      ? measureColumns(snapshot, expected, check)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
     const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));
     if (below.length > 0) failed = true;
@@ -146,7 +215,7 @@ for (const repo of manifest.repositories) {
       if (typeof value === 'number') log(`  ${check.kind} ${key.padEnd(20)} ${Number.isInteger(value) ? value : value.toFixed(4)}${check.minimum[key] === undefined ? '' : `  (minimum ${check.minimum[key]})`}`);
     }
     for (const [key, minimum] of below) log(`  BELOW MINIMUM ${key}: ${measured[key]} < ${minimum}`);
-    for (const key of ['missing', 'unexpected', 'guardMismatches', 'differences']) {
+    for (const key of ['missing', 'unexpected', 'outsideSpecBase', 'guardMismatches', 'differences']) {
       if (Array.isArray(measured[key]) && measured[key].length > 0) log(`  ${key}: ${JSON.stringify(measured[key])}`);
     }
   }

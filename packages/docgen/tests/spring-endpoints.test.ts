@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyseSpringFile, extractSpringEndpoints } from '../src/extract/endpoints/spring.js';
 import type { SpringResult } from '../src/extract/endpoints/spring.js';
-import { stripJavaComments } from '../src/extract/java-source.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(TEST_DIR, 'fixtures', 'spring-app');
@@ -79,8 +78,9 @@ describe('Spring MVC endpoints', () => {
     expect(get?.source).toEqual({ file: ORDER_CONTROLLER, line: 18 });
     expect(get?.handler).toEqual({ file: ORDER_CONTROLLER, line: 19 });
     expect(get?.params).toEqual(['id']);
-    expect(get?.extractionMethod).toBe('regex');
-    expect(get?.certainty).toBe('low');
+    // 2.0: read from the syntax tree.
+    expect(get?.extractionMethod).toBe('ast');
+    expect(get?.certainty).toBe('high');
   });
 
   it('reads regex-constrained path variables as parameters', async () => {
@@ -118,7 +118,7 @@ describe('Spring MVC endpoints', () => {
 });
 
 describe('analyseSpringFile', () => {
-  it('resolves constants concatenated into a path', () => {
+  it('resolves constants concatenated into a path', async () => {
     const source = `
       @RestController
       @RequestMapping(Api.V1 + "/users")
@@ -128,12 +128,12 @@ describe('analyseSpringFile', () => {
         @GetMapping(ME + "/profile") public User me() { return null; }
       }`;
 
-    const analysis = analyseSpringFile('UserController.java', source);
+    const analysis = await analyseSpringFile('UserController.java', source);
 
     expect(routes(analysis)).toEqual(['GET /api/v1/users/me/profile']);
   });
 
-  it('reads RequestMapping with a single RequestMethod', () => {
+  it('reads RequestMapping with a single RequestMethod', async () => {
     const source = `
       @Controller
       public class LegacyController {
@@ -141,12 +141,12 @@ describe('analyseSpringFile', () => {
         public String old() { return "old"; }
       }`;
 
-    const analysis = analyseSpringFile('LegacyController.java', source);
+    const analysis = await analyseSpringFile('LegacyController.java', source);
 
     expect(routes(analysis)).toEqual(['PATCH /old']);
   });
 
-  it('reads Kotlin controllers, including expression-bodied handlers', () => {
+  it('reads Kotlin controllers, including expression-bodied handlers', async () => {
     const source = `
       @RestController
       @RequestMapping("/api/pets")
@@ -160,37 +160,27 @@ describe('analyseSpringFile', () => {
           }
       }`;
 
-    const analysis = analyseSpringFile('PetController.kt', source);
+    const analysis = await analyseSpringFile('PetController.kt', source);
 
     expect(routes(analysis)).toEqual(['GET /api/pets/{id}', 'POST /api/pets']);
     expect(analysis.entries.find((entry) => entry.method === 'POST')?.requestShape?.name).toBe('CreatePetRequest');
   });
 
-  it('says so when routes are declared functionally or with JAX-RS', () => {
-    const functional = analyseSpringFile(
+  // 2.0: functional routes and JAX-RS are read rather than reported as gaps.
+  it('reads functional routes and JAX-RS resources instead of reporting them', async () => {
+    const functional = await analyseSpringFile(
       'Routes.java',
       'class Routes { RouterFunction<ServerResponse> routes() { return RouterFunctions.route().GET("/x", h).build(); } }',
     );
-    const jaxrs = analyseSpringFile(
+    const jaxrs = await analyseSpringFile(
       'Res.java',
-      'import jakarta.ws.rs.Path;\n@Path("/things")\npublic class Res { @GET public String all() { return ""; } }',
+      'import jakarta.ws.rs.Path;\nimport jakarta.ws.rs.GET;\n@Path("/things")\npublic class Res { @GET public String all() { return ""; } }',
     );
 
-    expect(functional.gaps.map((gap) => gap.kind)).toEqual(['spring-functional-routes-not-extracted']);
-    expect(jaxrs.gaps.map((gap) => gap.kind)).toEqual(['jaxrs-not-extracted']);
-  });
-});
-
-describe('stripJavaComments', () => {
-  it('keeps line numbers and leaves comment markers inside strings alone', () => {
-    const source = 'String a = "http://x"; // gone\n/* a\n b */ int c;';
-
-    const stripped = stripJavaComments(source);
-
-    expect(stripped.split('\n')).toHaveLength(3);
-    expect(stripped).toContain('"http://x"');
-    expect(stripped).not.toContain('gone');
-    expect(stripped).toContain('int c;');
+    expect(routes(functional)).toEqual(['GET /x']);
+    expect(functional.gaps).toEqual([]);
+    expect(routes(jaxrs)).toEqual(['GET /things']);
+    expect(jaxrs.gaps).toEqual([]);
   });
 });
 
@@ -202,7 +192,7 @@ describe('Spring review regressions', () => {
     expect(result.entries.map((entry) => entry.path)).not.toContain('/test-only-stub');
   });
 
-  it('inherits a type-level @RequestMapping from a base controller', () => {
+  it('inherits a type-level @RequestMapping from a base controller', async () => {
     const source = `
       @RequestMapping("/api/v2")
       abstract class BaseController {}
@@ -220,7 +210,7 @@ describe('Spring review regressions', () => {
           String x() { return ""; }
       }`;
 
-    const analysis = analyseSpringFile('UserController.java', source);
+    const analysis = await analyseSpringFile('UserController.java', source);
 
     expect(routes(analysis)).toEqual(['GET /api/v2/users/{id}', 'GET /own/x']);
     expect(analysis.gaps.map((gap) => gap.kind)).not.toContain('spring-base-controller-unresolved');
@@ -232,8 +222,8 @@ describe('Spring review regressions', () => {
     expect(routes(result)).toContain('GET /internal/v1/reports/daily');
   });
 
-  it('says so when the base controller is not in the repository', () => {
-    const analysis = analyseSpringFile(
+  it('says so when the base controller is not in the repository', async () => {
+    const analysis = await analyseSpringFile(
       'UserController.java',
       '@RestController\nclass UserController extends VendorBaseController {\n  @GetMapping("/users")\n  String all() { return ""; }\n}',
     );
@@ -243,8 +233,8 @@ describe('Spring review regressions', () => {
     expect(gap?.message).toContain('VendorBaseController');
   });
 
-  it('marks a path built from a property placeholder as unresolved', () => {
-    const analysis = analyseSpringFile(
+  it('marks a path built from a property placeholder as unresolved', async () => {
+    const analysis = await analyseSpringFile(
       'UserController.java',
       '@RestController\n@RequestMapping("${api.prefix:/api}/users")\nclass UserController {\n' +
         '  @GetMapping("/{id}")\n  String get() { return ""; }\n' +
@@ -260,8 +250,8 @@ describe('Spring review regressions', () => {
     expect(analysis.entries.every((entry) => entry.finalPathResolved === false)).toBe(true);
   });
 
-  it('leaves finalPathResolved unset on an ordinary literal path', () => {
-    const analysis = analyseSpringFile(
+  it('leaves finalPathResolved unset on an ordinary literal path', async () => {
+    const analysis = await analyseSpringFile(
       'A.java',
       '@RestController\nclass A {\n  @GetMapping("/a")\n  String a() { return ""; }\n}',
     );

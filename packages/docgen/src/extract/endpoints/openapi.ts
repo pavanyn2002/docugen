@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';
 import type { EndpointEntry, OpenApiCrossCheckSummary } from '../../types/entries.js';
@@ -9,6 +8,7 @@ import type { Workspace } from '../../detect/workspaces.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import type { ExpressSourceOwnership } from './express.js';
 import { joinPath } from './paths.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 export interface SpecCrossCheck {
   readonly annotated: readonly EndpointEntry[];
@@ -55,7 +55,7 @@ export async function crossCheckAgainstSpec(args: {
   const workspaces = args.workspaces ?? [{ dir: '', manifests: [] }];
 
   for (const relative of files) {
-    const contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+    const contents = await readRepoText(path.join(args.root, relative));
     const parsed = relative.endsWith('.json')
       ? parseJsonSpec(relative, contents, gaps)
       : parseYamlSpecPaths(contents);
@@ -168,7 +168,8 @@ export async function crossCheckAgainstSpec(args: {
     operationsCompared += operations.length;
     const specIdentity = [...new Set(applicable.map((document) => document.file))].sort(compareStrings).join(', ');
     const workspace = applicable[0]?.workspace ?? '';
-    const undeclared = codeEntries.filter((entry) => entry.specStatus === 'undeclared');
+    // A route the code deliberately hides from its spec is not an omission.
+    const undeclared = codeEntries.filter((entry) => entry.specStatus === 'undeclared' && entry.specExcluded !== true);
     codeEndpointsAbsent += undeclared.length;
     if (undeclared.length > 0) gaps.push({
       extractor: 'endpoints', kind: 'endpoint-not-in-spec',
@@ -293,7 +294,7 @@ async function readJsDocAnnotations(
   const documents: SpecDocument[] = [];
   for (const relative of files) {
     let contents: string;
-    try { contents = await fs.readFile(path.join(root, relative), 'utf8'); } catch { continue; }
+    try { contents = await readRepoText(path.join(root, relative)); } catch { continue; }
     if (!contents.includes('@openapi') && !contents.includes('@swagger')) continue;
     const operations: SpecOperation[] = [];
     let firstLine: number | undefined;

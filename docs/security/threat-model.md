@@ -119,9 +119,14 @@ A malicious or accidentally huge repository can provide pathological syntax,
 deep graphs, many files, malformed JSON/YAML, or cyclic imports to consume CPU
 and memory. Extractors use syntax parsers rather than evaluating project code,
 apply configured exclusions, report unresolved evidence, and use iterative
-graph algorithms where depth could overflow the stack. Remaining risk includes
-resource exhaustion from repository scale or parser defects. Running Docgen on
-an entirely hostile checkout should occur in a disposable environment.
+graph algorithms where depth could overflow the stack. Java, Kotlin, Go, Ruby,
+PHP, C# and parts of Python are parsed with tree-sitter grammars compiled to
+WebAssembly. They run inside the WebAssembly sandbox of the Node process, and
+each tree is freed after the file is read. A file a grammar cannot fully parse
+becomes a `source-syntax-error` gap; it is never executed or compiled.
+Remaining risk includes resource exhaustion from repository scale or parser
+defects. Running Docgen on an entirely hostile checkout should occur in a
+disposable environment.
 
 ### Prompt injection and data disclosure
 
@@ -146,13 +151,21 @@ attacker already has local execution capability and is outside Docgen's process
 boundary. Configuration remains untrusted input and is schema-validated before
 use.
 
-One exception to "analyzed code is never executed": a `docgen.config.{ts,mts,mjs,js,cjs}`
-is imported as a module (through jiti), so its top-level code runs before the
-schema sees the result. For an untrusted repository, `--no-config-exec` (or
-`DOCGEN_NO_CONFIG_EXEC=1`) refuses such a file before evaluating it.
-`docgen.config.json` is parsed and never executed. Execution stays the
-default, so existing typed configs keep working; flipping the default is
-recorded as a roadmap decision.
+Analyzed code is never executed, and since 2.0 that includes the config file.
+A `docgen.config.{ts,mts,mjs,js,cjs}` is read from its TypeScript syntax tree
+(`src/config/static-config.ts`): literals, arrays, objects, `defineConfig(...)`,
+type assertions, top-level `const`s holding literals and spreads of them are
+evaluated, and nothing else. A `__proto__` key is refused. Any other expression
+stops the run with `config-exec-refused` before anything in the file runs.
+`docgen.config.json` is parsed and never executed.
+
+Execution is possible only on an explicit operator choice:
+`--allow-config-exec` or `DOCGEN_ALLOW_CONFIG_EXEC=1` imports the file as a
+module (through jiti), so its top-level code runs with the operator's
+permissions. `--no-config-exec` or `DOCGEN_NO_CONFIG_EXEC=1` forbids execution
+even when it is allowed, so a shared CI runner can set it once.
+`tests/config-exec.test.ts` proves that a refused config never runs: its
+config writes a marker file when run, and the marker must not exist.
 
 ### Filesystem, legacy migration, and integration writes
 
@@ -189,7 +202,17 @@ strong identity proof.
 ### Dependency and CI compromise
 
 Package archives and install scripts execute outside Docgen's static-analysis
-trust boundary. `docgen security scan` checks lock presence, exact Python pins,
+trust boundary. Docgen's own package has no native dependency and no install
+script since 2.0. Its parsers are tree-sitter grammars vendored as WebAssembly
+in `packages/docgen/grammars/`, each pinned to an exact upstream version and a
+SHA-256 in `grammars/MANIFEST.json`, with its licence. CI and the release
+workflow verify every grammar against its hash (`npm run grammars:check`), and
+the packed-package smoke test reads a Spring controller with the bundled
+grammars from an installed copy. An installed copy does not re-hash the
+grammars at load time; their integrity rests on the npm tarball's integrity
+hash. Releases are published through npm trusted publishing: the release job
+exchanges its GitHub OIDC token for a short-lived credential, so no long-lived
+npm token exists, and npm attaches provenance. `docgen security scan` checks lock presence, exact Python pins,
 integrity metadata, insecure archive transport, non-registry direct sources,
 and npm install scripts. `docgen security sbom` creates a deterministic
 CycloneDX inventory. Unsupported ecosystems are explicit gaps. Neither command

@@ -293,6 +293,13 @@ describe('diff rules', () => {
     expect(brief(reorder.changes)).toEqual(['info endpoint changed GET /a .guards']);
   });
 
+  it('treats a shape becoming visible or invisible as info, and one named shape replacing another as breaking', () => {
+    const at = (request?: string) => base({ endpoints: { 'GET /a': { ...endpoint, ...(request === undefined ? {} : { request }) } } });
+    expect(brief(diffSnapshots(at(), at('CreateDto')).changes)).toEqual(['info endpoint changed GET /a .request']);
+    expect(brief(diffSnapshots(at('CreateDto'), at()).changes)).toEqual(['info endpoint changed GET /a .request']);
+    expect(brief(diffSnapshots(at('CreateDto'), at('CreateDtoV2')).changes)).toEqual(['breaking endpoint changed GET /a .request']);
+  });
+
   it('reports a lost config default and coverage changes', () => {
     const result = diffSnapshots(
       base({ config: { PORT: { name: 'PORT', kind: 'env', secretLike: false, declared: false, default: '3000' } }, gaps: { 'endpoints/route-path-unresolved': 1 } }),

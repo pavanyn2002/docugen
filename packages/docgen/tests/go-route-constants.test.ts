@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadGrammar } from '../src/parse/tree-sitter.js';
 import { analyseGoFile, evaluateGoRoutes } from '../src/extract/endpoints/go-http.js';
 import { GoConstantTable, readGoConstants } from '../src/extract/endpoints/go-constants.js';
 import type { EndpointEntry } from '../src/types/entries.js';
+
+// The Go reader parses with tree-sitter; the grammar loads once, asynchronously.
+beforeAll(async () => {
+  await loadGrammar('go');
+});
 
 /**
  * Route paths named by constants and wrapped in path helpers, and Gin's

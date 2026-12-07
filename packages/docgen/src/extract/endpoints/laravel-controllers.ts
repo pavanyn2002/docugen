@@ -1,0 +1,485 @@
+import type { Gap } from '../../types/core.js';
+import type { ShapeRef } from '../../types/entries.js';
+import type { SyntaxNode } from '../../parse/tree-sitter.js';
+import { descendants, field, lineOf, namedChildren, syntaxErrorGap, withTreeSync } from '../../parse/tree-sitter.js';
+import { classDeclaration, parentNameOf } from '../php-classes.js';
+import type { PhpClassLocator } from '../php-classes.js';
+import {
+  argumentAt,
+  attributesOf,
+  evaluate,
+  importsOf,
+  namespaceOf,
+  resolveClassName,
+  stringListOf,
+  stringOf,
+  variableCallChain,
+} from '../php-tree.js';
+import type { PhpAttribute, PhpEvalContext, PhpValue } from '../php-tree.js';
+import { middlewareNames } from './laravel-declare.js';
+
+/**
+ * What a Laravel controller adds to the routes it handles: middleware it
+ * declares itself (`$this->middleware()` in the constructor, the static
+ * `middleware()` of a `HasMiddleware` controller, `#[Middleware]` attributes,
+ * `authorizeResource()`), where each action is, and the request and response
+ * classes an action names (a FormRequest it type-hints, an API Resource it
+ * returns).
+ */
+
+export interface MiddlewareRule {
+  readonly name: string;
+  readonly only?: readonly string[];
+  readonly except?: readonly string[];
+}
+
+export interface ControllerAction {
+  readonly file: string;
+  readonly line: number;
+  /** Middleware from attributes on the method itself. */
+  readonly rules: readonly string[];
+  readonly requestShape?: ShapeRef;
+  readonly responseShape?: ShapeRef;
+}
+
+export interface Controller {
+  readonly file: string;
+  readonly methods: ReadonlyMap<string, ControllerAction>;
+  /** From `$this->middleware(...)` and `authorizeResource(...)`, parents first. */
+  readonly constructorRules: readonly MiddlewareRule[];
+  /** From a static `middleware()` (`HasMiddleware`). */
+  readonly staticRules: readonly MiddlewareRule[];
+  /** From `#[Middleware]` / `#[Authorize]` on the class, parents first. */
+  readonly attributeRules: readonly MiddlewareRule[];
+}
+
+const FORM_REQUEST: ReadonlySet<string> = new Set(['Illuminate\\Foundation\\Http\\FormRequest']);
+const JSON_RESOURCE: ReadonlySet<string> = new Set([
+  'Illuminate\\Http\\Resources\\Json\\JsonResource',
+  'Illuminate\\Http\\Resources\\Json\\ResourceCollection',
+  'Illuminate\\Http\\Resources\\Json\\AnonymousResourceCollection',
+]);
+const RESOURCE_COLLECTION: ReadonlySet<string> = new Set([
+  'Illuminate\\Http\\Resources\\Json\\ResourceCollection',
+  'Illuminate\\Http\\Resources\\Json\\AnonymousResourceCollection',
+]);
+/** Namespaces of controller attributes that attach middleware: Laravel's own and spatie/laravel-route-attributes. */
+const ATTRIBUTE_NAMESPACES = ['Illuminate\\Routing\\Attributes\\Controllers\\', 'Spatie\\RouteAttributes\\Attributes\\'];
+
+/** Laravel's `resourceAbilityMap()`; index, create and store take no model instance. */
+const RESOURCE_ABILITIES: readonly (readonly [string, string])[] = [
+  ['index', 'viewAny'],
+  ['show', 'view'],
+  ['create', 'create'],
+  ['store', 'create'],
+  ['edit', 'update'],
+  ['update', 'update'],
+  ['destroy', 'delete'],
+];
+const WITHOUT_MODELS: ReadonlySet<string> = new Set(['index', 'create', 'store']);
+/** Passed as `what` when the middleware is an inline closure rather than an unreadable name. */
+const CLOSURE = '\u0000closure';
+
+export class ControllerIndex {
+  private readonly cache = new Map<string, Controller | undefined>();
+  /** Controller middleware that could not be read. */
+  readonly gaps: Gap[] = [];
+
+  constructor(private readonly classes: PhpClassLocator) {}
+
+  load(className: string): Controller | undefined {
+    if (this.cache.has(className)) return this.cache.get(className);
+    this.cache.set(className, undefined);
+    const controller = this.parse(className);
+    this.cache.set(className, controller);
+    return controller;
+  }
+
+  /** The middleware that applies to `method`, controller rules in the order Laravel gathers them. */
+  middlewareFor(controller: Controller, method: string): readonly string[] {
+    const applies = (rule: MiddlewareRule): boolean =>
+      (rule.only === undefined || rule.only.includes(method)) && (rule.except === undefined || !rule.except.includes(method));
+    return [
+      ...controller.constructorRules.filter(applies).map((rule) => rule.name),
+      ...controller.staticRules.filter(applies).map((rule) => rule.name),
+      ...controller.attributeRules.filter(applies).map((rule) => rule.name),
+      ...(controller.methods.get(method)?.rules ?? []),
+    ];
+  }
+
+  private parse(className: string): Controller | undefined {
+    const file = this.classes.fileOf(className);
+    const text = file === undefined ? undefined : this.classes.read(file);
+    if (file === undefined || text === undefined) return undefined;
+
+    const read = withTreeSync('php', text, (root) => {
+      const syntax = syntaxErrorGap('endpoints', file, root, 'Controller middleware');
+      if (syntax !== undefined) this.gaps.push(syntax);
+      const declaration = classDeclaration(root, className);
+      if (declaration === undefined) return undefined;
+      const context: PhpEvalContext = {
+        file,
+        appDir: '',
+        namespace: namespaceOf(root),
+        imports: importsOf(root),
+        env: new Map(),
+        self: className,
+        classConstant: (owner, constant) => this.classes.constantOf(owner, constant),
+      };
+      const parentName = parentNameOf(declaration);
+      const unreadable = (node: SyntaxNode, what: string): void => {
+        const closure = what === CLOSURE;
+        this.gaps.push({
+          extractor: 'endpoints',
+          kind: closure ? 'laravel-controller-closure-middleware' : 'laravel-controller-middleware-unresolved',
+          message: closure
+            ? `${className} runs an inline closure as middleware. It has no name to list, and whether it guards ` +
+              'the routes this controller handles is not known.'
+            : `${className} declares middleware in ${what} that is not a literal, so it is not listed on the ` +
+              'routes this controller handles. They may be protected by more than is shown.',
+          source: { file, line: lineOf(node) },
+        });
+      };
+
+      const body = field(declaration, 'body');
+      const methods = new Map<string, ControllerAction>();
+      let definesConstructor = false;
+      let callsParent = false;
+      let staticRules: MiddlewareRule[] | undefined;
+      const constructorRules: MiddlewareRule[] = [];
+
+      for (const member of body === undefined ? [] : namedChildren(body)) {
+        if (member.type !== 'method_declaration') continue;
+        const nameNode = field(member, 'name');
+        const name = nameNode?.text;
+        if (name === undefined || nameNode === undefined) continue;
+        const isStatic = member.children.some((child) => child?.type === 'static_modifier');
+        if (name === '__construct') {
+          definesConstructor = true;
+          callsParent = descendants(member, 'scoped_call_expression').some(
+            (call) => field(call, 'scope')?.text === 'parent' && field(call, 'name')?.text === '__construct',
+          );
+        }
+        if (name === 'middleware' && isStatic) {
+          staticRules = staticMiddleware(member, context, unreadable);
+          continue;
+        }
+        constructorRules.push(...instanceMiddleware(member, context, unreadable));
+        if (!methods.has(name)) {
+          const rules = attributeRules(attributesOf(member), context, unreadable).map((rule) => rule.name);
+          const shapes = this.shapesOf(member, context);
+          methods.set(name, { file, line: lineOf(nameNode), rules, ...shapes });
+        }
+      }
+
+      return {
+        parent: parentName === undefined ? undefined : resolveClassName(parentName, context),
+        methods,
+        definesConstructor,
+        callsParent,
+        constructorRules,
+        staticRules,
+        attributeRules: attributeRules(attributesOf(declaration), context, unreadable),
+      };
+    });
+    if (read === undefined) return undefined;
+
+    const parent = read.parent === undefined ? undefined : this.load(read.parent);
+    const methods = new Map(parent?.methods ?? []);
+    for (const [name, action] of read.methods) methods.set(name, action);
+    return {
+      file,
+      methods,
+      // A subclass runs its parent's constructor unless it defines its own without calling it.
+      constructorRules: [
+        ...(!read.definesConstructor || read.callsParent ? (parent?.constructorRules ?? []) : []),
+        ...read.constructorRules,
+      ],
+      // Laravel 11 `HasMiddleware`: a static method, so a subclass that defines
+      // its own replaces the parent's list outright.
+      staticRules: read.staticRules ?? parent?.staticRules ?? [],
+      attributeRules: [...(parent?.attributeRules ?? []), ...read.attributeRules],
+    };
+  }
+
+  /** A FormRequest the action type-hints, and an API Resource it returns. */
+  private shapesOf(method: SyntaxNode, context: PhpEvalContext): { requestShape?: ShapeRef; responseShape?: ShapeRef } {
+    let requestShape: ShapeRef | undefined;
+    const parameters = field(method, 'parameters');
+    for (const parameter of parameters === undefined ? [] : namedChildren(parameters)) {
+      const type = field(parameter, 'type');
+      if (type?.type !== 'named_type') continue;
+      const className = resolveClassName(type.text, context);
+      if (className === undefined || !this.classes.extendsAny(className, FORM_REQUEST)) continue;
+      requestShape = this.shape(className, 'form-request');
+      break;
+    }
+
+    const found = new Map<string, ShapeRef>();
+    const body = field(method, 'body');
+    for (const statement of body === undefined ? [] : descendants(body, 'return_statement')) {
+      if (insideClosure(statement, method)) continue;
+      const resource = this.resourceOf(namedChildren(statement)[0], context);
+      if (resource !== undefined) found.set(`${resource.kind} ${resource.name}`, resource);
+    }
+    const responseShape = found.size === 1 ? [...found.values()][0] : undefined;
+    return {
+      ...(requestShape === undefined ? {} : { requestShape }),
+      ...(responseShape === undefined ? {} : { responseShape }),
+    };
+  }
+
+  /** `new UserResource($u)`, `UserResource::make($u)`, `UserResource::collection($users)`, with `->additional()` and the like after it. */
+  private resourceOf(expression: SyntaxNode | undefined, context: PhpEvalContext): ShapeRef | undefined {
+    let node = expression;
+    while (node !== undefined && (node.type === 'member_call_expression' || node.type === 'parenthesized_expression')) {
+      node = node.type === 'member_call_expression' ? field(node, 'object') : namedChildren(node)[0];
+    }
+    if (node === undefined) return undefined;
+    let written: string | undefined;
+    let collection = false;
+    if (node.type === 'object_creation_expression') {
+      written = namedChildren(node).find((child) => child.type === 'name' || child.type === 'qualified_name')?.text;
+    } else if (node.type === 'scoped_call_expression') {
+      const name = field(node, 'name')?.text;
+      if (name !== 'make' && name !== 'collection') return undefined;
+      collection = name === 'collection';
+      written = field(node, 'scope')?.text;
+    }
+    const className = written === undefined ? undefined : resolveClassName(written, context);
+    if (className === undefined || !this.classes.extendsAny(className, JSON_RESOURCE)) return undefined;
+    collection ||= this.classes.extendsAny(className, RESOURCE_COLLECTION);
+    return this.shape(className, collection ? 'json-resource-collection' : 'json-resource');
+  }
+
+  private shape(className: string, kind: string): ShapeRef {
+    const facts = this.classes.factsOf(className);
+    const name = className.split('\\').pop() as string;
+    return { name, kind, ...(facts === undefined ? {} : { source: { file: facts.file } }) };
+  }
+}
+
+function insideClosure(node: SyntaxNode, stop: SyntaxNode): boolean {
+  for (let current = node.parent; current !== null && current.id !== stop.id; current = current.parent) {
+    if (current.type === 'anonymous_function' || current.type === 'arrow_function') return true;
+  }
+  return false;
+}
+
+/**
+ * `$this->middleware('auth')->only([...])` and `$this->authorizeResource(Post::class)`
+ * anywhere in an instance method (usually the constructor).
+ */
+function instanceMiddleware(
+  method: SyntaxNode,
+  context: PhpEvalContext,
+  unreadable: (node: SyntaxNode, what: string) => void,
+): readonly MiddlewareRule[] {
+  const rules: MiddlewareRule[] = [];
+  for (const call of descendants(method, 'member_call_expression')) {
+    // Only the outermost call of a chain: `$this->middleware(...)->only(...)`.
+    if (call.parent?.type === 'member_call_expression' && field(call.parent, 'object')?.id === call.id) continue;
+    const chain = variableCallChain(call);
+    if (chain === undefined || chain.variable !== 'this') continue;
+    const [first, ...rest] = chain.links;
+    if (first === undefined) continue;
+
+    if (first.name === 'authorizeResource') {
+      const read = authorizeResource(first.args.map((arg) => evaluate(arg.value, context)));
+      if (read === undefined) unreadable(call, 'authorizeResource()');
+      else rules.push(...read);
+      continue;
+    }
+    if (first.name !== 'middleware') continue;
+
+    const names: string[] = [];
+    let computed = false;
+    const options = first.args[1] === undefined ? undefined : evaluate(first.args[1].value, context);
+    const nameValue = first.args[0] === undefined ? undefined : evaluate(first.args[0].value, context);
+    if (nameValue?.kind === 'closure') {
+      unreadable(call, CLOSURE);
+      continue;
+    }
+    const listed = nameValue === undefined ? undefined : middlewareNames(nameValue);
+    if (listed === undefined) computed = true;
+    else names.push(...listed);
+
+    let only: readonly string[] | undefined;
+    let except: readonly string[] | undefined;
+    if (options !== undefined) {
+      const fromOptions = optionLists(options);
+      if (fromOptions === undefined) computed = true;
+      else ({ only, except } = fromOptions);
+    }
+    for (const link of rest) {
+      if (link.name !== 'only' && link.name !== 'except') continue;
+      const values: string[] = [];
+      for (const arg of link.args) {
+        const list = stringListOf(evaluate(arg.value, context));
+        if (list === undefined) computed = true;
+        else values.push(...list);
+      }
+      if (link.name === 'only') only = values;
+      else except = values;
+    }
+    // A name or a limit that cannot be read leaves it unknown what covers which action.
+    if (computed) {
+      unreadable(call, 'its constructor');
+      continue;
+    }
+    for (const name of names) {
+      rules.push({ name, ...(only === undefined ? {} : { only }), ...(except === undefined ? {} : { except }) });
+    }
+  }
+  return rules;
+}
+
+/** `['only' => [...], 'except' => [...]]`. */
+function optionLists(value: PhpValue): { only?: readonly string[]; except?: readonly string[] } | undefined {
+  if (value.kind !== 'array') return undefined;
+  let only: readonly string[] | undefined;
+  let except: readonly string[] | undefined;
+  for (const item of value.items) {
+    const key = item.key === undefined ? undefined : stringOf(item.key);
+    if (key !== 'only' && key !== 'except') continue;
+    const list = stringListOf(item.value);
+    if (list === undefined) return undefined;
+    if (key === 'only') only = list;
+    else except = list;
+  }
+  return { ...(only === undefined ? {} : { only }), ...(except === undefined ? {} : { except }) };
+}
+
+/**
+ * `authorizeResource(Post::class, 'post', ['except' => [...]])` registers
+ * `can:<ability>,<model or parameter>` for each resource action, as
+ * Laravel's AuthorizesRequests trait does.
+ */
+function authorizeResource(args: readonly PhpValue[]): readonly MiddlewareRule[] | undefined {
+  const [modelValue, parameterValue, optionsValue] = args;
+  if (modelValue === undefined) return undefined;
+  const models = modelValue.kind === 'array' ? modelValue.items.map((item) => item.value) : [modelValue];
+  const modelNames: string[] = [];
+  for (const model of models) {
+    const name = model.kind === 'class' ? model.name : stringOf(model);
+    if (name === undefined) return undefined;
+    modelNames.push(name);
+  }
+  const model = modelNames.join(',');
+  let parameter: string | undefined;
+  if (parameterValue === undefined || parameterValue.kind === 'null') {
+    parameter = modelNames.map((name) => snake(name.split('\\').pop() as string)).join(',');
+  } else {
+    parameter = stringListOf(parameterValue)?.join(',');
+  }
+  if (parameter === undefined) return undefined;
+  const options = optionsValue === undefined ? {} : optionLists(optionsValue);
+  if (options === undefined) return undefined;
+
+  const byMiddleware = new Map<string, string[]>();
+  for (const [action, ability] of RESOURCE_ABILITIES) {
+    const name = `can:${ability},${WITHOUT_MODELS.has(action) ? model : parameter}`;
+    byMiddleware.set(name, [...(byMiddleware.get(name) ?? []), action]);
+  }
+  return [...byMiddleware].map(([name, only]) => ({ name, only, ...(options.except === undefined ? {} : { except: options.except }) }));
+}
+
+/** Laravel's Str::snake for a class basename: `BlogPost` -> `blog_post`. */
+function snake(name: string): string {
+  return name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+/**
+ * `public static function middleware(): array { return ['auth', new Middleware('log', only: ['index'])]; }`
+ */
+function staticMiddleware(
+  method: SyntaxNode,
+  context: PhpEvalContext,
+  unreadable: (node: SyntaxNode, what: string) => void,
+): MiddlewareRule[] {
+  const body = field(method, 'body');
+  const returned = body === undefined ? [] : descendants(body, 'return_statement').filter((statement) => !insideClosure(statement, method));
+  const list = returned.length === 1 ? namedChildren(returned[0] as SyntaxNode)[0] : undefined;
+  if (list?.type !== 'array_creation_expression') {
+    unreadable(method, 'middleware()');
+    return [];
+  }
+
+  const rules: MiddlewareRule[] = [];
+  for (const element of namedChildren(list)) {
+    if (element.type !== 'array_element_initializer') continue;
+    const item = namedChildren(element).filter((child) => child.type !== 'comment');
+    const expression = item[item.length - 1];
+    if (expression === undefined) continue;
+    if (expression.type === 'object_creation_expression') {
+      const rule = middlewareObject(expression, context);
+      if (rule === undefined) unreadable(expression, 'middleware()');
+      else rules.push(...rule);
+      continue;
+    }
+    const value = evaluate(expression, context);
+    if (value.kind === 'closure') {
+      unreadable(expression, CLOSURE);
+      continue;
+    }
+    const names = middlewareNames(value);
+    if (names === undefined) unreadable(expression, 'middleware()');
+    else rules.push(...names.map((name) => ({ name })));
+  }
+  return rules;
+}
+
+/** `new Middleware('auth', only: ['index'])`. */
+function middlewareObject(node: SyntaxNode, context: PhpEvalContext): MiddlewareRule[] | undefined {
+  const written = namedChildren(node).find((child) => child.type === 'name' || child.type === 'qualified_name')?.text;
+  if (written === undefined || written.split('\\').pop() !== 'Middleware') return undefined;
+  const args = namedChildren(node).find((child) => child.type === 'arguments');
+  return ruleFromArguments(args === undefined ? [] : argumentsFrom(args), context);
+}
+
+function argumentsFrom(list: SyntaxNode): PhpAttribute['args'] {
+  const result: { name?: string; value: SyntaxNode; spread: boolean }[] = [];
+  for (const argument of namedChildren(list)) {
+    if (argument.type !== 'argument') continue;
+    const nameNode = field(argument, 'name');
+    const value = namedChildren(argument).find((child) => child.id !== nameNode?.id);
+    if (value !== undefined) result.push({ ...(nameNode === undefined ? {} : { name: nameNode.text }), value, spread: false });
+  }
+  return result;
+}
+
+function ruleFromArguments(args: PhpAttribute['args'], context: PhpEvalContext): MiddlewareRule[] | undefined {
+  const nameArg = argumentAt(args, 0, 'middleware');
+  const onlyArg = argumentAt(args, 1, 'only');
+  const exceptArg = argumentAt(args, 2, 'except');
+  const names = nameArg === undefined ? undefined : middlewareNames(evaluate(nameArg.value, context));
+  const only = onlyArg === undefined ? undefined : stringListOf(evaluate(onlyArg.value, context));
+  const except = exceptArg === undefined ? undefined : stringListOf(evaluate(exceptArg.value, context));
+  if (names === undefined || (onlyArg !== undefined && only === undefined) || (exceptArg !== undefined && except === undefined)) return undefined;
+  return names.map((name) => ({ name, ...(only === undefined ? {} : { only }), ...(except === undefined ? {} : { except }) }));
+}
+
+/** `#[Middleware('auth', only: [...])]` and `#[Authorize('update', 'post')]` on a controller or action. */
+function attributeRules(
+  attributes: readonly PhpAttribute[],
+  context: PhpEvalContext,
+  unreadable: (node: SyntaxNode, what: string) => void,
+): MiddlewareRule[] {
+  const rules: MiddlewareRule[] = [];
+  for (const attribute of attributes) {
+    const full = resolveClassName(attribute.name, context) ?? attribute.name;
+    if (!ATTRIBUTE_NAMESPACES.some((namespace) => full.startsWith(namespace))) continue;
+    const short = full.split('\\').pop();
+    if (short === 'Middleware') {
+      const read = ruleFromArguments(attribute.args, context);
+      if (read === undefined) unreadable(attribute.node, `#[${attribute.name}]`);
+      else rules.push(...read);
+    } else if (short === 'Authorize') {
+      const ability = attribute.args[0] === undefined ? undefined : stringOf(evaluate(attribute.args[0].value, context));
+      const models = attribute.args.slice(1).map((arg) => stringOf(evaluate(arg.value, context)));
+      if (ability === undefined || models.some((model) => model === undefined)) unreadable(attribute.node, `#[${attribute.name}]`);
+      else rules.push({ name: models.length === 0 ? `can:${ability}` : `can:${ability},${models.join(',')}` });
+    }
+  }
+  return rules;
+}

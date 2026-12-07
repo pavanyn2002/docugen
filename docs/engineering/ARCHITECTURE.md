@@ -23,6 +23,7 @@ is off unless you run `bootstrap` or `document`.
   Static    │ pipeline.ts  runExtraction()                             │
   lane      │   detect/     stack + inventory (manifests, infra files)  │
             │   extract/    six extractors → ExtractResult<Entry>       │
+            │   parse/      tree-sitter grammars (WebAssembly)          │
             │   graph/      evidence graph (+ optional symbol graph)    │
             └───────────────┬──────────────────────────────────────────┘
                             │ RunResult { results, graph, stack, ... }
@@ -50,11 +51,17 @@ That loop never calls the network or a model. `check`, `sync`, `extract`, `diff`
 
 `loadConfig` finds one of `docgen.config.{ts,mts,mjs,js,cjs,json}`, validates it
 with a zod schema, and merges `.gitignore` and always-excluded directories
-(`node_modules`, build output and the like) into `effectiveExclude`.
+(`node_modules`, build output, `.claude/worktrees` and the like) into
+`effectiveExclude`.
 
-**JS/TS config files are evaluated as modules through `jiti`.** That is the one
-place where code from the analyzed repository runs. See
-[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) and the roadmap.
+**JS/TS config files are read, not run** (since 2.0). `static-config.ts`
+evaluates the exported value from the TypeScript syntax tree: literals, arrays,
+objects, `defineConfig(...)`, type assertions, top-level `const`s holding
+literals and spreads of them. Anything else raises `config-exec-refused` with
+the line. Only `--allow-config-exec` / `DOCGEN_ALLOW_CONFIG_EXEC=1` imports the
+file through `jiti`, and `--no-config-exec` / `DOCGEN_NO_CONFIG_EXEC=1`
+overrides that. The CLI carries the flags in the environment, so every
+`loadConfig` call honours them.
 
 ### Detection (`detect/`)
 
@@ -90,9 +97,9 @@ readers:
 
 | Extractor | Readers (files under `extract/<id>/`) |
 |---|---|
-| endpoints | express, fastify, koa, hono, nest (+ nest-middleware), next-api, vercel, fastapi, flask, django, drf, spring, go-http/go-routes, rails, laravel, aspnet (controllers, minimal, chains), openapi cross-check |
-| schema | prisma, drizzle, knex, typeorm/mikro-orm/sequelize (decorated-orm), mongoose, sql-ddl, python-models (SQLAlchemy, SQLModel, Django), jpa, gorm, rails-schema, laravel-migrations, efcore |
-| jobs | code-jobs (BullMQ, Bull, Agenda, node-cron, node-schedule), amqp, python-jobs (Celery, RQ, APScheduler), spring-jobs, rails-jobs, laravel-jobs, dotnet-jobs, manifests (GitHub Actions, platform cron) |
+| endpoints | express, fastify, koa, hono, nest (+ nest-middleware), next-api, vercel, trpc, graphql, fastapi, flask, django, drf; spring (`jvm/`: Spring MVC and WebFlux, functional routes, JAX-RS, Micronaut, Ktor, STOMP / WebSocket, Spring Security rules); go-* (Gin, Echo, Fiber, chi, gorilla/mux, httprouter, `net/http`, with a completeness audit); ruby (Rails routes and controllers, Grape, Sinatra, ActionCable); laravel-*, symfony-*; aspnet-* (controllers, minimal APIs, conventional routes, SignalR, gRPC); then the gateway pass (`extract/gateway/`) and the openapi cross-check |
+| schema | prisma, drizzle, knex, typeorm/mikro-orm/sequelize (decorated-orm), mongoose, sql-ddl, python-models (SQLAlchemy, SQLModel, Django), jpa, gorm, ent, rails-schema, laravel-migrations, doctrine, efcore |
+| jobs | code-jobs (BullMQ, Bull, Agenda, node-cron, node-schedule), amqp, python-jobs (Celery, RQ, APScheduler), spring-jobs, quartz-jobs, go-jobs, rails-jobs and rails-schedules, laravel-jobs, symfony-jobs, dotnet-jobs and dotnet-quartz, manifests (GitHub Actions, platform cron) |
 | routes | Next.js App/Pages router (`next-fs.ts`), React Router, middleware matchers |
 | config | `process.env` / `os.environ` reads and `.env*` declarations (names only) |
 | deps | JS/TS import graph, external packages, cycles |
@@ -101,11 +108,38 @@ How each language is parsed:
 
 - **JavaScript and TypeScript:** the TypeScript compiler API (the `typescript`
   runtime dependency).
-- **Python:** comment-stripped source plus targeted helpers. Django
-  additionally uses tree-sitter-python.
-- **Java, Kotlin, Go, Ruby, PHP and C#:** pattern matching over
-  comment-stripped source, marked `regex` / low certainty.
-- **Prisma, SQL, OpenAPI and Rails `schema.rb`:** dedicated parsers.
+- **Java, Kotlin, Go, Ruby, PHP and C#:** tree-sitter syntax trees through the
+  shared layer in `parse/` (below), marked `ast` / high certainty. Shared
+  per-language models: `extract/jvm-tree.ts` and `extract/endpoints/jvm/`,
+  `extract/endpoints/go-syntax.ts`, `extract/ruby-ast.ts`,
+  `extract/php-tree.ts`, `extract/csharp-tree.ts` and the `aspnet-*` model.
+  Rails `schema.rb` is read from the Ruby tree and marked `schema`.
+- **Python:** comment-stripped source plus targeted helpers, marked `regex` /
+  low certainty. Django `@api_view` decorators and the Python symbol graph
+  (`graph/python-symbols.ts`, `graph/python-module.ts`) use the tree-sitter
+  Python grammar.
+- **Prisma, SQL and OpenAPI:** dedicated parsers.
+- **Gateway configuration** (`extract/gateway/`): small YAML, TOML and nginx
+  parsers of its own.
+
+### Syntax trees (`parse/`)
+
+`parse/tree-sitter.ts` loads tree-sitter grammars compiled to WebAssembly
+through `web-tree-sitter`. The grammars (Java, Kotlin, Go, Ruby, PHP, C#,
+Python) are vendored in `packages/docgen/grammars/`. `MANIFEST.json` pins each
+one to its upstream package version, SHA-256 and licence, and
+`scripts/vendor-grammars.mjs --check` verifies them in CI. There is no native
+addon and nothing to compile at install time.
+
+- `withTree(id, text, fn)` parses, lets `fn` copy plain data out, and frees the
+  tree. A `Node` never escapes, because nodes live in WebAssembly memory and
+  die with the tree. `loadGrammar(id)` plus `withTreeSync` serve synchronous
+  loops.
+- tree-sitter recovers from errors. Readers read what parsed and call
+  `syntaxErrorGap` once per file, so code lost in an ERROR region becomes a
+  `source-syntax-error` gap.
+- Readers pre-filter files with a cheap substring test before parsing, and
+  parse each file once.
 
 ### Evidence graph (`graph/`)
 
@@ -165,8 +199,9 @@ There are two independent comparisons:
 
 ## Invariants the code relies on
 
-- The static lane makes no network calls and executes no analyzed code. The
-  one exception is a JS/TS config file (see above).
+- The static lane makes no network calls and executes no analyzed code,
+  including the config file, unless the operator passes `--allow-config-exec`
+  (see above).
 - Output is byte-deterministic for the same input, with LF line endings
   everywhere and stable sorting (`util/sort.ts`).
 - Generated paths are repository-relative and validated against traversal and
@@ -174,7 +209,9 @@ There are two independent comparisons:
 - Configuration values from `.env` files are never read into output, only
   names. Code defaults for secret-shaped names are not recorded.
 - An unrecognised or unreadable construct becomes a `Gap` with a file and line,
-  not silence.
+  not silence. The syntax-tree readers also audit call shapes that look like
+  registrations they could not follow (for example `go-route-group-unresolved`,
+  `aspnet-route-receiver-unresolved`).
 
 ## Size
 

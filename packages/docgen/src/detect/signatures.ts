@@ -19,7 +19,9 @@ export type TechCategory =
   | 'job-runner'
   | 'orm'
   | 'datastore'
-  | 'runtime';
+  | 'runtime'
+  /** API gateways and reverse proxies whose committed config the endpoints extractor reads. */
+  | 'gateway';
 
 export interface TechSignature {
   readonly id: string;
@@ -144,8 +146,14 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     name: 'gorilla/mux',
     category: 'web-framework',
     dependencies: ['github.com/gorilla/mux'],
-    covers: [],
-    unsupportedNote: 'Routes are not extracted.',
+    covers: ['endpoints'],
+  },
+  {
+    id: 'httprouter',
+    name: 'httprouter',
+    category: 'web-framework',
+    dependencies: ['github.com/julienschmidt/httprouter'],
+    covers: ['endpoints'],
   },
   {
     id: 'rails',
@@ -363,6 +371,38 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     covers: ['endpoints'],
   },
   {
+    id: 'grpc',
+    name: 'gRPC',
+    category: 'api-framework',
+    dependencies: [
+      '@grpc/grpc-js', 'grpc', 'grpcio', 'grpcio-tools', 'google.golang.org/grpc', 'io.grpc:grpc-stub', 'grpc-stub',
+      'io.grpc:grpc-kotlin-stub', 'net.devh:grpc-server-spring-boot-starter', 'Grpc.AspNetCore',
+    ],
+    files: ['**/*.proto'],
+    covers: ['endpoints'],
+  },
+  {
+    id: 'socket.io',
+    name: 'socket.io',
+    category: 'api-framework',
+    dependencies: ['socket.io', '@nestjs/platform-socket.io', 'python-socketio', 'flask-socketio'],
+    covers: ['endpoints'],
+  },
+  {
+    id: 'websocket',
+    name: 'WebSocket servers (ws, NestJS gateways, @fastify/websocket, uWebSockets.js)',
+    category: 'api-framework',
+    dependencies: ['ws', '@nestjs/websockets', '@nestjs/platform-ws', '@fastify/websocket', 'uWebSockets.js'],
+    covers: ['endpoints'],
+  },
+  {
+    id: 'django-channels',
+    name: 'Django Channels',
+    category: 'api-framework',
+    dependencies: ['channels'],
+    covers: ['endpoints'],
+  },
+  {
     id: 'python-web-other',
     name: 'Starlette / Litestar / Sanic / aiohttp / Tornado',
     category: 'web-framework',
@@ -399,6 +439,20 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     name: 'Sinatra',
     category: 'web-framework',
     dependencies: ['sinatra'],
+    covers: ['endpoints'],
+  },
+  {
+    id: 'grape',
+    name: 'Grape',
+    category: 'web-framework',
+    dependencies: ['grape'],
+    covers: ['endpoints'],
+  },
+  {
+    id: 'hanami',
+    name: 'Hanami',
+    category: 'web-framework',
+    dependencies: ['hanami', 'hanami-router'],
     covers: [],
     unsupportedNote: 'Routes are not extracted.',
   },
@@ -407,24 +461,32 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     name: 'Symfony',
     category: 'web-framework',
     dependencies: ['symfony/framework-bundle'],
-    covers: [],
-    unsupportedNote: 'Routes, Doctrine entities, and commands are not extracted.',
+    covers: ['endpoints', 'schema', 'jobs'],
+    unsupportedNote: 'Console commands are not extracted; Doctrine XML and YAML mapping files are reported, not read.',
   },
   {
     id: 'quarkus',
     name: 'Quarkus / Micronaut',
     category: 'web-framework',
-    dependencies: ['quarkus-resteasy', 'quarkus-rest', 'quarkus-resteasy-reactive', 'micronaut-http-server-netty'],
-    covers: [],
-    unsupportedNote: 'Resources and entities are not extracted.',
+    dependencies: [
+      'quarkus-resteasy', 'quarkus-rest', 'quarkus-resteasy-reactive', 'quarkus-rest-jackson', 'quarkus-resteasy-jackson',
+      'quarkus-resteasy-reactive-jackson', 'micronaut-http-server-netty', 'micronaut-http-server',
+    ],
+    covers: ['endpoints'],
+  },
+  {
+    id: 'jax-rs',
+    name: 'JAX-RS (Jersey, RESTEasy)',
+    category: 'web-framework',
+    dependencies: ['jersey-server', 'jersey-container-servlet', 'resteasy-core', 'resteasy-jaxrs', 'jakarta.ws.rs-api', 'javax.ws.rs-api'],
+    covers: ['endpoints'],
   },
   {
     id: 'ktor',
     name: 'Ktor',
     category: 'web-framework',
-    dependencies: ['io.ktor:ktor-server-core', 'ktor-server-core'],
-    covers: [],
-    unsupportedNote: 'Routes are not extracted.',
+    dependencies: ['io.ktor:ktor-server-core', 'ktor-server-core', 'io.ktor:ktor-server-core-jvm', 'ktor-server-core-jvm', 'ktor-server-netty', 'ktor-server-netty-jvm'],
+    covers: ['endpoints'],
   },
 
   // ── datastores ────────────────────────────────────────────────────────────
@@ -507,6 +569,8 @@ export const SIGNATURE_ECOSYSTEM: Readonly<Record<string, Ecosystem>> = Object.f
   hono: 'npm',
   hapi: 'npm',
   trpc: 'npm',
+  websocket: 'npm',
+  'django-channels': 'python',
   fastapi: 'python',
   flask: 'python',
   django: 'python',
@@ -524,12 +588,16 @@ export const SIGNATURE_ECOSYSTEM: Readonly<Record<string, Ecosystem>> = Object.f
   fiber: 'go',
   chi: 'go',
   'gorilla-mux': 'go',
+  httprouter: 'go',
   gorm: 'go',
   sinatra: 'ruby',
+  grape: 'ruby',
+  hanami: 'ruby',
   laravel: 'php',
   symfony: 'php',
   'spring-boot': 'jvm',
   quarkus: 'jvm',
+  'jax-rs': 'jvm',
   ktor: 'jvm',
   'rust-web': 'rust',
   'rust-orm': 'rust',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractSpringJobs, parseSpringJobs } from '../src/extract/jobs/spring-jobs.js';
+import { loadJvmGrammars } from '../src/extract/jvm-tree.js';
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'spring-app');
 
@@ -44,6 +45,8 @@ public class ReportJobs {
 }
 `;
 
+// parseSpringJobs reads the syntax tree synchronously, so the grammars are loaded first.
+await loadJvmGrammars();
 const parsed = parseSpringJobs('src/main/java/com/example/jobs/ReportJobs.java', SOURCE);
 const byName = (name: string) => parsed.entries.find((entry) => entry.name === name);
 

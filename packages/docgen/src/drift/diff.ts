@@ -1,4 +1,5 @@
 import { compareStrings } from '../util/sort.js';
+import { compareShapes } from './shape-diff.js';
 import type {
   ColumnFacts,
   ConfigFacts,
@@ -26,7 +27,7 @@ import type {
 export type ChangeImpact = 'breaking' | 'security' | 'additive' | 'info';
 export const CHANGE_IMPACTS: readonly ChangeImpact[] = ['breaking', 'security', 'additive', 'info'];
 
-export type ChangeCategory = 'endpoint' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage';
+export type ChangeCategory = 'endpoint' | 'shape' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage';
 
 export interface SemanticChange {
   readonly category: ChangeCategory;
@@ -39,6 +40,13 @@ export interface SemanticChange {
   readonly impact: ChangeImpact;
   /** One sentence a reviewer can read without the JSON. */
   readonly message: string;
+  /** Shape changes only: the shape's key in the snapshot's `shapes` section. */
+  readonly shape?: string;
+  /**
+   * Shape changes only: every endpoint that uses the shape, directly or through
+   * another shape, sorted. A change is reported once per shape, not per endpoint.
+   */
+  readonly endpoints?: readonly string[];
 }
 
 export interface SnapshotComparison {
@@ -68,10 +76,13 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotCompar
   };
 
   section<EndpointFacts>('endpoints', (a, b) => keyedDiff(a, b, {
-    added: (key) => push(changes, 'endpoint', 'added', key, 'additive', `Endpoint ${key} was added.`),
-    removed: (key) => push(changes, 'endpoint', 'removed', key, 'breaking', `Endpoint ${key} was removed.`),
+    added: (key, value) => push(changes, 'endpoint', 'added', key, 'additive', `${endpointNoun(value)} ${key} was added.`),
+    removed: (key, value) => push(changes, 'endpoint', 'removed', key, 'breaking', `${endpointNoun(value)} ${key} was removed.`),
     changed: (key, x, y) => compareEndpoint(changes, key, x, y),
   }));
+  // Field-level shape rules (shape-diff.ts). A baseline without a `shapes`
+  // section was written before shapes were recorded: nothing to compare.
+  for (const change of compareShapes(before, after)) changes.push({ category: 'shape', ...change });
   section<RouteFacts>('routes', (a, b) => keyedDiff(a, b, {
     added: (key) => push(changes, 'route', 'added', key, 'additive', `Route ${key} was added.`),
     removed: (key) => push(changes, 'route', 'removed', key, 'breaking', `Route ${key} was removed.`),
@@ -189,22 +200,85 @@ function compareGuards(
   }
 }
 
+/**
+ * What kind of endpoint a snapshot entry is, for messages: removing a gRPC
+ * method or a realtime event breaks callers just as removing a route does,
+ * but a reviewer should see which it was.
+ */
+const NON_HTTP_METHODS: ReadonlySet<string> = new Set(['RPC', 'WS', 'EVENT']);
+
+function endpointNoun(facts: EndpointFacts): string {
+  if (facts.method === 'RPC') return 'gRPC method';
+  if (facts.method === 'WS') return 'Realtime connection';
+  if (facts.method === 'EVENT') return 'Realtime event';
+  return 'Endpoint';
+}
+
+/**
+ * Protocol and streaming mode. A client generated for a unary call cannot call
+ * a streaming one (and the reverse), and a socket.io client cannot talk to a
+ * plain WebSocket server, so either change is breaking.
+ */
+function compareProtocol(out: SemanticChange[], key: string, before: EndpointFacts, after: EndpointFacts): void {
+  // An RPC, WS or EVENT entry is never plain HTTP. With no protocol recorded the
+  // baseline was written by a docgen that did not record protocol or streaming
+  // yet, so there is nothing to compare against.
+  if (before.protocol === undefined && NON_HTTP_METHODS.has(before.method)) return;
+  if (before.protocol !== after.protocol) {
+    push(out, 'endpoint', 'changed', key, 'breaking',
+      `${key} is now served over ${after.protocol ?? 'HTTP'} instead of ${before.protocol ?? 'HTTP'}.`,
+      { field: 'protocol', before: before.protocol ?? 'http', after: after.protocol ?? 'http' });
+  }
+  if (before.streaming !== after.streaming) {
+    push(out, 'endpoint', 'changed', key, 'breaking',
+      `${key} streaming changed from ${before.streaming ?? 'unary'} to ${after.streaming ?? 'unary'}; clients built for the old mode cannot call it.`,
+      { field: 'streaming', before: before.streaming ?? 'unary', after: after.streaming ?? 'unary' });
+  }
+}
+
+/**
+ * True when one shape name is the other with a package qualifier added or
+ * dropped (`HelloRequest` and `greet.HelloRequest`): the same message, named
+ * from the .proto contract instead of the generated class. Not a contract change.
+ */
+function protobufRequalified(before: string | undefined, after: string | undefined): boolean {
+  if (before === undefined || after === undefined) return false;
+  return after.endsWith(`.${before}`) || before.endsWith(`.${after}`);
+}
+
 function compareEndpoint(out: SemanticChange[], key: string, before: EndpointFacts, after: EndpointFacts): void {
   compareGuards(out, 'endpoint', key, before.guards, after.guards);
+  compareProtocol(out, key, before, after);
   if (before.params.join('\0') !== after.params.join('\0')) {
     push(out, 'endpoint', 'changed', key, 'breaking', `${key} path parameters changed from ${list(before.params)} to ${list(after.params)}.`,
       { field: 'params', before: list(before.params), after: list(after.params) });
   }
   for (const field of ['request', 'response'] as const) {
     if (before[field] === after[field]) continue;
-    push(out, 'endpoint', 'changed', key, 'breaking',
-      `${key} ${field} shape changed from ${before[field] ?? '(undeclared)'} to ${after[field] ?? '(undeclared)'}.`,
+    // A shape that becomes visible, or stops being visible, says what docgen can
+    // read, not that the contract changed: a newer reader names the DTO it could
+    // not see before. Only one named shape replacing another is a contract change.
+    const visibilityOnly = before[field] === undefined || after[field] === undefined;
+    const requalified = protobufRequalified(before[field], after[field]);
+    push(out, 'endpoint', 'changed', key, visibilityOnly || requalified ? 'info' : 'breaking',
+      before[field] === undefined
+        ? `${key} ${field} shape is now known: ${after[field]}.`
+        : after[field] === undefined
+          ? `${key} ${field} shape ${before[field]} can no longer be read statically.`
+          : requalified
+            ? `${key} ${field} shape ${before[field]} is now named by its full name ${after[field]}.`
+            : `${key} ${field} shape changed from ${before[field]} to ${after[field]}.`,
       { field, before: before[field] ?? '', after: after[field] ?? '' });
   }
   if (before.resolved !== after.resolved) {
     push(out, 'endpoint', 'changed', key, 'info',
       after.resolved ? `${key} now has a statically resolved mount path.` : `${key} mount path can no longer be resolved statically.`,
       { field: 'resolved', before: String(before.resolved), after: String(after.resolved) });
+  }
+  if ((before.specExcluded === true) !== (after.specExcluded === true)) {
+    push(out, 'endpoint', 'changed', key, 'info',
+      after.specExcluded === true ? `${key} is now hidden from the generated API spec.` : `${key} is now included in the generated API spec.`,
+      { field: 'specExcluded', before: String(before.specExcluded === true), after: String(after.specExcluded === true) });
   }
   if (before.file !== after.file) {
     push(out, 'endpoint', 'changed', key, 'info', `${key} handler moved from ${before.file} to ${after.file}.`,

@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';
 import type { ConfigEntry, ConfigResult } from '../../types/entries.js';
@@ -11,6 +10,7 @@ import { ALWAYS_EXCLUDE } from '../../config/schema.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { isSecretLikeName } from '../../privacy/redact.js';
 import { isPlainlyBenignDefault } from '../../privacy/benign.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Environment variables and feature flags.
@@ -49,7 +49,7 @@ export const configExtractor: Extractor<ConfigEntry> = {
     for (const relative of sourceFiles) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }
@@ -77,7 +77,7 @@ export const configExtractor: Extractor<ConfigEntry> = {
     for (const relative of pythonFiles) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }
@@ -113,7 +113,7 @@ export const configExtractor: Extractor<ConfigEntry> = {
     for (const relative of envFiles) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }

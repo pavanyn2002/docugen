@@ -91,13 +91,21 @@ export interface GraphWriteResult {
   readonly sha256: string;
 }
 
-/** Keep the default rebuildable cache out of commits without editing a repo's root ignore file. */
+/** Contents of the cache's own ignore file. */
+export const CACHE_GITIGNORE = '# Created by docgen: a rebuildable local cache.\n*\n';
+
+/**
+ * Keep the default rebuildable cache out of commits without editing a repo's
+ * root ignore file. The ignore file ignores itself too, so the directory never
+ * shows in `git status`: extract, sync and check all write the cache, and a CI
+ * job that requires a clean tree after `docgen check` must still pass.
+ */
 export async function ensureDefaultGraphCacheIgnored(root: string): Promise<boolean> {
   const directory = path.join(root, path.dirname(DEFAULT_GRAPH_INDEX));
   const file = path.join(directory, '.gitignore');
   await fs.mkdir(directory, { recursive: true });
   try {
-    await fs.writeFile(file, '*\n!.gitignore\n', { encoding: 'utf8', flag: 'wx' });
+    await fs.writeFile(file, CACHE_GITIGNORE, { encoding: 'utf8', flag: 'wx' });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;

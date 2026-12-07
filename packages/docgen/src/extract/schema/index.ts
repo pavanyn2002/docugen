@@ -10,12 +10,14 @@ import { typeormProvider, sequelizeProvider } from './decorated-orm.js';
 import { pythonModelsProvider } from './python-models.js';
 import { jpaProvider } from './jpa.js';
 import { gormProvider } from './gorm.js';
+import { entProvider } from './ent.js';
 import { drizzleGeneratedMigrationGlobs, drizzleProvider } from './drizzle.js';
 import { knexProvider } from './knex.js';
 import { mikroOrmProvider } from './mikro-orm.js';
 import { railsSchemaProvider, railsStructureSqlGlobs } from './rails-schema.js';
 import { laravelMigrationsProvider } from './laravel-migrations.js';
 import { efCoreProvider } from './efcore.js';
+import { doctrineProvider } from './doctrine.js';
 import type { SchemaProvider } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
@@ -44,8 +46,10 @@ const PROVIDERS: readonly SchemaProvider[] = Object.freeze([
   pythonModelsProvider,
   jpaProvider,
   gormProvider,
+  entProvider,
   laravelMigrationsProvider,
   efCoreProvider,
+  doctrineProvider,
 ]);
 
 export const schemaExtractor: Extractor<SchemaEntry> = {
@@ -109,7 +113,7 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
             'no-schema-source-detected',
             'No Prisma schema, Mongoose model, SQL migration, TypeORM entity, Sequelize model, ' +
               'Drizzle table, Knex migration, MikroORM entity, Python model, JPA entity, GORM struct, Rails schema, ' +
-              'Laravel migration, or EF Core DbContext was found.',
+              'Laravel migration, Doctrine entity, or EF Core DbContext was found.',
           ),
         ],
         Date.now() - startedAt,

@@ -1,13 +1,7 @@
-import path from 'node:path';
-import {
-  goStringLiteral,
-  maskGoStrings,
-  matchingClose,
-  readGoImports,
-  resolveGoImportDir,
-  splitGoArgs,
-  stripGoComments,
-} from '../go-source.js';
+import { withTreeSync } from '../../parse/tree-sitter.js';
+import { dottedName, expression, goFileModel } from './go-syntax.js';
+import type { GoExpr, GoFileModel } from './go-syntax.js';
+import { GoDirResolver, goDirOf, importAliases } from './go-packages.js';
 
 /**
  * Package-level string constants, so a route path written with a name resolves.
@@ -21,6 +15,9 @@ import {
  * run time. The one exception is a package-level `var X = []string{...}`, the
  * usual way to name the method list handed to Gin's `Match`, which is read only
  * where a method list is expected.
+ *
+ * Expressions are syntax trees (see go-syntax.ts), so a `+` inside a string, a
+ * comment between operands or a parenthesised sub-expression cannot mislead.
  */
 
 export interface GoConstantFile {
@@ -28,10 +25,10 @@ export interface GoConstantFile {
   /** Directory of the file, '' for the repo root. A Go package is a directory. */
   readonly dir: string;
   readonly imports: ReadonlyMap<string, string>;
-  /** Top-level `const Name = <expression>`, the expression as written. */
-  readonly constants: ReadonlyMap<string, string>;
-  /** Top-level `var Name = []string{a, b}`, each element as written. */
-  readonly stringSlices: ReadonlyMap<string, readonly string[]>;
+  /** Top-level `const Name = <expression>`. */
+  readonly constants: ReadonlyMap<string, GoExpr>;
+  /** Top-level `var Name = []string{a, b}`, each element. */
+  readonly stringSlices: ReadonlyMap<string, readonly GoExpr[]>;
 }
 
 /** What a scope needs to resolve a name: its package directory and its imports. */
@@ -47,6 +44,12 @@ export interface GoStringValue {
    * `conf.BaseUri`. Empty when the value is made only of literals and constants.
    */
   readonly helpers: readonly string[];
+}
+
+export interface GoEvaluateOptions {
+  readonly helpers: boolean;
+  /** A function-local string docgen proved, e.g. `prefix := "/api"` never reassigned. */
+  readonly local?: (name: string) => string | undefined;
 }
 
 /** `http.MethodGet` and friends, which live in the standard library and are never scanned. */
@@ -65,75 +68,69 @@ const NET_HTTP_METHODS: ReadonlyMap<string, string> = new Map([
 /** Conversions return their argument; they are not a helper worth a gap. */
 const CONVERSIONS: ReadonlySet<string> = new Set(['string']);
 const MAX_DEPTH = 16;
-const CONFLICT = '\u0000conflict';
 
-/** Read the top-level string constants and string-slice variables of one Go file. */
+/** The constants and string-slice variables of an already-built file model. */
+export function goConstantsOf(model: GoFileModel, imports: ReadonlyMap<string, string> = importAliases(model.imports)): GoConstantFile {
+  const stringSlices = new Map<string, readonly GoExpr[]>();
+  for (const item of model.packageVars) {
+    const value = item.value;
+    if (value?.kind !== 'composite' || value.type !== '[]string') continue;
+    if (item.type !== undefined && item.type !== '[]string') continue;
+    stringSlices.set(
+      item.name,
+      value.elements.map((element) => element.value),
+    );
+  }
+  return { file: model.file, dir: goDirOf(model.file), imports, constants: model.constants, stringSlices };
+}
+
+/**
+ * Read the top-level string constants and string-slice variables of one Go
+ * file. The Go grammar must be loaded (`await loadGrammar('go')`).
+ */
 export function readGoConstants(file: string, rawContents: string): GoConstantFile {
-  const stripped = stripGoComments(rawContents);
-  const masked = maskGoStrings(stripped);
-  const constants = new Map<string, string>();
-  const stringSlices = new Map<string, readonly string[]>();
-  const dir = path.posix.dirname(file);
+  return withTreeSync('go', rawContents, (root) => goConstantsOf(goFileModel(file, root)));
+}
 
-  // A spec line inside a `const ( ... )` block, or the rest of a `const X = ...`
-  // line. An expression continued on the next line (ending in `+`) is skipped.
-  const spec = /^[ \t]*([A-Za-z_]\w*)(?:[ \t]+[\w.*[\]]+)?[ \t]*=[ \t]*(\S.*?)[ \t]*$/;
-  const add = (line: string): void => {
-    const match = spec.exec(line);
-    if (match === null || /\+$/.test(match[2] as string)) return;
-    constants.set(match[1] as string, match[2] as string);
-  };
-  for (const match of masked.matchAll(/^const[ \t]*\(/gm)) {
-    const open = match.index + match[0].length - 1;
-    const close = matchingClose(masked, open);
-    if (close === -1) continue;
-    for (const line of stripped.slice(open + 1, close).split('\n')) add(line);
-  }
-  for (const match of masked.matchAll(/^const[ \t]+(?=[A-Za-z_])[^\n]*/gm)) {
-    add(stripped.slice(match.index + 'const'.length, match.index + match[0].length));
-  }
+/** Parse a standalone Go expression, e.g. `"/a" + b`. The Go grammar must be loaded. */
+export function parseGoExpression(text: string): GoExpr | undefined {
+  return withTreeSync('go', `package p\nvar _ = ${text}\n`, (root) => {
+    const spec = root.descendantsOfType('var_spec')[0];
+    const value = spec?.childForFieldName('value');
+    const first = value?.namedChildren[0];
+    return first === null || first === undefined ? undefined : expression(first);
+  });
+}
 
-  for (const match of masked.matchAll(/^var[ \t]+([A-Za-z_]\w*)(?:[ \t]+\[\][ \t]*string)?[ \t]*=[ \t]*\[\][ \t]*string[ \t]*\{/gm)) {
-    const open = match.index + match[0].length - 1;
-    const close = matchingClose(masked, open);
-    if (close === -1) continue;
-    const elements = splitGoArgs(masked, open + 1, close).map((span) => stripped.slice(span.start, span.end).trim());
-    stringSlices.set(match[1] as string, elements);
-  }
-
-  return { file, dir: dir === '.' ? '' : dir, imports: readGoImports(stripped), constants, stringSlices };
+interface Entry<T> {
+  readonly value: T;
+  readonly scope: GoConstantFile;
 }
 
 /** Every string constant in the repository, resolvable from any file. */
 export class GoConstantTable {
-  private readonly constants = new Map<string, { expression: string; scope: GoConstantFile }>();
-  private readonly slices = new Map<string, { elements: readonly string[]; scope: GoConstantFile }>();
-  private readonly dirs: readonly string[];
+  private readonly constants = new Map<string, Entry<GoExpr> | 'conflict'>();
+  private readonly slices = new Map<string, Entry<readonly GoExpr[]> | 'conflict'>();
+  private readonly resolver: GoDirResolver;
 
   constructor(files: readonly GoConstantFile[]) {
     const dirs = new Set<string>();
-    const ambiguousSlices = new Set<string>();
     for (const file of files) {
       dirs.add(file.dir);
-      for (const [name, expression] of file.constants) {
+      for (const [name, expr] of file.constants) {
         const key = `${file.dir}\u0000${name}`;
         const existing = this.constants.get(key);
         // The same name in two files of one package is a build-tag variant
         // (`config_linux.go`, `config_windows.go`); unless they agree, neither is used.
-        if (existing !== undefined && existing.expression !== expression) {
-          this.constants.set(key, { expression: CONFLICT, scope: file });
-        } else if (existing === undefined) this.constants.set(key, { expression, scope: file });
+        if (existing === undefined) this.constants.set(key, { value: expr, scope: file });
+        else if (existing === 'conflict' || existing.value.text !== expr.text) this.constants.set(key, 'conflict');
       }
       for (const [name, elements] of file.stringSlices) {
         const key = `${file.dir}\u0000${name}`;
-        if (ambiguousSlices.has(key)) continue;
-        if (this.slices.has(key)) {
-          this.slices.delete(key);
-          ambiguousSlices.add(key);
-        } else this.slices.set(key, { elements, scope: file });
+        this.slices.set(key, this.slices.has(key) ? 'conflict' : { value: elements, scope: file });
       }
     }
-    this.dirs = [...dirs];
+    this.resolver = new GoDirResolver(dirs);
   }
 
   /**
@@ -141,123 +138,148 @@ export class GoConstantTable {
    * `pkg.Name`), `+` concatenations of those and, with `helpers`, a call with
    * exactly one argument that itself resolves — read as returning it.
    */
-  evaluate(expression: string, scope: GoConstantScope, options: { helpers: boolean }): GoStringValue | undefined {
-    return this.evaluateIn(expression, scope, options.helpers, new Set(), 0);
+  evaluate(expression: GoExpr | string, scope: GoConstantScope, options: GoEvaluateOptions): GoStringValue | undefined {
+    const expr = typeof expression === 'string' ? parseGoExpression(expression) : expression;
+    return expr === undefined ? undefined : this.evaluateIn(expr, scope, options, new Set(), 0);
   }
 
   /** The elements of a `[]string{...}` literal or a package variable holding one. */
-  evaluateStringSlice(expression: string, scope: GoConstantScope): readonly string[] | undefined {
-    const trimmed = expression.trim();
-    let elements: readonly string[];
+  evaluateStringSlice(expression: GoExpr | string, scope: GoConstantScope): readonly string[] | undefined {
+    const expr = typeof expression === 'string' ? parseGoExpression(expression) : expression;
+    if (expr === undefined) return undefined;
+    let elements: readonly GoExpr[];
     let elementScope: GoConstantScope = scope;
-    const literal = /^\[\]\s*string\s*\{([\s\S]*)\}$/.exec(trimmed);
-    if (literal !== null) {
-      const inner = literal[1] as string;
-      const masked = maskGoStrings(inner);
-      elements = splitGoArgs(masked, 0, masked.length).map((span) => inner.slice(span.start, span.end).trim());
+    if (expr.kind === 'composite' && expr.type === '[]string') {
+      elements = expr.elements.map((element) => element.value);
     } else {
-      const named = this.lookup(trimmed, scope, this.slices);
+      const named = this.lookup(expr, scope, this.slices);
       if (named === undefined) return undefined;
-      elements = named.elements;
+      elements = named.value;
       elementScope = named.scope;
     }
     const values: string[] = [];
     for (const element of elements) {
-      const value = this.evaluateIn(element, elementScope, false, new Set(), 0);
+      const value = this.evaluateIn(element, elementScope, { helpers: false }, new Set(), 0);
       if (value === undefined) return undefined;
       values.push(value.value);
     }
     return values;
   }
 
-  private lookup<T>(name: string, scope: GoConstantScope, table: ReadonlyMap<string, T>): T | undefined {
-    const bare = /^([A-Za-z_]\w*)$/.exec(name);
-    if (bare !== null) return table.get(`${scope.dir}\u0000${bare[1] as string}`);
-    const qualified = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(name);
-    if (qualified === null) return undefined;
-    const importPath = scope.imports.get(qualified[1] as string);
-    const dir = importPath === undefined ? undefined : resolveGoImportDir(importPath, this.dirs);
-    return dir === undefined ? undefined : table.get(`${dir}\u0000${qualified[2] as string}`);
+  /** The directory a package qualifier names in this scope, if it is in the repository. */
+  dirOf(alias: string, scope: GoConstantScope): string | undefined {
+    const importPath = scope.imports.get(alias);
+    return importPath === undefined ? undefined : this.resolver.resolve(importPath);
+  }
+
+  private lookup<T>(expr: GoExpr, scope: GoConstantScope, table: ReadonlyMap<string, Entry<T> | 'conflict'>): Entry<T> | undefined {
+    let key: string | undefined;
+    if (expr.kind === 'ident') key = `${scope.dir}\u0000${expr.name}`;
+    else if (expr.kind === 'selector' && expr.operand.kind === 'ident') {
+      const dir = this.dirOf(expr.operand.name, scope);
+      if (dir !== undefined) key = `${dir}\u0000${expr.field}`;
+    }
+    const found = key === undefined ? undefined : table.get(key);
+    return found === 'conflict' ? undefined : found;
   }
 
   private evaluateIn(
-    expression: string,
+    expr: GoExpr,
     scope: GoConstantScope,
-    helpers: boolean,
+    options: GoEvaluateOptions,
     seen: ReadonlySet<string>,
     depth: number,
   ): GoStringValue | undefined {
     if (depth > MAX_DEPTH) return undefined;
-    let text = expression.trim();
-    let masked = maskGoStrings(text);
-    // `("/a" + b)`: parentheses that wrap the whole expression change nothing.
-    while (masked.startsWith('(') && matchingClose(masked, 0) === masked.length - 1) {
-      text = text.slice(1, -1).trim();
-      masked = maskGoStrings(text);
-    }
-
-    const parts = splitTopLevel(masked, '+');
-    if (parts.length > 1) {
-      let value = '';
-      const used: string[] = [];
-      for (const part of parts) {
-        const resolved = this.evaluateIn(text.slice(part.start, part.end), scope, helpers, seen, depth + 1);
-        if (resolved === undefined) return undefined;
-        value += resolved.value;
-        used.push(...resolved.helpers);
+    switch (expr.kind) {
+      case 'string':
+        return { value: expr.value, helpers: [] };
+      case 'binary': {
+        if (expr.operator !== '+') return undefined;
+        const left = this.evaluateIn(expr.left, scope, options, seen, depth + 1);
+        const right = left === undefined ? undefined : this.evaluateIn(expr.right, scope, options, seen, depth + 1);
+        if (left === undefined || right === undefined) return undefined;
+        return { value: left.value + right.value, helpers: [...left.helpers, ...right.helpers] };
       }
-      return { value, helpers: used };
+      case 'ident':
+      case 'selector': {
+        if (expr.kind === 'selector' && expr.operand.kind === 'ident' && scope.imports.get(expr.operand.name) === 'net/http') {
+          const method = NET_HTTP_METHODS.get(expr.field);
+          return method === undefined ? undefined : { value: method, helpers: [] };
+        }
+        if (expr.kind === 'ident') {
+          const local = options.local?.(expr.name);
+          if (local !== undefined) return { value: local, helpers: [] };
+        }
+        const constant = this.lookup(expr, scope, this.constants);
+        if (constant === undefined) return undefined;
+        const key = `${constant.scope.dir}\u0000${expr.kind === 'ident' ? expr.name : expr.field}`;
+        if (seen.has(key)) return undefined;
+        const resolved = this.evaluateIn(constant.value, constant.scope, { helpers: false }, new Set([...seen, key]), depth + 1);
+        return resolved === undefined ? undefined : { value: resolved.value, helpers: [] };
+      }
+      case 'call': {
+        const joined = this.pathJoin(expr, scope, options, seen, depth);
+        if (joined !== undefined) return joined === 'unresolved' ? undefined : joined;
+        // `conf.BaseUri(config.ApiUri)`: a call whose only argument is a known
+        // string. What the function does to it is not visible here, so it is
+        // read as returning it unchanged and the caller is told so.
+        const name = dottedName(expr.callee);
+        if (name === undefined || expr.args.length !== 1 || expr.spread) return undefined;
+        const isConversion = CONVERSIONS.has(name);
+        if (!options.helpers && !isConversion) return undefined;
+        const inner = this.evaluateIn(expr.args[0] as GoExpr, scope, options, seen, depth + 1);
+        if (inner === undefined) return undefined;
+        return { value: inner.value, helpers: isConversion ? inner.helpers : [name, ...inner.helpers] };
+      }
+      default:
+        return undefined;
     }
+  }
 
-    const literal = goStringLiteral(text);
-    if (literal !== undefined) return { value: literal, helpers: [] };
-
-    const qualified = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(text);
-    if (qualified !== null && scope.imports.get(qualified[1] as string) === 'net/http') {
-      const method = NET_HTTP_METHODS.get(qualified[2] as string);
-      return method === undefined ? undefined : { value: method, helpers: [] };
+  /**
+   * `path.Join(uriAdmin, "/lists")` from the standard library's `path`
+   * package: a pure function, so its result is computed exactly. Returns
+   * `undefined` when the call is not `path.Join`, `'unresolved'` when it is
+   * but an argument is not a known string.
+   */
+  private pathJoin(
+    expr: Extract<GoExpr, { kind: 'call' }>,
+    scope: GoConstantScope,
+    options: GoEvaluateOptions,
+    seen: ReadonlySet<string>,
+    depth: number,
+  ): GoStringValue | 'unresolved' | undefined {
+    const callee = expr.callee;
+    if (callee.kind !== 'selector' || callee.field !== 'Join' || callee.operand.kind !== 'ident') return undefined;
+    if (scope.imports.get(callee.operand.name) !== 'path') return undefined;
+    if (expr.spread) return 'unresolved';
+    const parts: GoStringValue[] = [];
+    for (const arg of expr.args) {
+      const value = this.evaluateIn(arg, scope, options, seen, depth + 1);
+      if (value === undefined) return 'unresolved';
+      parts.push(value);
     }
-    if (/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?$/.test(text)) {
-      const constant = this.lookup(text, scope, this.constants);
-      if (constant === undefined || constant.expression === CONFLICT) return undefined;
-      const key = `${constant.scope.dir}\u0000${text.split('.').pop() ?? ''}`;
-      if (seen.has(key)) return undefined;
-      const resolved = this.evaluateIn(constant.expression, constant.scope, false, new Set([...seen, key]), depth + 1);
-      return resolved === undefined ? undefined : { value: resolved.value, helpers: [] };
-    }
-
-    // `conf.BaseUri(config.ApiUri)`: a call whose only argument is a known
-    // string. What the function does to it is not visible here, so it is read
-    // as returning it unchanged and the caller is told so.
-    const call = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(/.exec(masked);
-    if (call === null) return undefined;
-    const open = call[0].length - 1;
-    if (matchingClose(masked, open) !== masked.length - 1) return undefined;
-    const args = splitGoArgs(masked, open + 1, masked.length - 1);
-    const name = call[1] as string;
-    const isConversion = CONVERSIONS.has(name);
-    if (args.length !== 1 || (!helpers && !isConversion)) return undefined;
-    const arg = args[0] as { start: number; end: number };
-    const inner = this.evaluateIn(text.slice(arg.start, arg.end), scope, helpers, seen, depth + 1);
-    if (inner === undefined) return undefined;
-    return { value: inner.value, helpers: isConversion ? inner.helpers : [name, ...inner.helpers] };
+    const nonEmpty = parts.map((part) => part.value).filter((part) => part !== '');
+    return { value: nonEmpty.length === 0 ? '' : cleanPath(nonEmpty.join('/')), helpers: parts.flatMap((part) => part.helpers) };
   }
 }
 
-/** Split masked text at a top-level operator character. */
-function splitTopLevel(masked: string, operator: string): readonly { start: number; end: number }[] {
-  const spans: { start: number; end: number }[] = [];
-  let depth = 0;
-  let from = 0;
-  for (let i = 0; i < masked.length; i += 1) {
-    const char = masked[i];
-    if (char === '(' || char === '{' || char === '[') depth += 1;
-    else if (char === ')' || char === '}' || char === ']') depth -= 1;
-    else if (char === operator && depth === 0) {
-      spans.push({ start: from, end: i });
-      from = i + 1;
+/** Go's `path.Clean`: collapse slashes, resolve `.` and `..`, drop a trailing slash. */
+export function cleanPath(value: string): string {
+  if (value === '') return '.';
+  const rooted = value.startsWith('/');
+  const out: string[] = [];
+  for (const segment of value.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
+      else if (!rooted) out.push('..');
+      continue;
     }
+    out.push(segment);
   }
-  spans.push({ start: from, end: masked.length });
-  return spans;
+  const joined = out.join('/');
+  if (rooted) return `/${joined}`;
+  return joined === '' ? '.' : joined;
 }

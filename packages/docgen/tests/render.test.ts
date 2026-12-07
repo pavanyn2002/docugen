@@ -251,7 +251,7 @@ describe('empty sections state why they are empty', () => {
     const files = renderAll(await runOn(path.join(FIXTURES, 'unsupported-stack')));
 
     expect(fileNamed(files, 'README.md')).toContain('This documentation is **incomplete**');
-    expect(fileNamed(files, 'README.md')).toContain('Sinatra');
+    expect(fileNamed(files, 'README.md')).toContain('Hanami');
   });
 
   it('never claims a route is public when guards are undetermined', async () => {

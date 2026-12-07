@@ -2,6 +2,479 @@
 
 All notable changes to Docugen are documented here.
 
+## 2.0.0 — 2026-12-07
+
+The Java, Kotlin, Go, Ruby, PHP and C# readers (endpoints, database schema and
+background jobs) are no longer pattern matchers. They read tree-sitter syntax
+trees, so their rows are `ast` with high certainty instead of `~heuristic`. A
+file that does not parse completely is reported, and whatever did parse is still
+read. Python endpoints, models and jobs are still read by pattern matching and
+stay `~heuristic`.
+
+Docgen also stops executing a repository's config file by default. Read
+[Upgrading to 2.0](docs/upgrading-to-2.md) before you upgrade a CI gate: the
+first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
+1.x snapshot lists many changes.
+
+### Breaking changes
+
+- **A `docgen.config.{ts,mts,mjs,js,cjs}` is no longer executed by default.**
+  It is read from its syntax tree (`src/config/static-config.ts`), and nothing
+  in it runs. The form almost every config uses still works unchanged: an
+  object literal, `defineConfig({...})`, `satisfies` / `as`, top-level `const`s
+  that hold literals, and spreads of them, as `export default` or
+  `module.exports =`. A config whose value needs code to compute (a function
+  call, an import, `process.env`, a template with expressions) is refused with
+  `config-exec-refused`. The message names the line. Three ways out: make the
+  value a plain literal, move the settings to `docgen.config.json`, or rerun with
+  `--allow-config-exec` (`DOCGEN_ALLOW_CONFIG_EXEC=1`) on a repository you
+  trust. `--no-config-exec` (`DOCGEN_NO_CONFIG_EXEC=1`) still forbids execution
+  and overrides the opt-in.
+- **Certainty changes for every Java, Kotlin, Go, Ruby, PHP and C# row.** Each
+  goes from `regex` / low to `ast` / high, and the `~heuristic` mark goes away.
+  `snapshot.json` records each endpoint's certainty, so `docgen check` reports
+  the pages and snapshot as stale until you run `docgen sync` once.
+- **Ids that change.**
+  - Quarkus `@Scheduled` jobs are `job:quarkus:<Class.method>`, with runtime
+    `quarkus-scheduler`. They were `job:spring:`. `docgen diff` shows each as
+    one job removed and one added.
+  - When a route gains a duplicate, its id is qualified with its application.
+    This happens when a newly read JAX-RS module also serves `GET /greeting`
+    in quarkus-quickstarts. `docgen diff` shows the old id as removed and the
+    qualified one as added.
+  - Routes that 1.x placed at the wrong path move to the path the framework
+    serves. They show as removed plus added. Examples: Rails `resources`
+    inside a `collection` block, canonical actions in `collection` / `member`
+    blocks, Discourse's 33 PATCH routes that `def patch(*) end` disables, and
+    photoprism's 169 routes now resolved under `/api/v1`.
+- **Guard labels that change text.** A label that gains detail is a different
+  string, so `docgen diff` reports the old label as lost (`security`) and the
+  new one as added (`breaking`). This covers an ASP.NET `[Authorize]` policy
+  label with the policy's requirements appended (jellyfin: 81 endpoints,
+  bitwarden: 460). It also covers guards that are listed for the first time:
+  Spring Security rules, Laravel controller middleware, Rails filters the
+  pattern reader dropped, Echo root middleware, Go handler wrappers and
+  gateway guards. Re-baseline the snapshot in the upgrade pull request.
+- **Programmatic API.** `HttpMethod` adds `'RPC'`, `'WS'` and `'EVENT'`.
+  `EndpointEntry` adds the optional `protocol`, `streaming` and `specExcluded`
+  fields, and `ShapeRef` adds the optional `fields` and `fieldsComplete`. Code
+  that switches over `HttpMethod` exhaustively needs the new cases.
+  `loadConfig` reads JS/TS configs statically, as described above.
+
+### Added
+
+- **Java and Kotlin endpoints from syntax trees.**
+  - Spring MVC and WebFlux controllers, with mappings inherited from base
+    classes and interfaces in the repository, constants and `${...}`
+    placeholders, and request and response shape names. `ResponseEntity`,
+    `Mono`, `CompletableFuture`, `Uni` and `HttpResponse` are unwrapped.
+  - New readers:
+    - Spring functional routes (`RouterFunctions`, the Kotlin `router { }` /
+      `coRouter { }` DSLs);
+    - JAX-RS resources (Jersey, RESTEasy, Quarkus), with `@ApplicationPath`
+      per module;
+    - Micronaut controllers;
+    - Ktor routing, with `authenticate("name") { }` as a guard, `Route.x()`
+      extension functions and typed `@Resource` routes.
+  - `@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@PermitAll`, `@DenyAll` and
+    Quarkus `@Authenticated` are shown as guards. `@FeignClient`,
+    `@HttpExchange`, `@RegisterRestClient` and Micronaut `@Client` interfaces
+    are not endpoints and are skipped.
+  - Stack detection lists Quarkus / Micronaut, Ktor and JAX-RS as read.
+- **Spring Security rules are applied to endpoints.**
+  - Sources: `SecurityFilterChain`, `SecurityWebFilterChain`,
+    `WebSecurityConfigurerAdapter`, the lambda, chained and Kotlin DSLs, and
+    helper methods a chain passes its `HttpSecurity` to.
+  - Rules are applied first-match, by Ant / PathPattern, with several chains
+    ordered by `securityMatcher` and `@Order`, and each becomes a label such as
+    `spring-security: hasRole('ADMIN')`.
+  - What is uncertain is written into the label:
+    - `(only GET /orders/42)` when a rule covers part of an endpoint;
+    - `(unless the rule at SecurityConfig.java:44 matches first)` when an
+      earlier rule cannot be evaluated;
+    - `[when @ConditionalOnProperty(...)]` for a conditional chain.
+  - In a multi-module build, a chain applies only to the modules that depend
+    on its module.
+- **Go endpoints from syntax trees, plus gorilla/mux and httprouter.**
+  - Gin, Echo, Fiber, chi and `net/http` (Go 1.22 method patterns included)
+    are read through the functions, methods and packages a router is passed
+    to. A router is proven by its constructor or its type.
+  - New: gorilla/mux (`Methods`, `PathPrefix(...).Subrouter()`, matchers as
+    request constraints, routers embedded in structs) and httprouter. Gin
+    `Static*` serves GET and HEAD. `path.Join` of known strings is computed:
+    listmonk's 52 admin pages were gaps.
+  - Handler wrappers (`auth(h)`) are listed as middleware. Request and
+    response shapes are named when the handler shows one type.
+  - A registration-shaped call on a receiver docgen cannot prove is a router
+    is a `go-route-group-unresolved` gap. It no longer disappears.
+  - **Router wrapper types.** A repository struct that holds one router in a
+    named field is read as a wrapper when its methods are proven, from their
+    own source, to forward to that router: prefix-stack groups
+    (`m.Group("/repos", func() {...}, reqToken())`), child groups, `Mount`,
+    `Any`, `Methods("GET, HEAD", ...)`, combos (`m.Combo("/x").Get(h).Post(h)`)
+    and `Use`-style methods. Files that only import the wrapper's package are
+    read too. A group method not proven to apply its middleware gives the new
+    gap `go-route-middleware-unproven`. Gitea: 7 → 1,634 endpoints and
+    1,027 → 7 Go gaps; against its generated Swagger document, API precision
+    0.94 and recall 0.96.
+- **Ruby endpoints from syntax trees, plus Grape and Sinatra.**
+  - Rails routes follow ActionDispatch's scoping rules: `shallow`, `concern`,
+    `with_options`, `constraints`, `draw`, loops over literal arrays and
+    hashes, and routes passed as procs. An engine in the repository is read
+    under its mount. A gem's engine or Rack app (`mount Sidekiq::Web =>
+    '/sidekiq'`) is one `ALL` route with a gap.
+  - Controller guards read `before_action` chains across files and concerns,
+    `prepend_*`, `skip_*`, lambda and block filters, Pundit, CanCanCan and
+    `http_basic_authenticate_with`.
+  - The request shape is named after the strong-parameters helper an action
+    calls (`user_params`).
+  - Grape APIs (`prefix`, `version`, `namespace`, `route_param`, `mount`,
+    `before` and auth helpers) and Sinatra applications (classic and modular,
+    `namespace`, `before` filters, `config.ru` maps) are read, including
+    when Rails or `config.ru` mounts them. Hanami is recognised and reported
+    as not read.
+- **PHP: Laravel from syntax trees, and Symfony.**
+  - Laravel routes keep everything 1.x read and add the following:
+    `withRouting(using:)` and other static calls into the application's
+    route methods (koel: 217 mount paths resolved), `loadRoutesFrom`,
+    `singleton`, `shallow()`, and the `/up` and `/broadcasting/auth` routes
+    the framework registers.
+  - Controller middleware becomes guards: constructor `middleware()`,
+    `HasMiddleware`, `#[Middleware]` and `authorizeResource()`.
+  - `FormRequest` type hints name the request shape, and a returned
+    `JsonResource` names the response shape.
+  - Symfony routes come from what the route configuration loads: YAML, XML
+    and PHP route files and the `#[Route]` / `@Route` attributes of the
+    controllers they import.
+  - Symfony guards come from `#[IsGranted]` / `#[Security]`, an unconditional
+    `denyAccessUnlessGranted()`, and the firewall and first matching
+    `access_control` rule of `security.yaml`. `#[MapRequestPayload]` names the
+    request shape.
+- **ASP.NET Core endpoints from syntax trees.**
+  - Conventional MVC routes (`MapControllerRoute`,
+    `MapDefaultControllerRoute`, areas) are expanded for controllers without
+    route attributes.
+  - Route groups, registrars across files, constants, `nameof`, base classes
+    and `#if` regions are followed.
+  - An authorization policy's requirements are appended to its label, such as
+    `Authorize(Policy = "admin") [RequireRole Admin]`. The fallback policy and
+    `MapControllers().RequireAuthorization()` are applied too.
+  - Routes of API-versioned groups are request-constrained, so v1 and v2 of a
+    path are not duplicates.
+  - Shapes are read from nested generics, `Results<...>`, `TypedResults`,
+    `ProducesResponseType`, `Produces<T>` / `Accepts<T>` and implicit bodies.
+- **Persistent connections and RPC as endpoints.** New methods `WS`, `EVENT`
+  and `RPC`, with a `protocol` field:
+  - ASP.NET SignalR hubs: `MapHub<T>` is a `WS` row and each public hub method
+    is an `EVENT` at `/hub#Method`.
+  - ASP.NET gRPC services: `MapGrpcService<T>` gives one `RPC` per method at
+    `/<package>.<Service>/<Method>`, with `streaming`, reconciled with the
+    `.proto` contract (see Changed). grpc-dotnet: 5 → 128 endpoints.
+  - Go WebSocket upgrades (gorilla/websocket, nhooyr / coder, Fiber, x/net) in
+    the handler's own body.
+  - Spring STOMP `@MessageMapping` / `@SubscribeMapping` (`EVENT`, protocol
+    `stomp`), `addEndpoint`, `addHandler` and `@ServerEndpoint` (`WS`), and
+    Ktor `webSocket`.
+  - Rails ActionCable: the mount is a `WS` row and each public channel action
+    is an `EVENT` at `<mount>#Channel.action`. `reject_unauthorized_connection`
+    and `reject` are shown as guards.
+- **gRPC contracts and servers in every language.**
+  - **`.proto` files** (proto2, proto3, editions) are read by a hand-written
+    parser. Each rpc is an `RPC` endpoint at `/<package>.<Service>/<Method>`
+    with `streaming` (`client`, `server`, `bidi`) and request and response
+    shapes of kind `protobuf` with their fields: `optional` and oneof fields
+    are optional, `repeated` and map fields are lists.
+  - **`google.api.http` transcoding** gives plain HTTP endpoints (get, put,
+    post, delete, patch, `custom`, `additional_bindings` in both forms). The
+    path template is kept verbatim (`/v1/{name=people/*}`).
+  - **Server registrations** tie each service to its handlers and
+    interceptors: Go `Register<X>Server` / `RegisterService` with
+    `grpc.NewServer` interceptors; grpc-js `addService`; NestJS
+    `@GrpcMethod` / `@GrpcStreamMethod` with `@UseGuards`; Python
+    `add_<X>Servicer_to_server` with `grpc.server(interceptors=...)`;
+    Java / Kotlin `<X>ImplBase` subclasses with `@GrpcService`.
+  - **Every declared rpc is listed.** One with no implementation is shown as
+    _declared only_, with `grpc-service-not-implemented`,
+    `grpc-method-not-implemented` or, for a contracts-only repository,
+    `grpc-contract-only`.
+  - Vendored, test and Google include `.proto` files are parsed so messages
+    resolve, but their services are listed only when the repository
+    implements them.
+  - Servers are looked for only when the repository has a `.proto` file or a
+    manifest declares a gRPC library.
+  - Measured on grpc-ecosystem/grpc-gateway: 121 of 121 rpcs (precision 1,
+    recall 1) and 134 of 138 HTTP bindings against its committed
+    protoc-gen-openapiv2 files (precision 1, recall 0.97).
+- **WebSocket and realtime endpoints in JavaScript, TypeScript and Python.**
+  `WS` connection rows and `EVENT` rows at `<connection>#<event>`:
+  - NestJS `@WebSocketGateway` / `@SubscribeMessage` (socket.io by default,
+    ws when the workspace installs `WsAdapter`); socket.io namespaces,
+    `io.use` / `socket.use` middleware and events, including handlers in
+    functions the socket is passed to; `ws` servers (`verifyClient` is a
+    guard); uWebSockets.js, express-ws, Fastify `{ websocket: true }` and Hono
+    `upgradeWebSocket` routes.
+  - FastAPI websocket routes through the same prefix and dependency machinery
+    as HTTP routes; Starlette `WebSocketRoute` in `Mount`; Django Channels
+    `ProtocolTypeRouter`, with middleware stacks such as
+    `AuthMiddlewareStack` shown as guards; python-socketio and Flask-SocketIO.
+- **`api.md` has "gRPC services" and "WebSocket and realtime" sections.** The
+  `Endpoints` table covers HTTP only. The snapshot records `protocol` and
+  `streaming` only when present, so snapshots of HTTP-only repositories are
+  unchanged.
+- **`docgen diff` and `docgen traffic` know the new methods.** A removed RPC,
+  WS or EVENT is breaking, an added one additive, and a protocol or streaming
+  change breaking. Traffic matches a gRPC `POST /pkg.Svc/Method` to its RPC
+  and a WebSocket upgrade to its WS row, and never reports EVENT rows as
+  unreached.
+- **New gaps for what cannot be read:** `proto-syntax-error`,
+  `grpc-registration-unmatched`, `grpc-service-ambiguous`,
+  `proto-service-copies-differ`, `grpc-service-config-not-read`,
+  `grpc-method-name-computed`, `realtime-event-name-computed`,
+  `realtime-path-computed`, `realtime-path-unresolved` (ws with `noServer`),
+  `realtime-mount-unresolved`, `channels-routes-unresolved` and
+  `channels-routes-not-mounted`.
+- **Schema readers from syntax trees.**
+  - JPA flattens `@Embedded` / `@EmbeddedId` values into the owning table. It
+    lists join tables (`@ManyToMany`, `@JoinTable`, unidirectional
+    `@OneToMany`) and unnamed to-one join columns, folds `SINGLE_TABLE`
+    subclasses into the root table, reads Kotlin constructor properties, and
+    gives Quarkus Panache entities their `id`.
+  - EF Core reads record parameters, `DbSet` fields and constant table names,
+    and applies the project's nullable reference type setting.
+  - GORM reads `type ( ... )` groups and generic structs, and Rails
+    `schema.rb` lists Scenic views (without columns, with a gap).
+  - New: Doctrine ORM entities (attributes and annotations, inheritance,
+    embeddables, join tables, the configured naming strategy) and Go ent
+    schemas.
+- **Job readers from syntax trees.**
+  - New: Quartz jobs with their triggers for Java and Kotlin, and Quartz.NET
+    `IJob` classes with their schedules (bitwarden: 19 → 47 jobs).
+  - New: Symfony Messenger handlers and Scheduler tasks, robfig/cron and
+    go-co-op/gocron schedules, and Solid Queue `config/recurring.yml`.
+  - Quarkus `@Scheduled(every = ...)` is read.
+- **Gateway and reverse-proxy guards.** Guards applied in front of the code are
+  read from configuration committed in the repository. They are added to the
+  endpoints they reach, labelled `<guard> (gateway: <kind>)`. A route the
+  gateway opens explicitly is `public (gateway: <kind>)`. Readers cover Kong
+  (decK and the Ingress Controller), Kubernetes Ingress with ingress-nginx
+  annotations, Gateway API with Envoy Gateway `SecurityPolicy`, Traefik,
+  nginx (a real parser with `include` and nginx's location selection), Envoy,
+  Istio, AWS API Gateway (SAM, CloudFormation, Serverless Framework, OpenAPI
+  extensions) and Azure API Management APIOps files. `gateways` in
+  `docgen.config.json` maps upstreams to applications and declares guards of
+  gateways docgen cannot read. `api.md` gains a "Gateway and proxy policies"
+  section. A route that cannot be mapped to code is a `gateway-*` gap.
+- **Routes hidden from the API spec are marked, not reported as missing.**
+  `snapshot.json` marks such routes `specExcluded`, `api.md` shows `_hidden_` in
+  the spec column, and they are no longer listed as undeclared in the spec.
+  Read from:
+  - NestJS `@ApiExcludeEndpoint()` / `@ApiExcludeController()`;
+  - FastAPI `include_in_schema=False`;
+  - Spring `@Hidden`, `@Operation(hidden = true)` and `@ApiIgnore`;
+  - ASP.NET `[ApiExplorerSettings(IgnoreApi = true)]` and
+    `.ExcludeFromDescription()`.
+- **Completeness audits.** Each reader reports what looks like a declaration
+  but cannot be read, so it is not missed in silence. Examples: a controller
+  outside any served module, a hub or gRPC service that nothing maps, an
+  unresolvable Ktor or functional route, a Symfony controller that no import
+  loads, and a Laravel `$router->get(...)` call.
+
+- **Request and response shapes with their fields.** A shape an endpoint
+  names now lists its fields where the declaration is in the repository:
+  wire name, type as written, optional, nullable, list, and the nested shape
+  where it resolves. Nothing is executed.
+  - TypeScript, through the compiler API following imports, barrels, tsconfig
+    aliases and workspace packages: NestJS DTOs (class-validator, Swagger,
+    class-transformer, mapped types, `createZodDto`), interfaces and type
+    aliases, zod 3 and 4, tRPC `.input`, Joi, and Fastify JSON schemas.
+    NestJS handler return types are named as response shapes.
+  - Python: FastAPI pydantic bodies and `response_model`, and Django REST
+    framework ViewSet serializers.
+  - Java and Kotlin: Jackson names and inclusion, Bean Validation, Kotlin
+    nullability, superclasses in the repository.
+  - Go: `encoding/json` tags, `binding` / `validate` required, `omitempty`,
+    pointers and embedded structs.
+  - C#: System.Text.Json and Newtonsoft names, data annotations, `required`,
+    the project's nullable context, partial classes and base classes.
+  - PHP: Laravel FormRequest `rules()` and JsonResource `toArray()`, read
+    without running them, and Symfony `#[MapRequestPayload]` classes.
+  - Ruby: the keys a Rails `permit` or `expect` call allows.
+  - A field that cannot be read (a base outside the repository, a spread, a
+    custom serializer) marks the shape incomplete instead of being guessed.
+    A field whose optionality depends on direction (a Go field a request may
+    leave out but a response always writes) is optional if it may be absent
+    either way.
+  - Shapes with fields on real repositories: calcom 440 of 452, immich 256 of
+    295, mealie 198 of 234, netbox 168 of 168 (mostly incomplete: model
+    fields are listed by name only), bitwarden-server 374 of 395, mall 114 of
+    122, klaw 79 of 117, koel 116 of 131, chatwoot 49 of 52, mastodon 40 of
+    41, firefly-iii 58 of 66, photoprism 26 of 27, eShop 13 of 21.
+- **Shapes in `snapshot.json`, `docgen diff` and `check`.** `snapshot.json`
+  gains a `shapes` section: one line per shape, keyed `kind:name` (with
+  ` @ <file>` when two share it), with its fields and whether every field was
+  read. Endpoints refer to shapes by key. `docgen diff`, `docgen check` and
+  `--fail-on` compare fields:
+  - A new required request field, an optional request field becoming
+    required, or a nullable request field becoming non-null is `breaking`.
+  - A removed response field, a required response field becoming optional,
+    or a response field becoming nullable is `breaking`.
+  - A changed type, or a change between a list and a single value, is
+    `breaking` either way.
+  - A removed request field is `info`: docgen does not read whether the
+    server rejects unknown fields.
+  - A shape used both ways takes the stricter outcome. A change in a nested
+    shape is reported once, with the endpoints it reaches.
+  - Nothing is claimed `breaking` when either side's fields were not all
+    read.
+  - A snapshot written before 2.0 has no `shapes` section, and upgrading
+    reports only `info`. On calcom, immich, mealie and netbox: 0 breaking,
+    0 additive.
+- **`api.md` lists shapes.** A "Request and response shapes" section lists
+  each read shape once, with a field table and a source link. Endpoint rows,
+  and gRPC rows, link to their shapes. A Response column appears when any
+  response shape is known.
+
+### Changed
+
+- **No native dependencies.** The Python symbol graph (`docgen index`) and
+  Django `@api_view` reading use the vendored WebAssembly Python grammar, like
+  every other language. `tree-sitter` and `tree-sitter-python` are no longer
+  dependencies. Installing docgen needs no C++ toolchain or prebuilt binary,
+  and their npm peer-range conflicts cannot occur. Output is byte-identical on
+  five Django and Python repositories.
+- **Grammars are vendored and pinned.** Seven tree-sitter grammars (Java,
+  Kotlin, Go, Ruby, PHP, C#, Python) ship as WebAssembly in
+  `packages/docgen/grammars/`, loaded through `web-tree-sitter` 0.25.10. Each
+  has an exact version, a SHA-256 and its licence in `grammars/MANIFEST.json`.
+- **`docgen diff`: a shape that becomes visible is `info`.** A request or
+  response shape going from undeclared to declared, or back, is `info`. Before,
+  it was `breaking`. Newer readers name shapes older ones could not see. One
+  named shape replacing another is still `breaking`. A change of `specExcluded`
+  is `info` too.
+- **`docgen index` on large Python repositories** holds one syntax tree at a
+  time instead of all of them, and is faster (netbox: 59 s → 35 s).
+- **ASP.NET gRPC rows are reconciled with the `.proto` contract.** There is one
+  entry per rpc: the contract decides the path, streaming mode and shapes
+  (now named by their full proto name, `greet.HelloRequest`), and the ASP.NET
+  reader supplies the application, handler and guards. Services of the same
+  name are told apart by `option csharp_namespace`, which fixes grpc-dotnet
+  listing `/Counter/IncrementCount` twice: it is now
+  `/count.Counter/IncrementCount` and `/singleton_count.Counter/IncrementCount`.
+  In `docgen diff`, a shape that gains or drops a package qualifier is `info`.
+
+- **Faster runs on large repositories.** A run walks the tree once and reads
+  each file once; every reader's glob is answered from that one walk with
+  fast-glob's own matching. Uncached `sync`: cal.com 94.7 s → 15.7 s,
+  discourse 105.9 s → 43.5 s, bitwarden-server 25.6 s → 13.5 s. sentry
+  `extract`: 215.3 s → 80.5 s. Output is byte-identical to before.
+- **`extract`, `sync` and `check` reuse unchanged results.** Each extractor's
+  result is cached in `.docgen/cache/extract/` (git-ignored) and reused only
+  when the docgen build, its installed dependencies, the Node version, the
+  configuration, the scanned file list and every file the extractor read,
+  listed or probed are unchanged. Anything that cannot be traced, and any
+  result whose inputs changed while it was being computed, is not cached. A warm `sync`: cal.com 7.1 s, discourse
+  25.0 s, netbox 3.2 s; sentry `extract` 23.7 s with a 567 MB peak heap.
+  `--no-cache` turns it off; `--dry-run` reads the cache but never writes it.
+  The cache holds results and, per input, its path, size, modification time
+  and sha256, never file contents or configuration values.
+
+### Fixed
+
+- **Rails.** Routes now match `rails routes`:
+  - `resources` inside a `collection` block is not nested under the parent's
+    id;
+  - canonical actions in `collection` / `member` blocks carry no action
+    segment;
+  - a draw-level `def patch(*) end` disables PATCH (Discourse: 33 routes that
+    Rails does not serve);
+  - `scope path: nil` is no prefix (Discourse: unresolved routes 1,712 → 4).
+
+  Inherited controller chains are found through acronym inflections
+  (`ActivityPub`). Forem's false duplicate-endpoint warnings fall from 70 to 1.
+- **Rails jobs that inherit `perform` from an application base class** are
+  listed (Discourse: 2 → 417 jobs; Mastodon: +15). So are jobs after a one-line
+  nested class, and jobs under engine and plugin directories. YAML merge keys in
+  `sidekiq.yml` are honoured.
+- **Go.** Echo's root `Pre` / `Use` middleware now appears on every route, as
+  Echo runs it. `json.Unmarshal` into a variable is no longer read as the
+  request body. A framework subpackage's `New` (`fiber/v2/middleware/recover`)
+  is no longer taken for a router.
+- **ASP.NET.**
+  - A public method without a route attribute on an attribute-routed
+    controller is listed as `ALL <prefix>`.
+  - A convention after a registrar applies to the builder the registrar
+    returns. eShop's four webhook endpoints now show `RequireAuthorization`.
+  - Request shapes no longer include a query `Dictionary` cut to `string>`,
+    and `[]` is kept.
+- **Schema.** spring-petclinic-rest's `vet_specialties` join table is read from
+  the entity. eShop's `HasIndex("IdentityGuid").IsUnique()` gives its unique
+  index.
+- **A knex `createTable` mentioned in a comment or string** is no longer
+  reported as a table created outside a migration.
+- **Claude Code worktrees** (`.claude/worktrees/**`) are always excluded. They
+  are full checkouts of the same repository and listed every route and table
+  again.
+
+### Security
+
+- **Analyzed code is never executed, config included.** 2.0 makes this the
+  default for config files too (see Breaking changes). Running docgen on a
+  repository you do not trust no longer needs a flag.
+- **Releases use npm trusted publishing.** The release workflow exchanges the
+  job's GitHub OIDC token for a short-lived credential. There is no long-lived
+  npm token, and npm attaches provenance. The GitHub release notes are this
+  version's CHANGELOG section.
+- **Vendored grammars are verified.** CI and the release check every `.wasm`
+  against its pinned SHA-256 (`npm run grammars:check`). The packed-package
+  smoke test reads a Spring controller with the bundled grammars from an
+  installed copy.
+
+### Measured
+
+New entries in the accuracy suite (`bench/manifest.json`), each against a truth
+docgen did not produce. Details are in
+[BENCHMARKS.md](docs/engineering/BENCHMARKS.md).
+
+| Repository | Stack | Truth | Result |
+|---|---|---|---|
+| immich | NestJS | its generated OpenAPI spec | precision 0.945 → 1 (291 of 291) after the `specExcluded` fix |
+| dotnet/eShop | ASP.NET minimal APIs | Catalog.API's generated OpenAPI documents | 16 of 16, precision 1, recall 1 |
+| firefly-iii | Laravel | its hand-maintained API documentation | 244 of 244 (recall 1), precision 0.988 |
+| photoprism | Gin | swag-generated `swagger.json` | precision 0.840, recall 0.980 at the exact path (1.6.0: 0.029 / 0.033, because it listed 169 routes without their `/api/v1` prefix) |
+| portainer | gorilla/mux | swag `@router` comments | precision 0.861, recall 0.855 (1.6.0: 0 / 0) |
+| klaw | Spring MVC | springdoc-generated OpenAPI | recall 1, precision 0.69 (springdoc leaves out plain `@Controller` pages) |
+| forem | Rails | rswag OpenAPI for `/api` | recall 0.93 (151 of 163), precision 0.79 |
+| spring-petclinic-rest | JPA | hand-written SQL schema | 9 of 9 tables, columns 1 / 1 |
+| symfony/demo | Doctrine | committed SQLite database | 5 of 5 tables, 22 of 22 columns |
+| jellyfin | EF Core | model snapshot | 30 of 31 tables, columns 1 / 0.987 |
+| bitwarden/server | EF Core | model snapshot | 72 of 73 tables, columns 1 / 0.990 |
+| mastodon | Rails `schema.rb` | annotate comments | 118 of 118 tables, columns 0.999 / 0.995 |
+| chatwoot | Rails `schema.rb` | annotate comments | 68 of 68 tables, columns 0.994 / 1 |
+
+Old and new readers were run side by side on real repositories, and every
+difference was checked against the source. Endpoints, 1.6.0 → 2.0.0:
+
+| Repository | Endpoints |
+|---|---|
+| eShop | 31 → 53 |
+| bitwarden/server | 750 → 810 |
+| listmonk | 140 → 192 |
+| portainer | 0 → 297 |
+| ktor-samples | 0 → 76 |
+| quarkus-quickstarts | 2 → 343 |
+| spring-reactive-sample | 308 → 385 |
+| kimai | 0 → 366 |
+| symfony/demo | 0 → 20 |
+| Discourse | 1,712 → 2,098 |
+| peatio (Grape) | 1 → 156 |
+| jekyll-admin (Sinatra) | 0 → 28 |
+
+No endpoint the old ASP.NET reader listed is missing from the new output on
+eShop, grpc-dotnet, jellyfin or bitwarden. Gateway configuration changed no
+endpoint on nine repositories whose gateway files apply no guard. About 60
+gateway routes were checked by hand against their source files, since no
+independent truth exists for gateway guards.
+
 ## 1.6.0 — 2026-11-30
 
 ### Added

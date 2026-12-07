@@ -294,12 +294,17 @@ function addRoutes(
     .map((guard) => middlewareName(guard, context.module.source))
     .filter((name): name is string => name !== undefined);
   const requestShape = validatorShape(guards);
+  // `app.get('/ws', upgradeWebSocket(...))`: the handler upgrades the connection to a WebSocket.
+  const last = unwrap(handlers[handlers.length - 1] as ts.Expression);
+  const websocket = methods.length === 1 && methods[0] === 'GET' && ts.isCallExpression(last) &&
+    /(?:^|\.)upgradeWebSocket$/.test(last.expression.getText(context.module.source));
   for (const routePath of paths) {
     context.engine.addRoute(context, {
-      methods,
+      methods: websocket ? ['WS'] : methods,
       path: routePath,
       middleware,
       ...(requestShape === undefined ? {} : { requestShape }),
+      ...(websocket ? { protocol: 'websocket' as const } : {}),
     });
   }
 }

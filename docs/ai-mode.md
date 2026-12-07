@@ -253,10 +253,9 @@ The backend, model and timeout come from `infer`, shared with `bootstrap`.
 - The model sees excerpts, not the whole repository. A unit is shown the files
   extraction ties to its subject and, where the symbol graph has them, the files
   those call into. Behaviour that lives further away becomes a question.
-- A description is only as good as extraction. On a stack docgen reads
-  heuristically (Python, Java, Go, Ruby, PHP, C#), a missed route has no
-  description, and the facts the fact check compares against are themselves
-  marked `~heuristic`.
+- A description is only as good as extraction. A route docgen did not read has
+  no description. On Python, which docgen still reads by pattern matching, the
+  facts the fact check compares against are themselves marked `~heuristic`.
 - The second pass is a model too. It removes most unsupported statements; it
   does not remove all of them. That is why the badge stays `inferred`.
 - Entry points and auth code are found by naming convention when the symbol

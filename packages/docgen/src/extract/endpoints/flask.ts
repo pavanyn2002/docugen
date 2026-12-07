@@ -1,6 +1,5 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
@@ -15,6 +14,7 @@ import {
   resolvePythonModule,
   stripPythonComments,
 } from './python.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Flask endpoints.
@@ -384,7 +384,7 @@ export async function extractFlaskEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }

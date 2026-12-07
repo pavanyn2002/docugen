@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 1.6.0
-evidence_fingerprint: sha256:bad408afe3e578bdf6823f53f1a11094952b2c71ca7ab9a3d1ff8d33328d6507
+engine_version: 2.0.0
+evidence_fingerprint: sha256:c50f1da8ab4d3d420ac5b4d010fca64ddf36eaef06b409b6e9c8fd65220d0f97
 confidence: verified
 ---
 
@@ -13,7 +13,7 @@ confidence: verified
 
 No jobs were found in this repository.
 
-- No queue consumer, cron schedule, scheduled workflow, Celery/RQ/APScheduler job, Spring scheduled method or message listener, or Rails, Laravel or .NET job was found.
+- No queue consumer, cron schedule, scheduled workflow, Celery/RQ/APScheduler job, Spring scheduled method or message listener, or Rails, Laravel, Symfony or .NET job was found.
 
 > [!NOTE]
 > docgen found no technology here that it recognises as a source for this section.

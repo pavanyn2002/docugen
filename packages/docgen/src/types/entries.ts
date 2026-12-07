@@ -63,7 +63,42 @@ export type HttpMethod =
    */
   | 'QUERY'
   | 'MUTATION'
-  | 'SUBSCRIPTION';
+  | 'SUBSCRIPTION'
+  /**
+   * A gRPC method. Its `path` is the HTTP/2 path gRPC itself uses,
+   * `/<package>.<Service>/<Method>` (`/helloworld.Greeter/SayHello`).
+   */
+  | 'RPC'
+  /**
+   * An endpoint that upgrades to a persistent connection: a WebSocket route,
+   * a SignalR hub, a socket.io server or namespace, an ActionCable mount.
+   */
+  | 'WS'
+  /**
+   * A message handled on a persistent connection: a socket.io or NestJS
+   * gateway event, a SignalR hub method, a STOMP `@MessageMapping`, an
+   * ActionCable channel action. Its `path` is `<connection path>#<event>`
+   * (`/chat#sendMessage`); the connection path is empty when unknown.
+   */
+  | 'EVENT';
+
+/**
+ * The wire protocol an endpoint is served over. Absent means plain HTTP, or
+ * GraphQL / tRPC as implied by a QUERY / MUTATION / SUBSCRIPTION method.
+ */
+export type EndpointProtocol =
+  | 'http'
+  | 'graphql'
+  | 'trpc'
+  | 'grpc'
+  | 'websocket'
+  | 'socket.io'
+  | 'signalr'
+  | 'stomp'
+  | 'actioncable';
+
+/** Direction of a gRPC stream. Absent for a unary call. */
+export type StreamingMode = 'client' | 'server' | 'bidi';
 
 export interface EndpointEntry extends EntryBase {
   /** Nearest manifest directory; empty string denotes the repository root. */
@@ -103,15 +138,57 @@ export interface EndpointEntry extends EntryBase {
   readonly specStatus?: 'match' | 'mismatch' | 'undeclared';
   /** Spec/annotation documents that were compared with this runtime endpoint. */
   readonly openApiSources?: readonly SourceRef[];
+  /**
+   * True when the code deliberately hides this endpoint from its generated API
+   * spec: NestJS `@ApiExcludeEndpoint()` / `@ApiExcludeController()`, FastAPI
+   * `include_in_schema=False`, springdoc `@Hidden` / `@Operation(hidden = true)`,
+   * ASP.NET `[ApiExplorerSettings(IgnoreApi = true)]`. The route is still served.
+   */
+  readonly specExcluded?: boolean;
+  /** Absent for HTTP. See {@link EndpointProtocol}. */
+  readonly protocol?: EndpointProtocol;
+  /** gRPC only: the direction of a streaming method. Absent for a unary call. */
+  readonly streaming?: StreamingMode;
 }
 
-/** A reference to a type/validator, not the resolved type itself. */
+/**
+ * A reference to a type/validator. `fields` is filled where the declaration
+ * was found and read, so a change inside the shape can be compared; it is
+ * absent, never empty-by-guess, when the declaration was not read.
+ */
 export interface ShapeRef {
   /** e.g. 'CreateOrderSchema', 'OrderDto'. */
   readonly name: string;
-  /** 'zod' | 'joi' | 'yup' | 'typescript' | 'openapi' | ... */
+  /** 'zod' | 'joi' | 'yup' | 'typescript' | 'openapi' | 'pydantic' | 'java' | 'go' | 'csharp' | 'protobuf' | ... */
   readonly kind: string;
   readonly source?: SourceRef;
+  /** The shape's fields in declaration order, when its declaration was read. */
+  readonly fields?: readonly ShapeField[];
+  /**
+   * False when some fields could not be read: a base class outside the
+   * repository, a spread of a computed value, an embedded type not found.
+   * The listed fields are then a subset. Absent when `fields` is absent.
+   */
+  readonly fieldsComplete?: boolean;
+}
+
+/** One field of a request or response shape, as declared. */
+export interface ShapeField {
+  /**
+   * Name on the wire where the code says so (`json:"user_id"`, `alias=`,
+   * `@JsonProperty`, `[JsonPropertyName]`), otherwise the declared name.
+   */
+  readonly name: string;
+  /** Type as written in the source, not normalised across languages. */
+  readonly type: string;
+  /** True when the field may be absent from the payload. */
+  readonly optional?: boolean;
+  /** True when the field may be null. */
+  readonly nullable?: boolean;
+  /** True for an array / list / repeated field. */
+  readonly list?: boolean;
+  /** Name of another shape this field's type refers to, when it is one. */
+  readonly shape?: string;
 }
 
 export interface OpenApiCrossCheckSummary {
@@ -123,8 +200,33 @@ export interface OpenApiCrossCheckSummary {
   readonly documentsParsed: number;
 }
 
+/**
+ * One API gateway or reverse proxy configuration file the endpoints extractor
+ * read, and what it applied. Guards themselves are on each endpoint's
+ * `middleware`, labelled `<guard> (gateway: <kind>)`.
+ */
+export interface GatewayPolicySummary {
+  readonly file: string;
+  /** `kong`, `nginx`, `traefik`, `ingress-nginx`, `gateway-api`, `envoy`, `istio`, `aws-apigateway`, `azure-apim`, `config`, ... */
+  readonly kind: string;
+  /** Routes (locations, rules, events) read from the file. */
+  readonly routes: number;
+  /** Distinct guard labels from this file attached to endpoints, sorted. */
+  readonly guards: readonly string[];
+  /** Endpoints that received at least one guard from this file. */
+  readonly endpoints: number;
+}
+
 export interface EndpointsResult extends ExtractResult<EndpointEntry> {
   readonly openapi?: OpenApiCrossCheckSummary;
+  /** Gateway and proxy configuration read; absent when the repository has none. */
+  readonly gateways?: readonly GatewayPolicySummary[];
+  /**
+   * Shapes that no endpoint names directly but a field of a request or
+   * response shape refers to (`ShapeField.shape`), read so that a change
+   * inside a nested shape can be compared too. Absent when there are none.
+   */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 // ── schema ───────────────────────────────────────────────────────────────────

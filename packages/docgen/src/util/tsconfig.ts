@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from './glob.js';
 import path from 'node:path';
 import { ts } from './ts-ast.js';
 import { toPosix } from './paths.js';

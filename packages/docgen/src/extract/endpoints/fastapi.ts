@@ -1,6 +1,5 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
@@ -19,6 +18,7 @@ import {
   resolvePythonModule,
   stripPythonComments,
 } from './python.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * FastAPI endpoints.
@@ -66,6 +66,13 @@ interface Registration {
   readonly callStyle?: boolean;
   /** The handler also carries an API-version decorator such as Polar's `@version(starting_from=...)`. */
   readonly versionGated?: boolean;
+  /** `include_in_schema=False`: served, but hidden from the generated OpenAPI document. */
+  readonly hidden?: boolean;
+}
+
+/** `include_in_schema=False` among a call's keyword arguments. */
+function hiddenFromSchema(argumentText: string): boolean {
+  return /(?:^|[,(\s])include_in_schema\s*=\s*False\b/.test(argumentText);
 }
 
 interface RouterDecl {
@@ -120,6 +127,7 @@ interface FileAnalysis {
  */
 function routeMethods(verb: string, argumentText: string): readonly HttpMethod[] | undefined {
   if (HTTP_METHODS.has(verb)) return [verb.toUpperCase() as HttpMethod];
+  if (WEBSOCKET_DECORATORS.has(verb)) return ['WS'];
   const expression = keywordArgument(`(${argumentText}`, 'methods');
   if (expression === undefined) return ['GET'];
   const list = /^[[(]([^\])]*)[\])]$/s.exec(expression.trim());
@@ -137,6 +145,13 @@ function routeMethods(verb: string, argumentText: string): readonly HttpMethod[]
 const MULTI_METHOD_DECORATORS = new Set(['api_route']);
 
 /**
+ * `@router.websocket("/ws")` (and Starlette's `websocket_route`) declares a
+ * WebSocket endpoint. It is mounted, prefixed and guarded exactly like an
+ * HTTP route, so it goes through the same include machinery, as method `WS`.
+ */
+const WEBSOCKET_DECORATORS = new Set(['websocket', 'websocket_route']);
+
+/**
  * `X = APIRouter(prefix="/items")` / `X = FastAPI()` / `X = BackofficeRouter()`,
  * or `X = factory(...)()`. Only the opening bracket is matched; the arguments
  * are read to their balancing bracket, since they hold calls of their own.
@@ -150,7 +165,7 @@ const ROUTER_CLASS_NAME = /^\w+Router$/;
 const DECORATOR = /^[ \t]*@(\w+)\.(\w+)[ \t]*\(/gm;
 
 /** `router.add_api_route("/x", handler, methods=[...])`. */
-const ADD_API_ROUTE = /^[ \t]*(\w+)\.add_api_route[ \t]*\(/gm;
+const ADD_API_ROUTE = /^[ \t]*(\w+)\.add_api_(websocket_)?route[ \t]*\(/gm;
 
 /** `router.get("/x")(handler)` — the decorator applied by hand. */
 const CALL_ROUTE = /^[ \t]*(\w+)\.(\w+)[ \t]*\(/gm;
@@ -335,7 +350,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
   while ((match = DECORATOR.exec(contents)) !== null) {
     const variable = match[1] as string;
     const verb = (match[2] as string).toLowerCase();
-    if (!HTTP_METHODS.has(verb) && !MULTI_METHOD_DECORATORS.has(verb)) continue;
+    if (!HTTP_METHODS.has(verb) && !MULTI_METHOD_DECORATORS.has(verb) && !WEBSOCKET_DECORATORS.has(verb)) continue;
 
     const line = lineOf(contents, match.index);
     const argsStart = match.index + match[0].length;
@@ -391,6 +406,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
       ...(versionGated ? { versionGated: true } : {}),
+      ...(hiddenFromSchema(argumentText) ? { hidden: true } : {}),
     });
   }
 
@@ -415,6 +431,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       line: lineOf(contents, match.index),
       handler: applied[1] as string,
       callStyle: true,
+      ...(hiddenFromSchema(contents.slice(argsStart, argsEnd - 1)) ? { hidden: true } : {}),
     });
   }
 
@@ -435,7 +452,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       if (pathExpression !== '') unresolvedPaths.push({ variable, expression: pathExpression, line });
       continue;
     }
-    const methods = routeMethods('api_route', argumentText);
+    const methods = routeMethods(match[2] === undefined ? 'api_route' : 'websocket', argumentText);
     if (methods === undefined) {
       unresolvedMethods.push({ variable, expression: keywordArgument(`(${argumentText}`, 'methods') ?? '', line });
       continue;
@@ -450,6 +467,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       ...(guards.length === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
       line,
       ...(endpoint !== undefined && /^[\w.]+$/.test(endpoint.trim()) ? { handler: endpoint.trim().split('.').pop() as string } : {}),
+      ...(hiddenFromSchema(argumentText) ? { hidden: true } : {}),
     });
   }
 
@@ -495,7 +513,7 @@ export async function extractFastApiEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }
@@ -750,6 +768,7 @@ export async function extractFastApiEndpoints(args: {
           extractionMethod: PYTHON_METHOD,
           certainty: 'low',
           method: registration.method,
+          ...(registration.method === 'WS' ? { protocol: 'websocket' as const } : {}),
           path: fullPath,
           params: pythonParams(fullPath),
           middleware: [
@@ -766,6 +785,7 @@ export async function extractFastApiEndpoints(args: {
             : { handler: { file: analysis.file, line: registration.line } }),
           // A versioned handler only matches the API versions it declares.
           ...(registration.versionGated === true ? { requestConstrained: true } : {}),
+          ...(registration.hidden === true ? { specExcluded: true } : {}),
         });
       }
     }
@@ -964,7 +984,7 @@ class RouterClassResolver {
     if (!this.sources.has(file)) {
       let contents: string | undefined;
       try {
-        contents = stripPythonComments(await fs.readFile(path.join(this.root, file), 'utf8'));
+        contents = stripPythonComments(await readRepoText(path.join(this.root, file)));
       } catch {
         contents = undefined;
       }

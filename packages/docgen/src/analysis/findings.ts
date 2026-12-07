@@ -55,6 +55,9 @@ const ENTRY_POINT_PATTERN =
 
 const CONFIG_FILE_PATTERN = /\.(?:config|conf)\.[cm]?[jt]s$/i;
 
+/** Source files read at once by the unreferenced-tables scan. */
+const TABLE_SCAN_CONCURRENCY = 16;
+
 export async function computeFindings(run: RunResult): Promise<FindingsReport> {
   const routes = run.results.get('routes') as RoutesResult | undefined;
   const schema = run.results.get('schema') as SchemaResult | undefined;
@@ -226,14 +229,7 @@ async function unreferencedTables(
   }));
   for (const { entry } of namesByEntry) seenOutsideDefinition.set(entry.id, false);
 
-  for (const relative of files) {
-    let contents: string;
-    try {
-      contents = await fs.readFile(path.join(root, relative), 'utf8');
-    } catch {
-      continue;
-    }
-
+  const scan = (relative: string, contents: string): void => {
     for (const { entry, needles } of namesByEntry) {
       if (seenOutsideDefinition.get(entry.id) === true) continue;
       if (relative === entry.source.file) continue;
@@ -241,7 +237,24 @@ async function unreferencedTables(
         seenOutsideDefinition.set(entry.id, true);
       }
     }
-  }
+  };
+  // A few reads in flight: one at a time, this scan was most of a re-run's
+  // wall time on large repositories (see release-notes/perf.md). The result is
+  // a per-table "seen anywhere" flag, so the order files finish in is irrelevant.
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < files.length) {
+      const relative = files[next++]!;
+      let contents: string;
+      try {
+        contents = await fs.readFile(path.join(root, relative), 'utf8');
+      } catch {
+        continue;
+      }
+      scan(relative, contents);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(TABLE_SCAN_CONCURRENCY, files.length) }, worker));
 
   const items = schema.entries
     .filter((entry) => seenOutsideDefinition.get(entry.id) !== true)

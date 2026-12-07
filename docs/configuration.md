@@ -27,13 +27,31 @@ export default defineConfig({
 
 Override the location with `--config <path>`. Unlike auto-discovery, a missing explicit path **is** an error.
 
-**A JS/TS config runs as code.** It is imported as a module, so whatever it
-does at the top level runs with your permissions. That is normal for your own
-repository. Before running docgen on a repository you do not trust (someone
-else's project, or a pull request from a fork), pass `--no-config-exec` or set
-`DOCGEN_NO_CONFIG_EXEC=1`. Docgen then refuses the code config with
-`config-exec-refused`, before anything in it runs, and still reads
-`docgen.config.json`. If a shared repository needs config, prefer the JSON form.
+### A JS/TS config is read, not run
+
+Since 2.0, docgen reads a `docgen.config.{ts,mts,mjs,js,cjs}` from its syntax
+tree. Nothing in the file runs, so running docgen on a repository you do not
+trust is safe without any flag. The value it exports may contain:
+
+- string, number, boolean and `null` literals, arrays and objects;
+- `defineConfig(...)`;
+- `satisfies T`, `as T`, `as const` and parentheses;
+- names of top-level `const`s that hold such values, and spreads of them.
+
+It may be exported as `export default ...`, as a `const` that is then exported,
+or as `module.exports = ...`. Only the exported value is read. Other statements
+in the file, such as imports or top-level code, are not run and do not matter.
+
+Anything else (a function call, an import used as a value, `process.env`, a
+template literal with `${}`) would need the file to run. Docgen refuses it with
+`config-exec-refused`, names the line, and runs nothing. Then either make the
+value a literal, move the settings to `docgen.config.json`, or, for a
+repository you trust, pass `--allow-config-exec` (or set
+`DOCGEN_ALLOW_CONFIG_EXEC=1`). With that switch the file is imported as a
+module, and its top-level code runs with your permissions. `--no-config-exec`
+(`DOCGEN_NO_CONFIG_EXEC=1`) forbids execution even when it is allowed. Set it
+on shared runners. If a shared repository needs config, prefer the JSON form.
+See [Upgrading to 2.0](upgrading-to-2.md#step-1-the-config-file).
 
 ## Everything you can set
 
@@ -121,6 +139,12 @@ export default defineConfig({
     confirmAboveTokens: 400_000, // above this estimate, the run needs --yes
   },
 
+  // API gateways and reverse proxies in front of the code (see below).
+  gateways: {
+    services: [],   // which application a gateway upstream or file forwards to
+    guards: [],     // guards of a gateway docgen cannot read
+  },
+
   // Mark the output directory linguist-generated so it collapses in PR diffs.
   gitattributes: true,
 });
@@ -146,9 +170,11 @@ These cannot be switched off:
 node_modules/  .git/  dist/  build/  out/  .next/  .nuxt/
 .svelte-kit/  .turbo/  .cache/  coverage/  __snapshots__/  *.min.js
 docs/generated/  docs/.cards/  docs/.answers/  docs/.requirements/
+docs/handoffs/  docgen's other docs/.* stores  .docgen/cache/
+.claude/worktrees/
 ```
 
-The last four matter: without them a second run would read the first run's output and feed it back into the results.
+The `docs/` entries matter: without them a second run would read the first run's output and feed it back into the results. `.claude/worktrees/` (since 2.0) holds Claude Code agent worktrees, which are full checkouts of the same repository; reading them would document every route and table again.
 
 ## When you actually need each option
 
@@ -200,6 +226,46 @@ A title here is a label, not a claim. Keep it mechanical — "Onboarding wizard"
 ### `openapi.mode`
 
 There is deliberately no `trust-spec` mode. Code is what runs; an annotation is a claim about the code that may have rotted. Set `ignore` only when a spec is so stale that the cross-check output is pure noise — and treat that as a problem to fix, not to hide.
+
+### `gateways`
+
+Docgen reads gateway and reverse-proxy configuration committed in the
+repository (see [Supported stacks](supported-stacks.md#api-gateways-and-reverse-proxies))
+and adds the guards it applies to the endpoints behind it. This section maps
+gateway routes to code where docgen cannot tell on its own, and declares guards
+of gateways it cannot read. JSON form:
+
+```json
+{
+  "gateways": {
+    "services": [
+      { "upstream": "legacy-users-svc", "application": "services/users", "stripPrefix": "/u" },
+      { "file": "deploy/edge/*.yaml", "application": "." }
+    ],
+    "guards": [
+      { "name": "corp-sso", "paths": ["/admin/**"], "application": "services/admin" },
+      { "name": "waf-write-block", "paths": ["/**"], "methods": ["POST", "PUT", "DELETE"] }
+    ]
+  }
+}
+```
+
+- `services[].upstream`: the name the gateway forwards to (a Kubernetes
+  Service, Kong service, nginx upstream, host or Compose service).
+  `services[].file`: a glob of gateway files whose every route goes to the
+  application. One of the two is required.
+- `services[].application`: a workspace directory (`.` for the root) or an
+  application id as in `snapshot.json`. An unknown one is a
+  `gateway-config-application-unknown` gap.
+- `services[].stripPrefix`: a public prefix removed before the request reaches
+  the application.
+- `guards[]`: `name`, `paths` (public path globs; `/x/**` also covers `/x`),
+  `methods` (default every method), `application` (default every
+  application) and `stripPrefix`. Each is shown as `<name> (gateway: config)`.
+
+Use `guards` for protection that exists only at deploy time, such as Helm
+values, a gateway admin API or a cloud console, so the guard column does not
+read as unprotected.
 
 ### `trace.include`
 

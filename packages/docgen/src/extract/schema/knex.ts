@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
@@ -11,6 +10,7 @@ import { readTableBuilder } from './knex-table.js';
 import type { TableOp } from './knex-table.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Knex migrations.
@@ -47,7 +47,7 @@ export const knexProvider: SchemaProvider = {
     for (const relative of files) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }
@@ -98,19 +98,31 @@ export const knexProvider: SchemaProvider = {
   },
 };
 
-const STRAY_CREATE = /[.]schema\s*(?:[.]\s*withSchema\s*[(][^)]*[)]\s*)?[.]\s*createTable(?:IfNotExists)?\s*[(]/;
+/** The receiver of a stray `createTable`: `<x>.schema` or `<x>.schema.withSchema(...)`. */
+const SCHEMA_RECEIVER = /[.]\s*schema\s*(?:[.]\s*withSchema\s*[(][^)]*[)]\s*)?$/;
 
+/**
+ * A real `….schema.createTable(…)` call outside a migration. Only call
+ * expressions in the syntax tree count, so the same words in a comment or a
+ * string (documentation, examples, this reader's own source) are not reported.
+ */
 function strayCreateTable(file: string, contents: string): Gap | undefined {
-  if (!/\bknex\b/i.test(contents)) return undefined;
-  const match = STRAY_CREATE.exec(contents);
-  if (match === null) return undefined;
+  if (!/\bknex\b/i.test(contents) || !contents.includes('createTable')) return undefined;
+  const source = parseSourceFile(file, contents);
+  let found: ts.CallExpression | undefined;
+  walk(source, (node) => {
+    if (found !== undefined || !ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+    if (!CREATE.has(node.expression.name.text)) return;
+    if (SCHEMA_RECEIVER.test(node.expression.expression.getText(source))) found = node;
+  });
+  if (found === undefined) return undefined;
   return {
     extractor: 'schema',
     kind: 'knex-schema-outside-migration',
     message:
       `${file} creates a table with knex.schema outside an exported migration \`up\`. It is not part of the ` +
       'migration history docgen replays, so the table is not listed.',
-    source: { file, line: contents.slice(0, match.index).split('\n').length },
+    source: { file, line: positionOf(source, found, file).line },
   };
 }
 

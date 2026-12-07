@@ -25,7 +25,7 @@ import { runIndexGraphCommand } from './commands/index-graph.js';
 import { runImpactCommand } from './commands/impact.js';
 import { runDiffCommand } from './commands/diff.js';
 import { runTrafficCommand } from './commands/traffic.js';
-import { NO_CONFIG_EXEC_ENV } from './config/load.js';
+import { ALLOW_CONFIG_EXEC_ENV, NO_CONFIG_EXEC_ENV } from './config/load.js';
 import {
   runFeatureAddCommand,
   runFeatureListCommand,
@@ -75,6 +75,11 @@ interface GlobalOptions {
   quiet?: boolean;
   json?: boolean;
 }
+
+/** Shared by extract, sync and check, which reuse unchanged extractor results by default. */
+const NO_CACHE_HELP =
+  'recompute every extractor instead of reusing results whose inputs are unchanged ' +
+  '(.docgen/cache/extract; output is identical either way, --dry-run never writes the cache)';
 
 function resolveLogLevel(options: GlobalOptions): LogLevel {
   if (options.quiet === true) return 'error';
@@ -152,18 +157,22 @@ export function buildCli(): Command {
     // The actual decision is made in main(), before any coloured string exists.
     .option('--no-color', 'disable ANSI colour')
     .option('--color', 'force ANSI colour')
-    .option('--no-config-exec', 'never execute a JS/TS docgen config; use docgen.config.json (also DOCGEN_NO_CONFIG_EXEC=1)')
+    .option('--allow-config-exec', 'let docgen execute a JS/TS docgen config it cannot read as a plain literal (also DOCGEN_ALLOW_CONFIG_EXEC=1); off by default')
+    .option('--no-config-exec', 'never execute a JS/TS docgen config, even with --allow-config-exec (also DOCGEN_NO_CONFIG_EXEC=1)')
     .showHelpAfterError()
     .configureHelp({
       // Only the root command's list is grouped; subcommand help is unchanged.
       formatHelp: (cmd, helper) => (cmd.parent === null ? groupedRootHelp(cmd, helper) : Help.prototype.formatHelp.call(helper, cmd, helper)),
     });
 
-  // A JS/TS config is evaluated as a module, which runs code from the analyzed
-  // repository. The flag is carried in the environment so every command, and
-  // every loadConfig call inside it, honours it without a parameter on each.
+  // A JS/TS config is read statically; executing it (which runs code from the
+  // analyzed repository) needs --allow-config-exec. The flags are carried in the
+  // environment so every command, and every loadConfig call inside it, honours
+  // them without a parameter on each.
   program.hook('preAction', () => {
-    if (program.opts<{ configExec?: boolean }>().configExec === false) process.env[NO_CONFIG_EXEC_ENV] = '1';
+    const execOptions = program.opts<{ configExec?: boolean; allowConfigExec?: boolean }>();
+    if (execOptions.configExec === false) process.env[NO_CONFIG_EXEC_ENV] = '1';
+    if (execOptions.allowConfigExec === true) process.env[ALLOW_CONFIG_EXEC_ENV] = '1';
   });
 
   program
@@ -705,13 +714,15 @@ export function buildCli(): Command {
     .option('--only <ids>', 'comma-separated extractors, e.g. routes,schema')
     .option('--dry-run', 'report what would be generated without writing files', false)
     .option('--json', 'machine-readable output on stdout', false)
-    .action(async (commandOptions: { out?: string; only?: string; json?: boolean; dryRun?: boolean }) => {
+    .option('--no-cache', NO_CACHE_HELP)
+    .action(async (commandOptions: { out?: string; only?: string; json?: boolean; dryRun?: boolean; cache?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runExtractCommand({
         ...repositoryContext(globals),
         ...(commandOptions.out === undefined ? {} : { outDir: commandOptions.out }),
         ...(commandOptions.only === undefined ? {} : { only: commandOptions.only }),
         dryRun: commandOptions.dryRun === true,
+        cache: commandOptions.cache !== false,
         json: commandOptions.json === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });
@@ -865,11 +876,13 @@ export function buildCli(): Command {
     .description('bring every generated file up to date — no model, no cost')
     .option('--dry-run', 'report what would change without writing', false)
     .option('--json', 'machine-readable output on stdout', false)
-    .action(async (commandOptions: { dryRun?: boolean; json?: boolean }) => {
+    .option('--no-cache', NO_CACHE_HELP)
+    .action(async (commandOptions: { dryRun?: boolean; json?: boolean; cache?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runSyncCommand({
         ...repositoryContext(globals),
         dryRun: commandOptions.dryRun === true,
+        cache: commandOptions.cache !== false,
         json: commandOptions.json === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });
@@ -882,13 +895,15 @@ export function buildCli(): Command {
     .option('--as-of <timestamp>', 'override policy exception evaluation time (ISO-8601)')
     .option('--strict', 'also fail on unanswered questions and untriaged answers', false)
     .option('--json', 'machine-readable output on stdout', false)
-    .action(async (commandOptions: { base?: string; asOf?: string; strict?: boolean; json?: boolean }) => {
+    .option('--no-cache', NO_CACHE_HELP)
+    .action(async (commandOptions: { base?: string; asOf?: string; strict?: boolean; json?: boolean; cache?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runCheckCommand({
         ...repositoryContext(globals),
         ...(commandOptions.base === undefined ? {} : { base: commandOptions.base }),
         ...(commandOptions.asOf === undefined ? {} : { asOf: commandOptions.asOf }),
         strict: commandOptions.strict === true,
+        cache: commandOptions.cache !== false,
         json: commandOptions.json === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });
