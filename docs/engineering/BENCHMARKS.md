@@ -115,7 +115,8 @@ A second, smaller cost was the cache check, which parsed the previous graph.
 
 | Run | Result | Wall |
 |---|---|---|
-| `vitest run` (148 files, 3,031 tests) | all passed | 97 s |
+| `vitest run`, 1.6.0 (148 files, 3,031 tests) | all passed | 97 s |
+| `vitest run --maxWorkers=2`, 2.0.0 (210 files, 3,634 tests) | all passed | (not timed) |
 | `vitest run --coverage` (v8) | all passed. Statements 92.94%, branches 84.87%, functions 96.50%, lines 95.58% | (not timed). System memory peaked at 2.7 GB used. |
 
 ## Package
@@ -168,7 +169,10 @@ is the share of truth items that were extracted.
 ### Every entry at 2.0.0
 
 The measured values come from the release notes of each area, taken on a
-shared laptop in December 2026. "Minimum" is what the manifest enforces. The
+shared laptop in December 2026, and were confirmed in one pass of
+`node bench/run.mjs` over all 16 entries on the final 2.0.0 branch
+(2026-12-07, commit `9a9d59d`): every entry met its minimum, with the values
+below. "Minimum" is what the manifest enforces. The
 `$comment` of each manifest entry explains every value below 1, and the
 reasons are summarised here.
 
