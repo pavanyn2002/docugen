@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import fastGlob from 'fast-glob';
@@ -286,5 +286,70 @@ describe('sync with the extract cache', () => {
     await runSyncCommand({ cwd: root, logger, cache: true });
     expect(await snapshot()).toEqual(editedPlain);
     expect(editedPlain).not.toEqual(plain);
+  });
+});
+
+describe('extract cache: inputs that change during a run', () => {
+  /** Two extractors in one run; `between` runs after the first stored its entry. */
+  async function twoExtractors(root: string, read: () => string, between?: () => void): Promise<Record<string, string>> {
+    const files = new RepoFiles({ root, exclude: EXCLUDE });
+    await files.prepare();
+    return withRepoFiles(files, async () => {
+      const cache = new ExtractCache({ config: configFor(root), workspaces: [], files, runStartedAt: Date.now(), build: 'build-1' });
+      const out: Record<string, string> = {};
+      for (const id of ['routes', 'deps'] as const) {
+        const lookup = await cache.lookup(id);
+        const text = (result: ExtractResult): string => String((result.entries[0] as unknown as { text: string }).text);
+        if (lookup.hit) {
+          out[id] = `hit ${text(lookup.result)}`;
+          continue;
+        }
+        const computed = await cache.compute(id, async () => ({
+          extractor: id, applicable: true, detected: [], entries: [{ text: read() }], gaps: [], skips: [], durationMs: 0,
+        }) as unknown as ExtractResult);
+        out[id] = `miss ${text(computed.result)} [${computed.stored}]`;
+        if (id === 'routes') between?.();
+      }
+      return out;
+    });
+  }
+
+  it('does not store a later extractor against the fingerprint an earlier one recorded', async () => {
+    const root = await makeRepo({ 'package.json': '{"a":"1"}' });
+    const file = path.join(root, 'package.json');
+    const first = await twoExtractors(root, () => readFileSync(file, 'utf8'), () => {
+      writeFileSync(file, '{"b":"2"}');
+    });
+    expect(first.deps).toMatch(/^miss \{"b":"2"\} \[not stored/);
+    // The edit is reverted to the original bytes; deps must not come back with what it read mid-run.
+    await write(root, 'package.json', '{"a":"1"}');
+    const second = await twoExtractors(root, () => readFileSync(file, 'utf8'));
+    expect(second.deps).not.toContain('"b"');
+  });
+
+  it('does not store a result whose input vanished after it was read, outside the walked tree', async () => {
+    const root = await makeRepo({ 'node_modules/fw/package.json': '{"version":"1.0.0"}', 'a.txt': 'alpha' });
+    const manifest = path.join(root, 'node_modules', 'fw', 'package.json');
+    // The first extractor reads the vendored manifest, which is then removed before its result is stored.
+    const read = (): string => {
+      if (!existsSync(manifest)) return 'absent';
+      const text = readFileSync(manifest, 'utf8');
+      rmSync(path.join(root, 'node_modules'), { recursive: true, force: true });
+      return text;
+    };
+    const first = await twoExtractors(root, read);
+    expect(first.routes).toMatch(/^miss \{"version":"1.0.0"\} \[not stored: .* changed during the run\]$/);
+    const second = await twoExtractors(root, read);
+    expect(second.routes).toMatch(/absent/);
+  });
+
+  it('recomputes on an entry whose glob records are malformed instead of failing the run', async () => {
+    const root = await makeRepo({ 'a.txt': 'alpha' });
+    await runOnce(root);
+    const entryFile = path.join(root, EXTRACT_CACHE_DIR, 'endpoints.json');
+    const entry = JSON.parse(readFileSync(entryFile, 'utf8')) as { globs: unknown[] };
+    entry.globs = [{ source: 5, h: 'x' }];
+    await fs.writeFile(entryFile, JSON.stringify(entry), 'utf8');
+    expect((await runOnce(root)).hit).toBe(false);
   });
 });

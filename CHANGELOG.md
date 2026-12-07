@@ -369,9 +369,10 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
   `extract`: 215.3 s → 80.5 s. Output is byte-identical to before.
 - **`extract`, `sync` and `check` reuse unchanged results.** Each extractor's
   result is cached in `.docgen/cache/extract/` (git-ignored) and reused only
-  when the docgen build, the configuration, the scanned file list and every
-  file the extractor read, listed or probed are unchanged. Anything that
-  cannot be traced is not cached. A warm `sync`: cal.com 7.1 s, discourse
+  when the docgen build, its installed dependencies, the Node version, the
+  configuration, the scanned file list and every file the extractor read,
+  listed or probed are unchanged. Anything that cannot be traced, and any
+  result whose inputs changed while it was being computed, is not cached. A warm `sync`: cal.com 7.1 s, discourse
   25.0 s, netbox 3.2 s; sentry `extract` 23.7 s with a 567 MB peak heap.
   `--no-cache` turns it off; `--dry-run` reads the cache but never writes it.
   The cache holds results and, per input, its path, size, modification time

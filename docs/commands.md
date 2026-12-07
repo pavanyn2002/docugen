@@ -282,9 +282,11 @@ Output is byte-identical across runs, so regenerating produces no diff unless th
 With `--dry-run`, no files are written and `written` is empty.
 
 Extractor results are cached in `.docgen/cache/extract/` (git-ignored). An
-extractor's result is reused only when the docgen build, the configuration,
-the scanned file list and every file it read are unchanged; otherwise it is
-recomputed. `--dry-run` reads the cache but never writes it. The cache holds
+extractor's result is reused only when the docgen build, its installed
+dependencies, the Node version, the configuration, the scanned file list and
+every file it read are unchanged; otherwise it is recomputed. After restoring
+files in a way that keeps their size and modification time (`cp -p`,
+`rsync -t`, a CI cache), run once with `--no-cache`. `--dry-run` reads the cache but never writes it. The cache holds
 the results and each input's path, size, modification time and sha256
 digest: no file contents and no configuration values. `sync` and `check`
 use the same cache and take the same `--no-cache` flag.

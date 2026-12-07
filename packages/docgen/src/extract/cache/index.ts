@@ -140,7 +140,41 @@ export function buildFingerprint(version: string, dirs: readonly string[], manif
   } catch {
     manifest = '';
   }
-  return sha256(`${version}\n${sha256(manifest)}\n${lines.join('\n')}`);
+  return sha256(`${version}\n${process.version}\n${dependencyVersions()}\n${sha256(manifest)}\n${lines.join('\n')}`);
+}
+
+/**
+ * The installed version of each runtime dependency, one per line. The
+ * dependencies take caret ranges, so `npm update` can change how TypeScript,
+ * yaml or fast-glob read a repository without changing docgen's own files;
+ * that must change the key too. A dependency that cannot be resolved counts
+ * as `?`, which is still stable for one installation.
+ */
+function dependencyVersions(): string {
+  // src/extract/cache or dist/extract/cache: the package directory is three up.
+  const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  let manifest: { dependencies?: Record<string, string> } = {};
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8')) as typeof manifest;
+  } catch {
+    return '';
+  }
+  return Object.keys(manifest.dependencies ?? {})
+    .sort(compareStrings)
+    .map((name) => `${name}@${installedVersion(packageDir, name)}`)
+    .join('\n');
+}
+
+/** `node_modules/<name>/package.json` nearest to `from`, as Node resolves a bare import; `?` when absent. */
+function installedVersion(from: string, name: string): string {
+  for (let dir = from; ; dir = path.dirname(dir)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8')) as { version?: string };
+      return pkg.version ?? '?';
+    } catch {
+      if (dir === path.dirname(dir)) return '?';
+    }
+  }
 }
 
 export class ExtractCache {
@@ -200,9 +234,14 @@ export class ExtractCache {
     for (const input of entry.inputs) {
       if (!this.fingerprints.matches(input)) return { hit: false, reason: 'input-changed' };
     }
-    for (const glob of entry.globs) {
-      const result = await this.files.glob(glob.source, glob.options ?? undefined);
-      if (globDigest(result) !== glob.h) return { hit: false, reason: 'glob-changed' };
+    try {
+      for (const glob of entry.globs) {
+        const result = await this.files.glob(glob.source, glob.options ?? undefined);
+        if (globDigest(result) !== glob.h) return { hit: false, reason: 'glob-changed' };
+      }
+    } catch {
+      // A malformed glob record: recompute rather than fail the run.
+      return { hit: false, reason: 'unreadable' };
     }
     try {
       return { hit: true, result: decodeFaithfully(entry.result) as ExtractResult };
@@ -246,7 +285,7 @@ export class ExtractCache {
     for (const [absolute, kind] of [...trace.accesses].sort(([a], [b]) => compareStrings(a, b))) {
       // docgen's own cache directory is not an input (and is rewritten by this very run).
       if (absolute === this.dir || absolute.startsWith(`${this.dir}${path.sep}`)) continue;
-      const record = this.fingerprints.record(absolute, kind);
+      const record = this.fingerprints.record(absolute, kind, trace.seen.get(absolute));
       if (record === null) return `not stored: ${absolute} changed during the run`;
       inputs.push(record);
     }

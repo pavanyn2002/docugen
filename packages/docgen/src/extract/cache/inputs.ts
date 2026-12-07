@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AccessKind } from '../../util/fs-trace.js';
+import { statSignature } from '../../util/fs-trace.js';
 import type { RepoFiles } from '../../util/repo-files.js';
 import { compareStrings } from '../../util/sort.js';
 
@@ -89,9 +90,19 @@ export class InputFingerprints {
     private readonly runStartedAt: number,
   ) {}
 
-  /** The record for an access, or null when the path changed too recently to be trusted. */
-  record(absolute: string, kind: AccessKind): InputRecord | null {
-    const key = `${KIND_CODE[kind]}\u0000${absolute}`;
+  /**
+   * The record for an access, or null when it cannot be trusted: the path
+   * changed too recently, it changed since the extractor first touched it
+   * (`seen`, its {@link statSignature} then), or the run read bytes from a
+   * file that no longer exists. Records are memoised per path and state, not
+   * per path: a file edited between two extractors' stores gets a new record,
+   * and the later extractor's own `seen` decides whether it may be stored.
+   */
+  record(absolute: string, kind: AccessKind, seen?: string): InputRecord | null {
+    const now = statSignature(absolute);
+    if (seen !== undefined && seen !== now) return null;
+    if (kind === 'content' && !now.startsWith('f:') && this.files.hashOf(absolute) !== undefined) return null;
+    const key = `${KIND_CODE[kind]}\u0000${absolute}\u0000${now}`;
     const known = this.current.get(key);
     if (known !== undefined) return known;
     const value = this.compute(absolute, kind);

@@ -37,12 +37,20 @@ export type AccessKind = 'content' | 'stat' | 'exists' | 'dir';
 export interface FsTrace {
   /** Absolute paths by the strongest kind of access seen (content > dir > stat > exists). */
   readonly accesses: ReadonlyMap<string, AccessKind>;
+  /**
+   * Each path's {@link statSignature} when the traced code first touched it.
+   * The cache compares it with the path's state when the result is stored: a
+   * path that changed or vanished in between means the result may describe a
+   * state the stored fingerprint does not, so it is not stored.
+   */
+  readonly seen: ReadonlyMap<string, string>;
   /** Calls whose inputs cannot be re-checked; non-empty means the trace is incomplete. */
   readonly untraceable: readonly string[];
 }
 
 interface Recorder {
   readonly accesses: Map<string, AccessKind>;
+  readonly seen: Map<string, string>;
   readonly untraceable: string[];
 }
 
@@ -82,13 +90,36 @@ function toAbsolute(target: unknown): string | undefined {
   return undefined;
 }
 
+// Captured before any trace wraps `fs`, so taking a signature is never itself recorded.
+const rawStatSync = fs.statSync.bind(fs);
+
+/**
+ * A path's type, size and modification time, or `-` when it does not exist:
+ * cheap (one stat) and enough to tell that a path changed between two moments
+ * of one run. Not a content fingerprint.
+ */
+export function statSignature(absolute: string): string {
+  try {
+    const stats = rawStatSync(absolute);
+    const type = stats.isFile() ? 'f' : stats.isDirectory() ? 'd' : 'o';
+    return `${type}:${stats.size}:${stats.mtimeMs}`;
+  } catch {
+    return '-';
+  }
+}
+
 /** Note an access in every active trace. Exported for the run's file view, whose cached reads bypass `fs`. */
 export function recordAccess(target: string, kind: AccessKind): void {
   if (recorders.size === 0) return;
   const absolute = path.resolve(target);
+  let signature: string | undefined;
   for (const recorder of recorders) {
     const previous = recorder.accesses.get(absolute);
     if (previous === undefined || RANK[kind] > RANK[previous]) recorder.accesses.set(absolute, kind);
+    if (!recorder.seen.has(absolute)) {
+      signature ??= statSignature(absolute);
+      recorder.seen.set(absolute, signature);
+    }
   }
 }
 
@@ -171,12 +202,12 @@ function install(): () => void {
  * can only over-report, and over-reporting only makes the cache miss more.
  */
 export async function traceFs<T>(work: () => Promise<T>): Promise<{ readonly value: T; readonly trace: FsTrace }> {
-  const recorder: Recorder = { accesses: new Map(), untraceable: [] };
+  const recorder: Recorder = { accesses: new Map(), seen: new Map(), untraceable: [] };
   if (recorders.size === 0) restore = install();
   recorders.add(recorder);
   try {
     const value = await work();
-    return { value, trace: { accesses: recorder.accesses, untraceable: recorder.untraceable } };
+    return { value, trace: { accesses: recorder.accesses, seen: recorder.seen, untraceable: recorder.untraceable } };
   } finally {
     recorders.delete(recorder);
     if (recorders.size === 0) {
