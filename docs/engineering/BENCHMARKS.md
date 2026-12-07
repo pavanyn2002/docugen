@@ -101,6 +101,7 @@ Peak RSS mostly measures how lazily the garbage collector runs. Running under
 | Command | Before the fixes | After |
 |---|---|---|
 | `extract --dry-run`, 1.5 GB heap | completes, 83.9 s | (unchanged) |
+| `extract --dry-run`, 1 GB heap (2.0.0) | completes, 101.5 s | completes, 58.5 s (`--no-cache`) |
 | `index --no-symbols`, fresh, 3 GB heap | completes, 93.6 s | (unchanged) |
 | `index --no-symbols`, rerun with no change, 3 GB heap | **out of memory** at about 57 s | completes: cache hit, 10.0 s, 868 MB RSS |
 | `index --no-symbols`, one file changed, 3 GB heap | **out of memory** at about 60 s | completes: scoped (19 files), 96.8 s, 2.9 GB RSS |
@@ -312,7 +313,42 @@ On large Go repositories the extra time is parsing every Go file that imports
 
 Output was byte-identical before and after on those Python repositories.
 
-<!-- TODO(integrator): performance -->
+### Incremental runs (2.0.0, 2026-12-07)
+
+Measured on a Windows laptop (Node 24.14, heap limit 3072 MB, one repository
+at a time), not the cloud container of the 2026-11-30 baseline, so not
+comparable with the tables above. `docgen --verbose sync` on a scratch copy.
+In every row base (2.0 readers before the shared walk), no-cache, cold and
+warm wrote the same files byte for byte, and touched wrote the same files as
+touched no-cache.
+
+| Repository | Touched file | base | no-cache | cold | warm | touched | touched no-cache |
+|---|---|---|---|---|---|---|---|
+| bitwarden/server | `src/Api/Controllers/DevicesController.cs` | 25.6 s | 13.5 s | 14.6 s | 7.4 s | 14.5 s | 15.6 s |
+| mastodon/mastodon | `app/controllers/application_controller.rb` | 26.3 s | 10.4 s | 10.7 s | 6.0 s | 9.3 s | 9.1 s |
+| discourse/discourse | `app/controllers/application_controller.rb` | 105.9 s | 43.5 s | 41.4 s | 25.0 s | 35.7 s | 39.4 s |
+| calcom/cal.com | `apps/api/v2/src/app.controller.ts` | 94.7 s | 15.7 s | 16.9 s | 7.1 s | 18.0 s | 16.9 s |
+| netbox-community/netbox | `netbox/netbox/urls.py` | 19.5 s | 11.0 s | 10.1 s | 3.2 s | 9.8 s | 9.8 s |
+
+getsentry/sentry at `1546283d`, `extract --json`:
+
+| Run | Wall | Peak heap |
+|---|---|---|
+| base | 215.3 s | 1,698 MB |
+| no-cache | 80.5 s | 1,562 MB |
+| cold | 84.4 s | 1,441 MB |
+| warm | 23.7 s | 567 MB |
+| touched (`src/sentry/api/urls.py`) | 74.7 s | 1,410 MB |
+| touched no-cache | 68.7 s | 908 MB |
+
+What made base slow was serial re-reading (cal.com: 82,671 reads, 72.6% of
+the run idle) and repeated walks (discourse: 95 walks of the whole tree), not
+parse-tree lifetime or quadratic loops. Peak heap of one build swings by
+several hundred MB between runs, so the heap a run needs was measured with a
+cap: on sentry both builds complete under 1 GB with identical output and run
+out under 640 MB. A warm run is bounded by fixed costs outside the
+extractors: process start, configuration loading, the shared walk, stack
+detection, the evidence graph and rendering.
 
 ## Not yet measured
 

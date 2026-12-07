@@ -275,10 +275,19 @@ docgen extract --dry-run --json
 | `-o, --out <path>` | Override the output directory. |
 | `--only <ids>` | Restrict to some extractors: `routes`, `schema`, `endpoints`, `jobs`, `config`, `deps`. |
 | `--dry-run` | Report what would be generated, writing nothing. |
+| `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable summary on stdout. Its `written` array includes `.gitattributes` only when that file was created or modified. |
 
 Output is byte-identical across runs, so regenerating produces no diff unless the code changed.
 With `--dry-run`, no files are written and `written` is empty.
+
+Extractor results are cached in `.docgen/cache/extract/` (git-ignored). An
+extractor's result is reused only when the docgen build, the configuration,
+the scanned file list and every file it read are unchanged; otherwise it is
+recomputed. `--dry-run` reads the cache but never writes it. The cache holds
+the results and each input's path, size, modification time and sha256
+digest: no file contents and no configuration values. `sync` and `check`
+use the same cache and take the same `--no-cache` flag.
 
 ---
 
@@ -586,6 +595,7 @@ docgen sync --json
 | Flag | Effect |
 |---|---|
 | `--dry-run` | Report what would change without writing. |
+| `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable output on stdout. |
 
 Re-renders from the current code and the committed cards and answers, writes only files whose bytes actually differ, and deletes pages for surfaces that no longer exist.
@@ -615,6 +625,7 @@ docgen check --json
 | `--base <ref>` | Git comparison base for change-scoped plan and handoff policies. |
 | `--as-of <timestamp>` | Override exception evaluation time for reproducible audits. |
 | `--strict` | Also fail on unanswered questions and untriaged answers. |
+| `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable output on stdout. |
 
 Never calls a model, so it costs nothing per pull request and cannot be flaky. Three kinds of drift are reported separately:

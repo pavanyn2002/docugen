@@ -66,12 +66,12 @@ worse than a reported one.
 
 ## Performance
 
-<!-- TODO(integrator): performance -->
-
 | Limit | Reported? |
 |---|---|
-| The whole repository is held in memory during a run. On getsentry/sentry (about 23,000 files), `extract` completes within a 1.5 GB heap, and `index --no-symbols` within 3 GB both fresh and incremental (measured with 1.6.0, see BENCHMARKS.md; not re-measured with the 2.0 readers). Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | Progress is shown per phase and extractor on a terminal. Memory is not reported. |
-| `extract`, `check` and `sync` re-read the whole repository on every run. Incremental partitions exist only for `docgen index`, and even there a one-file change on sentry took 97 s against 94 s for a fresh index: most extractors still read every file in a scoped run. | No. |
+| The whole repository is held in memory during a run. On getsentry/sentry (about 23,000 files), `extract` completes within a 1 GB heap and runs out under 640 MB, as 1.x did; `index --no-symbols` completes within 3 GB both fresh and incremental (see BENCHMARKS.md). A run keeps file text it has read in memory, up to 192 M characters or a sixteenth of the heap limit, whichever is smaller. Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | Progress is shown per phase and extractor on a terminal. Memory is not reported. |
+| `extract`, `check` and `sync` walk the tree once per run and reuse an extractor's previous result when nothing it read changed (`.docgen/cache/extract/`, `--no-cache` to turn off). Any file added, deleted or renamed in the scanned tree recomputes every extractor, and an extractor that scans every source file of a language is recomputed by any edit to one. When most extractors rerun, recording their inputs can cost more than the reuse saves (a sentry `urls.py` edit: 74.7 s against 68.7 s uncached). | Per extractor with `--verbose`: reused, or the reason it was recomputed. |
+| On a repository whose `.gitignore` has `!` negations, configuration loading walks the tree separately (2 to 3 s on large repositories), and adding or removing an ignored file recomputes every extractor. | No. |
+| A result whose inputs changed within 3 s of the run's start, or during it, is not cached: an edit in the same second can keep the same size and modification time. | With `--verbose`. |
 | Syntax-tree parsing costs time on large repositories: each candidate Java, Kotlin, Go, Ruby, PHP and C# file is parsed (after a cheap text filter). In the side-by-side runs, most repositories took about as long as with 1.x. Large Go repositories were slower: photoprism 16.4 s → 20.7 s and portainer 39.9 s → 45.0 s for a full `extract --only endpoints`. GORM adds 2.5 to 3.5 s on large Go repositories. | No. |
 
 ## Packaging

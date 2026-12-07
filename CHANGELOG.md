@@ -362,7 +362,20 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
   `/count.Counter/IncrementCount` and `/singleton_count.Counter/IncrementCount`.
   In `docgen diff`, a shape that gains or drops a package qualifier is `info`.
 
-<!-- TODO(integrator): performance -->
+- **Faster runs on large repositories.** A run walks the tree once and reads
+  each file once; every reader's glob is answered from that one walk with
+  fast-glob's own matching. Uncached `sync`: cal.com 94.7 s → 15.7 s,
+  discourse 105.9 s → 43.5 s, bitwarden-server 25.6 s → 13.5 s. sentry
+  `extract`: 215.3 s → 80.5 s. Output is byte-identical to before.
+- **`extract`, `sync` and `check` reuse unchanged results.** Each extractor's
+  result is cached in `.docgen/cache/extract/` (git-ignored) and reused only
+  when the docgen build, the configuration, the scanned file list and every
+  file the extractor read, listed or probed are unchanged. Anything that
+  cannot be traced is not cached. A warm `sync`: cal.com 7.1 s, discourse
+  25.0 s, netbox 3.2 s; sentry `extract` 23.7 s with a 567 MB peak heap.
+  `--no-cache` turns it off; `--dry-run` reads the cache but never writes it.
+  The cache holds results and, per input, its path, size, modification time
+  and sha256, never file contents or configuration values.
 
 ### Fixed
 
