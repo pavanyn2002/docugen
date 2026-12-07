@@ -2,7 +2,7 @@
 
 All notable changes to Docugen are documented here.
 
-## 2.0.0 — 2026-12-08
+## 2.0.0 — 2026-12-07
 
 The Java, Kotlin, Go, Ruby, PHP and C# readers (endpoints, database schema and
 background jobs) are no longer pattern matchers. They read tree-sitter syntax
