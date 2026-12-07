@@ -20,6 +20,11 @@ export interface ExtractCommandOptions {
   readonly json: boolean;
   /** Skip writing files; report what would be produced. */
   readonly dryRun?: boolean;
+  /**
+   * Reuse unchanged extractor results (`.docgen/cache/extract`); a dry run
+   * reads the cache but never writes it. The CLI turns it on unless `--no-cache`.
+   */
+  readonly cache?: boolean;
   readonly logger: Logger;
 }
 
@@ -65,6 +70,7 @@ export async function runExtractCommand(options: ExtractCommandOptions): Promise
     config,
     logger: options.logger,
     includeSymbols: (await loadFeatureRecords(config.root)).length > 0,
+    cache: options.cache !== true ? 'off' : options.dryRun === true ? 'read' : 'read-write',
     ...(only === undefined ? {} : { only }),
   });
 

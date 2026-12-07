@@ -1,6 +1,5 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
@@ -19,6 +18,7 @@ import {
   resolvePythonModule,
   stripPythonComments,
 } from './python.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * FastAPI endpoints.
@@ -513,7 +513,7 @@ export async function extractFastApiEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }
@@ -984,7 +984,7 @@ class RouterClassResolver {
     if (!this.sources.has(file)) {
       let contents: string | undefined;
       try {
-        contents = stripPythonComments(await fs.readFile(path.join(this.root, file), 'utf8'));
+        contents = stripPythonComments(await readRepoText(path.join(this.root, file)));
       } catch {
         contents = undefined;
       }

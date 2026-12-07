@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

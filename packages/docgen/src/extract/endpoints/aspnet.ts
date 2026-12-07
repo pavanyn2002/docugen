@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry } from '../../types/entries.js';
@@ -18,6 +17,7 @@ import type { CsExpr, CsFile, CsFunction, CsType } from './aspnet-syntax.js';
 import { visitExpressions, visitStatementExpressions } from './aspnet-values.js';
 import { PROJECT_FILE_GLOBS } from '../schema/efcore-projects.js';
 import { fillCSharpShapes } from '../shapes/csharp.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * ASP.NET Core endpoints: controllers, minimal APIs, SignalR hubs and gRPC
@@ -200,7 +200,7 @@ export async function extractAspNetEndpoints(args: { root: string; exclude: read
       continue;
     }
     try {
-      contents.set(relative, await fs.readFile(path.join(args.root, relative), 'utf8'));
+      contents.set(relative, await readRepoText(path.join(args.root, relative)));
     } catch {
       continue;
     }
@@ -220,7 +220,7 @@ async function readProjectFiles(args: { root: string; exclude: readonly string[]
   const out = new Map<string, string>();
   for (const relative of files) {
     try {
-      out.set(relative, await fs.readFile(path.join(args.root, relative), 'utf8'));
+      out.set(relative, await readRepoText(path.join(args.root, relative)));
     } catch {
       continue;
     }

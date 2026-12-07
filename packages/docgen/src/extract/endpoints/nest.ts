@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
@@ -13,6 +13,7 @@ import { evaluateStaticString, type StaticModule } from './static-string.js';
 import { joinPath, paramsOf } from './paths.js';
 import { applyNestMiddleware, parseNestMiddleware } from './nest-middleware.js';
 import type { MiddlewareBinding } from './nest-middleware.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * NestJS controllers.
@@ -69,7 +70,7 @@ export async function extractNestEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }
@@ -354,7 +355,7 @@ async function staticEvaluation(root: string, files: readonly string[]): Promise
       if (cache.has(file)) return cache.get(file);
       let module: StaticModule | undefined;
       try {
-        const source = parseSourceFile(file, await fs.readFile(path.join(root, file), 'utf8'));
+        const source = parseSourceFile(file, await readRepoText(path.join(root, file)));
         module = { file, source, bindings: readModuleBindings(source) };
       } catch {
         module = undefined;
@@ -622,7 +623,7 @@ async function applyRootModules(
   for (const file of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(root, file), 'utf8');
+      contents = await readRepoText(path.join(root, file));
     } catch {
       continue;
     }
@@ -796,7 +797,7 @@ async function scanRouteMetadata(root: string, files: readonly string[]): Promis
   for (const file of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(root, file), 'utf8');
+      contents = await readRepoText(path.join(root, file));
     } catch {
       continue;
     }

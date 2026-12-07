@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../util/glob.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Gap } from '../types/core.js';
@@ -7,6 +7,7 @@ import { compareStrings } from '../util/sort.js';
 import { parseRubySync } from './ruby-ast.js';
 import type { ParsedRuby, RubyNode } from './ruby-ast.js';
 import { constantText } from './ruby-values.js';
+import { readRepoText } from '../util/repo-files.js';
 
 /**
  * The Ruby files of a repository, read once, with the cheap indexes the Ruby
@@ -79,7 +80,7 @@ export class RubyRepo {
     for (let start = 0; start < files.length; start += BATCH) {
       const batch = files.slice(start, start + BATCH);
       const contents = await Promise.all(
-        batch.map((file) => fs.promises.readFile(path.join(root, file), 'utf8').then((text) => text, () => undefined)),
+        batch.map((file) => readRepoText(path.join(root, file)).then((text) => text, () => undefined)),
       );
       batch.forEach((file, index) => repo.index(file, contents[index]));
     }

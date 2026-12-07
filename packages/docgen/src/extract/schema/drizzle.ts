@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
@@ -14,6 +13,7 @@ import type { DrizzleFileScan, ImportBinding, RawColumn, RawTable, VariableRef }
 import { JS_SOURCE_GLOB, JS_TEST_GLOBS, propertyKey } from './js-schema-sources.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Drizzle ORM table declarations.
@@ -49,7 +49,7 @@ export const drizzleProvider: SchemaProvider = {
       const isConfig = /(?:^|\/)drizzle\.config\.[cm]?[jt]s$/.test(relative);
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }
@@ -185,7 +185,7 @@ class Resolver {
     const stars: string[] = [];
     let contents = '';
     try {
-      contents = await fs.readFile(path.join(this.root, file), 'utf8');
+      contents = await readRepoText(path.join(this.root, file));
     } catch {
       // An unreadable barrel simply resolves nothing.
     }
@@ -473,7 +473,7 @@ export async function drizzleGeneratedMigrationGlobs(args: {
   for (const config of configs) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, config), 'utf8');
+      contents = await readRepoText(path.join(args.root, config));
     } catch {
       continue;
     }

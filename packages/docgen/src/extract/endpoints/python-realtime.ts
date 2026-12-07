@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';

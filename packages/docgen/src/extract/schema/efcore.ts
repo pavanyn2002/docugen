@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import { toPosix } from '../../util/paths.js';
@@ -23,6 +22,7 @@ import { scanConfigScopes, scanDbSets, scanEfClasses } from './efcore-scan.js';
 import type { EfClass, EfConfigScope, EfDbSet } from './efcore-scan.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Entity Framework Core models, from the C# syntax tree (tree-sitter).
@@ -56,7 +56,7 @@ export const efCoreProvider: SchemaProvider = {
     const contents = new Map<string, string>();
     for (const relative of files) {
       try {
-        contents.set(relative, await fs.readFile(path.join(context.root, relative), 'utf8'));
+        contents.set(relative, await readRepoText(path.join(context.root, relative)));
       } catch {
         continue;
       }
@@ -70,7 +70,7 @@ export const efCoreProvider: SchemaProvider = {
     });
     for (const relative of projectFiles.map(toPosix).sort(compareStrings)) {
       try {
-        projects.set(relative, await fs.readFile(path.join(context.root, relative), 'utf8'));
+        projects.set(relative, await readRepoText(path.join(context.root, relative)));
       } catch {
         continue;
       }

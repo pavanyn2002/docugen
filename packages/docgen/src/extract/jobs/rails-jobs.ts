@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { JobEntry } from '../../types/entries.js';
@@ -19,6 +18,7 @@ import {
 import { parseSidekiqSchedule, parseSolidQueueRecurring } from './rails-schedules.js';
 
 export { parseSidekiqSchedule, parseSolidQueueRecurring } from './rails-schedules.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Background work in a Rails application, read from the Ruby syntax tree.
@@ -55,7 +55,7 @@ export async function extractRailsJobs(args: {
 }): Promise<RailsJobsResult> {
   const ignore = [...args.exclude, ...RUBY_TREE_IGNORE_GLOBS];
   const read = (relative: string): Promise<string | undefined> =>
-    fs.readFile(path.join(args.root, relative), 'utf8').then(
+    readRepoText(path.join(args.root, relative)).then(
       (contents) => contents,
       () => undefined,
     );

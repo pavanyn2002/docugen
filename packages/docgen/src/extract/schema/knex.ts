@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
@@ -11,6 +10,7 @@ import { readTableBuilder } from './knex-table.js';
 import type { TableOp } from './knex-table.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Knex migrations.
@@ -47,7 +47,7 @@ export const knexProvider: SchemaProvider = {
     for (const relative of files) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }

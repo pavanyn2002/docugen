@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, GatewayPolicySummary } from '../../types/entries.js';
 import type { ResolvedConfig } from '../../config/schema.js';

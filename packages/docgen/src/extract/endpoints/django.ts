@@ -1,6 +1,5 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { descendants, field, loadGrammar, namedChildren, withTreeSync } from '../../parse/tree-sitter.js';
 import type { Gap } from '../../types/core.js';
@@ -25,6 +24,7 @@ import {
   routerNameOfInclude,
   routersAssignedToUrlpatterns,
 } from './drf.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Django URL configuration.
@@ -275,7 +275,7 @@ export async function extractDjangoEndpoints(args: {
   for (const relative of files) {
     let contents: string;
     try {
-      contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      contents = await readRepoText(path.join(args.root, relative));
     } catch {
       continue;
     }

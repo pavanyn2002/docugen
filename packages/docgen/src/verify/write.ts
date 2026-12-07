@@ -33,6 +33,8 @@ export async function syncGenerated(args: {
   logger: Logger;
   /** Compute what would change without touching the filesystem. */
   dryRun?: boolean;
+  /** Reuse unchanged extractor results from `.docgen/cache/extract` (`docgen sync`; off unless asked). */
+  cache?: boolean;
 }): Promise<SyncReport> {
   const { config } = args;
   const outDir = toPosix(config.outDir);
@@ -40,6 +42,7 @@ export async function syncGenerated(args: {
   const run = await runExtraction({
     config,
     logger: args.logger,
+    cache: args.cache !== true ? 'off' : args.dryRun === true ? 'read' : 'read-write',
     includeSymbols: (await loadFeatureRecords(config.root)).length > 0,
   });
   const expected = await computeExpectedFiles(run);

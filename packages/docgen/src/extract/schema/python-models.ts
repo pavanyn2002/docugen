@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaRelation } from '../../types/entries.js';
@@ -17,6 +16,7 @@ import {
   scanPythonClasses,
 } from './python-model-scan.js';
 import type { FieldReading, RawAttribute, RawClass, RawCoreTable } from './python-model-scan.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Django, SQLAlchemy (including Flask-SQLAlchemy) and SQLModel models.
@@ -57,7 +57,7 @@ export const pythonModelsProvider: SchemaProvider = {
     for (const relative of files) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }

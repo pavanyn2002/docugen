@@ -3,7 +3,8 @@ import { EXTRACTOR_IDS } from './types/core.js';
 import type { ExtractResult, ExtractorId, GenerationContext } from './types/core.js';
 import type { ResolvedConfig } from './config/schema.js';
 import { getExtractors, getUnimplementedIds } from './extract/registry.js';
-import { scopeExtractResult, type ExtractorContext } from './extract/types.js';
+import { scopeExtractResult, type Extractor, type ExtractorContext } from './extract/types.js';
+import { ExtractCache } from './extract/cache/index.js';
 import { detectStack } from './detect/stack.js';
 import type { StackReport } from './detect/stack.js';
 import { buildInventory } from './detect/inventory.js';
@@ -26,6 +27,7 @@ import { mapSurfacesIntoGraph } from './graph/surfaces.js';
 import { loadRequirements } from './requirements/store.js';
 import { mapRequirementsIntoGraph } from './requirements/graph.js';
 import { scanTestReferences } from './trace/scan.js';
+import { RepoFiles, withRepoFiles } from './util/repo-files.js';
 
 export interface RunResult {
   readonly context: GenerationContext;
@@ -70,7 +72,16 @@ export interface RunOptions {
   readonly partitionFiles?: ReadonlySet<string>;
   /** Previously validated, unaffected evidence carried into a scoped run. */
   readonly seedGraph?: EvidenceGraph;
+  /**
+   * The incremental extract cache (extract/cache/): `read-write` reuses and
+   * stores results, `read` only reuses them (dry runs write nothing), `off`
+   * (the default for programmatic callers) recomputes everything. Scoped runs
+   * (`partitionFiles`) never use it.
+   */
+  readonly cache?: ExtractCacheMode;
 }
+
+export type ExtractCacheMode = 'off' | 'read' | 'read-write';
 
 /**
  * Run the static lane.
@@ -80,8 +91,23 @@ export interface RunOptions {
  * be serialised to JSON, diffed, or re-rendered without re-parsing.
  */
 export async function runExtraction(options: RunOptions): Promise<RunResult> {
-  const { config, logger } = options;
   const startedAt = Date.now();
+  // One directory walk and one text cache for the whole run (util/repo-files.ts).
+  const files = new RepoFiles({ root: options.config.root, exclude: options.config.effectiveExclude });
+  return withRepoFiles(files, async () => {
+    await files.prepare();
+    const result = await runInScope(options, startedAt, files);
+    const stats = files.stats();
+    options.logger.debug(
+      `file view: ${stats.reads} reads (${stats.textHits} from memory), ` +
+        `${stats.globs} globs (${stats.emulatedGlobs} from the shared walk, ${stats.memoGlobs} repeated), ${stats.keptChars} chars kept`,
+    );
+    return result;
+  });
+}
+
+async function runInScope(options: RunOptions, startedAt: number, files: RepoFiles): Promise<RunResult> {
+  const { config, logger } = options;
 
   const requested: readonly ExtractorId[] =
     options.only !== undefined && options.only.length > 0 ? options.only : EXTRACTOR_IDS;
@@ -111,12 +137,24 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
   };
   const results = new Map<ExtractorId, ExtractResult>();
 
+  const cacheMode = options.cache ?? 'off';
+  const cache =
+    cacheMode === 'off' || options.partitionFiles !== undefined
+      ? undefined
+      : new ExtractCache({
+          config,
+          workspaces: stack.workspaces,
+          files,
+          runStartedAt: startedAt,
+          readOnly: cacheMode === 'read',
+        });
+
   for (const extractor of getExtractors()) {
     if (!enabled.includes(extractor.id)) continue;
     logger.debug(`running extractor: ${extractor.id}`);
     logger.progress?.(`reading ${extractor.id}`);
     const extractorStarted = Date.now();
-    const extracted = await extractor.run(extractorContext);
+    const extracted = await runExtractor(extractor, extractorContext, cache, logger);
     const result = scopeExtractResult(extracted, options.partitionFiles);
     results.set(extractor.id, result);
     logger.progress?.(
@@ -176,4 +214,22 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
     disabled,
     totalDurationMs: Date.now() - startedAt,
   };
+}
+
+/** Run one extractor, or reuse its cached result when nothing it read has changed. */
+async function runExtractor(
+  extractor: Extractor,
+  context: ExtractorContext,
+  cache: ExtractCache | undefined,
+  logger: Logger,
+): Promise<ExtractResult> {
+  if (cache === undefined) return extractor.run(context);
+  const lookup = await cache.lookup(extractor.id);
+  if (lookup.hit) {
+    logger.debug(`${extractor.id}: reused from the extract cache`);
+    return lookup.result;
+  }
+  const computed = await cache.compute(extractor.id, () => extractor.run(context));
+  logger.debug(`${extractor.id}: extract cache miss (${lookup.reason}); ${computed.stored}`);
+  return computed.result;
 }

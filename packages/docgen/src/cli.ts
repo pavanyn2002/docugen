@@ -76,6 +76,11 @@ interface GlobalOptions {
   json?: boolean;
 }
 
+/** Shared by extract, sync and check, which reuse unchanged extractor results by default. */
+const NO_CACHE_HELP =
+  'recompute every extractor instead of reusing results whose inputs are unchanged ' +
+  '(.docgen/cache/extract; output is identical either way, --dry-run never writes the cache)';
+
 function resolveLogLevel(options: GlobalOptions): LogLevel {
   if (options.quiet === true) return 'error';
   if (options.verbose === true) return 'debug';
@@ -709,13 +714,15 @@ export function buildCli(): Command {
     .option('--only <ids>', 'comma-separated extractors, e.g. routes,schema')
     .option('--dry-run', 'report what would be generated without writing files', false)
     .option('--json', 'machine-readable output on stdout', false)
-    .action(async (commandOptions: { out?: string; only?: string; json?: boolean; dryRun?: boolean }) => {
+    .option('--no-cache', NO_CACHE_HELP)
+    .action(async (commandOptions: { out?: string; only?: string; json?: boolean; dryRun?: boolean; cache?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runExtractCommand({
         ...repositoryContext(globals),
         ...(commandOptions.out === undefined ? {} : { outDir: commandOptions.out }),
         ...(commandOptions.only === undefined ? {} : { only: commandOptions.only }),
         dryRun: commandOptions.dryRun === true,
+        cache: commandOptions.cache !== false,
         json: commandOptions.json === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });
@@ -869,11 +876,13 @@ export function buildCli(): Command {
     .description('bring every generated file up to date — no model, no cost')
     .option('--dry-run', 'report what would change without writing', false)
     .option('--json', 'machine-readable output on stdout', false)
-    .action(async (commandOptions: { dryRun?: boolean; json?: boolean }) => {
+    .option('--no-cache', NO_CACHE_HELP)
+    .action(async (commandOptions: { dryRun?: boolean; json?: boolean; cache?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runSyncCommand({
         ...repositoryContext(globals),
         dryRun: commandOptions.dryRun === true,
+        cache: commandOptions.cache !== false,
         json: commandOptions.json === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });
@@ -886,13 +895,15 @@ export function buildCli(): Command {
     .option('--as-of <timestamp>', 'override policy exception evaluation time (ISO-8601)')
     .option('--strict', 'also fail on unanswered questions and untriaged answers', false)
     .option('--json', 'machine-readable output on stdout', false)
-    .action(async (commandOptions: { base?: string; asOf?: string; strict?: boolean; json?: boolean }) => {
+    .option('--no-cache', NO_CACHE_HELP)
+    .action(async (commandOptions: { base?: string; asOf?: string; strict?: boolean; json?: boolean; cache?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runCheckCommand({
         ...repositoryContext(globals),
         ...(commandOptions.base === undefined ? {} : { base: commandOptions.base }),
         ...(commandOptions.asOf === undefined ? {} : { asOf: commandOptions.asOf }),
         strict: commandOptions.strict === true,
+        cache: commandOptions.cache !== false,
         json: commandOptions.json === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });

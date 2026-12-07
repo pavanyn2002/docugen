@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
 import type { RouteEntry } from '../../types/entries.js';
@@ -15,6 +14,7 @@ import {
   ts,
   walk,
 } from '../../util/ts-ast.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * React Router, for SPAs with a central route table.
@@ -72,7 +72,7 @@ export async function extractReactRouterRoutes(args: {
     const cached = readCache.get(relative);
     if (cached !== undefined) return cached;
     try {
-      const contents = await fs.readFile(path.join(args.root, relative), 'utf8');
+      const contents = await readRepoText(path.join(args.root, relative));
       readCache.set(relative, contents);
       return contents;
     } catch {

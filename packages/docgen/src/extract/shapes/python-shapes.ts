@@ -1,4 +1,4 @@
-import fg from 'fast-glob';
+import fg from '../../util/glob.js';
 import type { Gap } from '../../types/core.js';
 import type { EndpointEntry, ShapeRef } from '../../types/entries.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';

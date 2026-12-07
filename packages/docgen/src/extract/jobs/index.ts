@@ -1,5 +1,4 @@
-import fg from 'fast-glob';
-import fs from 'node:fs/promises';
+import fg from '../../util/glob.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Gap, Skip, SourceRef } from '../../types/core.js';
@@ -18,6 +17,7 @@ import { extractDotnetJobs } from './dotnet-jobs.js';
 import { extractSymfonyJobs } from './symfony-jobs.js';
 import { extractGoJobs } from './go-jobs.js';
 import { compareStrings } from '../../util/sort.js';
+import { readRepoText } from '../../util/repo-files.js';
 
 /**
  * Background work: queue consumers, cron jobs, and scheduled tasks.
@@ -51,7 +51,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
     for (const relative of files) {
       let contents: string;
       try {
-        contents = await fs.readFile(path.join(context.root, relative), 'utf8');
+        contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }
