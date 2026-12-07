@@ -445,3 +445,84 @@ matrix."
   (`PhpClassLocator`), `php-tree.ts`, `csharp-tree.ts`,
   `schema/efcore-projects.ts` (`nullableProjects`), `ruby-ast.ts`,
   `ruby-repo.ts`, `go-packages.ts`.
+
+## Nested shapes
+
+Before this change, a type that only a field named never reached the
+snapshot's `shapes` section or api.md. For example, Gin's
+`CreateUser{ Address Address }` gave the field `shape: "Address"`, but
+`Address` itself was not listed, so a change inside `Address` was not seen.
+The JVM, Go, C# and PHP fill functions now also return the declarations
+their fields' `shape` names resolve to, read with their fields,
+recursively:
+
+- **Shared walk:** `collectNested` in `shapes/common.ts`. It is a
+  breadth-first walk with a visited set keyed by kind, role, name and
+  declaration, so cycles end, and it stops at 8 levels. Each nested type is
+  read in the role of the shape that refers to it.
+- **Naming:** nested types are named like that reader's endpoint shapes:
+  the field's `shape` text, the parent's kind, and (Go and PHP) the
+  declaring file. `fieldShapeKey` therefore links the field to it.
+- **PHP:** a JsonResource that `new`, `::make` or `::collection` names in
+  `toArray()`, and a `#[MapRequestPayload]` property's class (inherited
+  ones included). A FormRequest has none.
+- **Ruby:** has none. A nested `permit` is a dotted field name of the same
+  shape.
+- **Plumbing:** each reader's result carries the nested types in an
+  optional `shapes` property. That property is local to the reader's
+  result interface, not `src/types`. `endpoints/index.ts` merges them into
+  `EndpointsResult.shapes` after the TypeScript/Python resolver's shapes,
+  sorted by kind, name and file. It keeps the resolver's list as is when
+  no reader returns any.
+- **Join:** the catalog joins several readings of one declaration
+  (`merged()` in `drift/shape-catalog.ts`, unchanged). A type that is an
+  endpoint's response and also nested in a request is therefore catalogued
+  as true of both directions.
+
+Coverage: the endpoints extractor run on base (686096f) and on this branch,
+one repo at a time with a 3072 MB heap. Endpoints, guards and gaps are
+byte-identical on all 13 repos. api.md is identical above its shapes
+section.
+
+| Repo | Nested readings | New snapshot shapes | Existing entries changed | Time base → branch |
+|---|---:|---:|---|---:|
+| mall | 9 | 9 (122 → 131) | 2, links only | 1.20 s → 1.23 s |
+| klaw | 33 | 26 (117 → 143) | 23: 22 links only, plus `EnvParams` (joined) | 4.54 s → 4.51 s |
+| bitwarden-server | 173 | 136 (395 → 531) | 107, links only | 6.22 s → 6.11 s |
+| photoprism | 52 | 43 (27 → 70) | 9, links only | 6.26 s → 6.23 s |
+| eshop | 7 | 5 (21 → 26) | 4, links only | 1.12 s → 1.09 s |
+| koel | 5 (1 incomplete) | 0 | 0 | 5.30 s → 5.22 s |
+| firefly-iii | 0 | 0 | 0 | 4.99 s → 4.34 s |
+| mastodon | 0 (Ruby) | 0 | 0 | 9.13 s → 8.86 s |
+| chatwoot | 0 (Ruby) | 0 | 0 | 9.63 s → 9.03 s |
+| petclinic-rest, kotlin-spring-realworld, portainer, symfony-demo | 0 | 0 | 0 | unchanged (noise) |
+
+- "Links only" means a field's `shape` that named an uncatalogued type now
+  holds the catalogue key (`"PmsSkuStock"` becomes `"java:PmsSkuStock"`),
+  and the api.md row links to the type.
+- koel's nested resources are all endpoint shapes already and read the
+  same, so nothing new is catalogued.
+- firefly-iii's resources name no nested resource.
+- klaw `EnvParams` is a response type and is also nested in a request, so
+  the join makes its fields optional.
+- Timing is unchanged within noise: the nested reads reuse each reader's
+  memoised parses.
+
+Tests: `tests/shapes-nested.test.ts` runs the whole endpoints extractor,
+then the snapshot, then `diffSnapshots`:
+
+- **JVM (Java records, two levels):** the nested types reach the snapshot,
+  and removing a nested required response field is breaking.
+- **Go:** the same two checks, plus a cycle (`Node` ↔ `Child`,
+  self-references) that catalogues each struct once.
+- **C#:** the same two checks.
+- **PHP:** the same two checks for a Laravel nested JsonResource. A Symfony
+  nested payload class is read as a request, so a new required constructor
+  parameter is breaking.
+
+Files touched for this change:
+
+- `shapes/common.ts`, `jvm.ts`, `go.ts`, `csharp.ts`, `php.ts`
+- `endpoints/spring.ts`, `go-http.ts` (again the only Go reader file:
+  result field and pass-through), `aspnet.ts`, `laravel.ts`, `symfony.ts`,
+  `index.ts`
