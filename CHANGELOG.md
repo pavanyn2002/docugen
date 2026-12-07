@@ -279,7 +279,60 @@ first `sync` rewrites `snapshot.json`, and the first `docgen diff` against a
   unresolvable Ktor or functional route, a Symfony controller that no import
   loads, and a Laravel `$router->get(...)` call.
 
-<!-- TODO(integrator): shapes -->
+- **Request and response shapes with their fields.** A shape an endpoint
+  names now lists its fields where the declaration is in the repository:
+  wire name, type as written, optional, nullable, list, and the nested shape
+  where it resolves. Nothing is executed.
+  - TypeScript, through the compiler API following imports, barrels, tsconfig
+    aliases and workspace packages: NestJS DTOs (class-validator, Swagger,
+    class-transformer, mapped types, `createZodDto`), interfaces and type
+    aliases, zod 3 and 4, tRPC `.input`, Joi, and Fastify JSON schemas.
+    NestJS handler return types are named as response shapes.
+  - Python: FastAPI pydantic bodies and `response_model`, and Django REST
+    framework ViewSet serializers.
+  - Java and Kotlin: Jackson names and inclusion, Bean Validation, Kotlin
+    nullability, superclasses in the repository.
+  - Go: `encoding/json` tags, `binding` / `validate` required, `omitempty`,
+    pointers and embedded structs.
+  - C#: System.Text.Json and Newtonsoft names, data annotations, `required`,
+    the project's nullable context, partial classes and base classes.
+  - PHP: Laravel FormRequest `rules()` and JsonResource `toArray()`, read
+    without running them, and Symfony `#[MapRequestPayload]` classes.
+  - Ruby: the keys a Rails `permit` or `expect` call allows.
+  - A field that cannot be read (a base outside the repository, a spread, a
+    custom serializer) marks the shape incomplete instead of being guessed.
+    A field whose optionality depends on direction (a Go field a request may
+    leave out but a response always writes) is optional if it may be absent
+    either way.
+  - Shapes with fields on real repositories: calcom 440 of 452, immich 256 of
+    295, mealie 198 of 234, netbox 168 of 168 (mostly incomplete: model
+    fields are listed by name only), bitwarden-server 374 of 395, mall 114 of
+    122, klaw 79 of 117, koel 116 of 131, chatwoot 49 of 52, mastodon 40 of
+    41, firefly-iii 58 of 66, photoprism 26 of 27, eShop 13 of 21.
+- **Shapes in `snapshot.json`, `docgen diff` and `check`.** `snapshot.json`
+  gains a `shapes` section: one line per shape, keyed `kind:name` (with
+  ` @ <file>` when two share it), with its fields and whether every field was
+  read. Endpoints refer to shapes by key. `docgen diff`, `docgen check` and
+  `--fail-on` compare fields:
+  - A new required request field, an optional request field becoming
+    required, or a nullable request field becoming non-null is `breaking`.
+  - A removed response field, a required response field becoming optional,
+    or a response field becoming nullable is `breaking`.
+  - A changed type, or a change between a list and a single value, is
+    `breaking` either way.
+  - A removed request field is `info`: docgen does not read whether the
+    server rejects unknown fields.
+  - A shape used both ways takes the stricter outcome. A change in a nested
+    shape is reported once, with the endpoints it reaches.
+  - Nothing is claimed `breaking` when either side's fields were not all
+    read.
+  - A snapshot written before 2.0 has no `shapes` section, and upgrading
+    reports only `info`. On calcom, immich, mealie and netbox: 0 breaking,
+    0 additive.
+- **`api.md` lists shapes.** A "Request and response shapes" section lists
+  each read shape once, with a field table and a source link. Endpoint rows,
+  and gRPC rows, link to their shapes. A Response column appears when any
+  response shape is known.
 
 ### Changed
 

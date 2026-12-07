@@ -117,6 +117,27 @@ Django `@api_view` decorators and the Python symbol graph (`docgen index`) use
 the tree-sitter Python grammar, but Python endpoint rows are still marked
 `~heuristic`.
 
+## Request and response fields
+
+Where an endpoint names a request or response shape declared in the
+repository, `api.md` and `snapshot.json` list its fields, and `docgen diff`
+compares them (see the [changelog](../CHANGELOG.md) for the rules). Nothing is
+executed. A shape that cannot be fully read is marked incomplete and is never
+the basis of a `breaking` claim.
+
+| Framework | What gives the fields |
+|---|---|
+| NestJS, Express, Fastify, tRPC (TypeScript) | DTO classes (class-validator, Swagger, class-transformer, mapped types, `createZodDto`), interfaces and type aliases, zod 3 and 4, Joi, JSON schemas; NestJS handler return types as responses |
+| FastAPI | pydantic request bodies and `response_model` |
+| Django REST framework | ViewSet serializers (model fields by name only) |
+| Spring MVC and WebFlux, JAX-RS, Micronaut, Ktor | Jackson names and inclusion, Bean Validation, Kotlin nullability, superclasses in the repository |
+| Go (Gin, Echo, Fiber, chi, gorilla/mux, httprouter, `net/http`) | `json` tags, `binding` / `validate` required, `omitempty`, pointers, embedded structs |
+| ASP.NET Core | System.Text.Json and Newtonsoft names, data annotations, `required`, the project's nullable context |
+| Laravel | FormRequest `rules()` (request), JsonResource `toArray()` (response, values typed `mixed` unless literal, cast or a nested resource) |
+| Symfony | `#[MapRequestPayload]` classes (request) |
+| Rails | strong-parameters keys (request; optional, type `unknown`) |
+| Grape, Sinatra, Flask, Django views | none: the shape, if any, is named only |
+
 ## Recognised, not yet read
 
 If your repository uses one of these, docgen says so in its output and the
