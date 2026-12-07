@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 1.6.0
-evidence_fingerprint: sha256:91af72f719af898a8ac428d28b14d5307640e3cf5dd6085b03fe72ef80915799
+evidence_fingerprint: sha256:63112f1130e0f87776ce7660a50b64b523d14bc662885330022d342bd5ca8327
 confidence: verified
 ---
 
@@ -19,7 +19,7 @@ confidence: verified
 
 | Language | Source files |
 | --- | --- |
-| TypeScript | 293 |
+| TypeScript | 451 |
 
 ## Declared language and runtime versions (1)
 
@@ -35,7 +35,7 @@ _None detected in this repository._
 
 ### [packages/docgen/package.json](../../packages/docgen/package.json)
 
-11 runtime, 6 development or test.
+10 runtime, 6 development or test.
 
 | Runtime dependency | Version |
 | --- | --- |
@@ -45,9 +45,8 @@ _None detected in this repository._
 | `picocolors` | `^1.1.1` |
 | `picomatch` | `^4.0.5` |
 | `playwright` | `>=1.50.0 <2` |
-| `tree-sitter` | `0.25.1` |
-| `tree-sitter-python` | `0.25.0` |
 | `typescript` | `^5.9.3` |
+| `web-tree-sitter` | `0.25.10` |
 | `yaml` | `^2.9.0` |
 | `zod` | `^4.6.7` |
 
@@ -62,8 +61,8 @@ _None detected in this repository._
 | TypeScript | Compiler | `^5.9.3` | [packages/docgen/package.json:59](../../packages/docgen/package.json#L59) |
 | npm / Yarn workspaces | Monorepo tool | _not stated_ | [package.json](../../package.json) |
 | npm | Package manager | _not stated_ | [package-lock.json](../../package-lock.json) |
-| Playwright | Test runner | `>=1.50.0 <2` | [packages/docgen/package.json:73](../../packages/docgen/package.json#L73) |
-| Vitest | Test runner | `^4.1.12` | [packages/docgen/package.json:70](../../packages/docgen/package.json#L70) |
+| Playwright | Test runner | `>=1.50.0 <2` | [packages/docgen/package.json:74](../../packages/docgen/package.json#L74) |
+| Vitest | Test runner | `^4.1.12` | [packages/docgen/package.json:71](../../packages/docgen/package.json#L71) |
 
 ## Runtime and infrastructure
 

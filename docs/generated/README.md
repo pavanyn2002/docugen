@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 1.6.0
-evidence_fingerprint: sha256:39e05ea684df6fd8e691652bc841c346e8607c0b44627b4e5f9de96736b1def0
+evidence_fingerprint: sha256:5ee8c5821d714fc99b6ec36a48cebcf87c45c42264039dc992e2f46f541eddff
 confidence: verified
 ---
 
@@ -18,11 +18,11 @@ The structural inventories below are derived from the code by static analysis. N
 | Section | Entries | Not determined |
 | --- | --- | --- |
 | [Routes and screens](routes.md) | _not applicable_ | — |
-| [Database schema](schema.md) | 0 | 1 |
-| Module dependency graph | 295 | 1 |
+| [Database schema](schema.md) | _not applicable_ | — |
+| Module dependency graph | 454 | 1 |
 | [API endpoints](api.md) | 0 | — |
 | [Background jobs](jobs.md) | _not applicable_ | — |
-| [Environment and configuration](config.md) | 1 | 1 |
+| [Environment and configuration](config.md) | 2 | 1 |
 
 ## Tech stack
 
@@ -47,7 +47,7 @@ Nothing has been triaged yet. Answer questions with `docgen ask`, then run `docg
 | [Modules](diagrams/modules.mmd) | Internal dependency graph |
 | [Integrations](diagrams/integrations.mmd) | External services this system talks to |
 
-## Findings (4)
+## Findings (6)
 
 These compare one extractor's output against another's. They are observations for a human to
 judge, not defects.
@@ -56,13 +56,14 @@ judge, not defects.
 
 _Not run: No routes were extracted from this repository._
 
-### Modules nothing imports (3)
+### Modules nothing imports (4)
 
 No other module in the repository imports these. Files another extractor proved are a route, an endpoint or a job are excluded, as are tests, entry points and config files — all of those are reached by a framework or a runner rather than by an import. A dynamic import built from a variable would still make a module reachable in a way this cannot see.
 
 | Item | Detail | Source |
 | --- | --- | --- |
 | `bench/run.mjs` | — | — |
+| `packages/docgen/scripts/vendor-grammars.mjs` | — | — |
 | `packages/docgen/src/infer/write-behaviour.ts` | — | — |
 | `packages/docgen/src/util/boundaries.ts` | — | — |
 
@@ -76,13 +77,14 @@ Declared in a .env file, but nothing in the code reads them.
 
 _None found._
 
-### Environment variables read but never declared (1)
+### Environment variables read but never declared (2)
 
 Read by the code but present in no .env file. They may be supplied by the deployment environment, or they may be missing — this cannot tell which.
 
 | Item | Detail | Source |
 | --- | --- | --- |
 | `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:145](../../packages/docgen/src/agents/cli-backend.ts#L145) |
+| `packages/docgen:DOCGEN_GLOB_VERIFY` | read at 1 site(s) | [packages/docgen/src/util/glob.ts:19](../../packages/docgen/src/util/glob.ts#L19) |
 
 ## How to read this
 

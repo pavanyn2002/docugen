@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 1.6.0
-evidence_fingerprint: sha256:9a56d4602926e832559ebc34549e578c7662b4e19608110ed12063e38cdf12e8
+evidence_fingerprint: sha256:7ef6c2eae337ccb19b5ea1495d390202a43b105943644187c95baff1f7689137
 confidence: verified
 ---
 
@@ -21,13 +21,14 @@ Read from `code`. Every row links to the code it came from.
 
 _None._
 
-## Read but never declared (1)
+## Read but never declared (2)
 
 These are read by the code but appear in no `.env` file. They may be supplied by the deployment environment, or they may be missing — docgen cannot tell which.
 
 | Workspace | Name | Read at | Declared in | Default |
 | --- | --- | --- | --- | --- |
 | `packages/docgen` | `COMSPEC` | [packages/docgen/src/agents/cli-backend.ts:145](../../packages/docgen/src/agents/cli-backend.ts#L145) | **not declared** | `'cmd.exe'` |
+| `packages/docgen` | `DOCGEN_GLOB_VERIFY` | [packages/docgen/src/util/glob.ts:19](../../packages/docgen/src/util/glob.ts#L19) | **not declared** | — |
 
 ## Not determined (1)
 
@@ -38,5 +39,5 @@ These are read by the code but appear in no `.env` file. They may be supplied by
 
 | Kind | Detail | Source |
 | --- | --- | --- |
-| `env-read-never-declared` | 1 variable(s) are read but declared in no .env file: packages/docgen:COMSPEC. These may be supplied by the deployment environment, or they may be missing. | — |
+| `env-read-never-declared` | 2 variable(s) are read but declared in no .env file: packages/docgen:COMSPEC, packages/docgen:DOCGEN_GLOB_VERIFY. These may be supplied by the deployment environment, or they may be missing. | — |
 
