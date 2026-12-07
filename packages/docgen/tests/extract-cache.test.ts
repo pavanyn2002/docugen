@@ -13,6 +13,7 @@ import { ALWAYS_EXCLUDE } from '../src/config/schema.js';
 import type { ResolvedConfig } from '../src/config/schema.js';
 import type { ExtractResult } from '../src/types/core.js';
 import { runSyncCommand } from '../src/commands/sync.js';
+import { CACHE_GITIGNORE } from '../src/graph/store.js';
 import { createLogger } from '../src/util/logger.js';
 
 const created: string[] = [];
@@ -125,7 +126,7 @@ describe('extract cache', () => {
     expect(cold.reason).toBe('absent');
     expect(cold.stored).toMatch(/^stored/);
     expect(existsSync(path.join(root, EXTRACT_CACHE_DIR, 'endpoints.json'))).toBe(true);
-    expect(readFileSync(path.join(root, '.docgen', 'cache', '.gitignore'), 'utf8')).toBe('*\n!.gitignore\n');
+    expect(readFileSync(path.join(root, '.docgen', 'cache', '.gitignore'), 'utf8')).toBe(CACHE_GITIGNORE);
 
     const warm = await runOnce(root);
     expect(warm.hit).toBe(true);
