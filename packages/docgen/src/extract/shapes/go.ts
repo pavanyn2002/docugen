@@ -1,8 +1,8 @@
-import type { EndpointEntry, ShapeField } from '../../types/entries.js';
+import type { EndpointEntry, ShapeField, ShapeRef } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
 import { GoDirResolver, goDirOf, importAliases } from '../endpoints/go-packages.js';
-import { fillEntryShapes, memo, shapeField, withFields } from './common.js';
-import type { ShapeFields, ShapeRole } from './common.js';
+import { collectNested, fillEntryShapes, memo, shapeField, withFields } from './common.js';
+import type { NestedRead, NestedRoot, ShapeRole } from './common.js';
 import { readGoShapeFile, tagValue } from './go-read.js';
 import type { GoShapeFile, GoShapeStruct } from './go-read.js';
 
@@ -56,23 +56,49 @@ interface Collected {
   readonly field: ShapeField;
   readonly depth: number;
   readonly tagged: boolean;
+  /** The struct the field's `shape` names. */
+  readonly target?: Found;
 }
+
+/** A read with the structs its fields' `shape` names resolved to. */
+type GoRead = NestedRead<Found>;
 
 const MAX_DEPTH = 8;
 
-export function fillGoShapes(entries: readonly EndpointEntry[], sources: GoShapeSources): EndpointEntry[] {
+/**
+ * Entries with their shapes' fields, and the nested structs those fields name
+ * (for `EndpointsResult.shapes`), named like the endpoint reader's shapes:
+ * the field's `shape` text, kind `go`, and the declaring file and line.
+ */
+export function fillGoShapes(entries: readonly EndpointEntry[], sources: GoShapeSources): { entries: EndpointEntry[]; shapes: ShapeRef[] } {
   const resolver = new GoShapeResolver(sources);
   const read = memo((key: string) => {
     const [file, name, role] = key.split('\u0000') as [string, string, ShapeRole];
     return resolver.fieldsOf(name, file, role);
   });
-  return fillEntryShapes(entries, (shape, entry, role) => {
+  const roots: NestedRoot<Found>[] = [];
+  const filled = fillEntryShapes(entries, (shape, entry, role) => {
     if (shape.kind !== 'go') return shape;
     // With `source`, the endpoint reader already found the declaring file: the name is local to it.
     const from = shape.source?.file ?? entry.handler?.file ?? entry.source.file;
     const name = shape.source === undefined ? shape.name : shape.name.replace(/^\*?[A-Za-z_]\w*\./, '');
-    return withFields(shape, read(`${from}\u0000${name}\u0000${role}`));
+    const fields = read(`${from}\u0000${name}\u0000${role}`);
+    if (fields !== undefined) roots.push({ kind: shape.kind, role, read: fields });
+    return withFields(shape, fields);
   });
+  const idOf = (target: Found): string => `${target.struct.file}#${target.struct.name}`;
+  const reads = new Map<string, GoRead>();
+  const shapes = collectNested(roots, {
+    id: idOf,
+    read: (target, role) => {
+      const key = `${idOf(target)}\u0000${role}`;
+      const known = reads.get(key) ?? resolver.foundFields(target, role);
+      reads.set(key, known);
+      return known;
+    },
+    ref: (name, kind, target) => ({ name, kind, source: { file: target.struct.file, line: target.struct.line } }),
+  });
+  return { entries: filled, shapes };
 }
 
 class GoShapeResolver {
@@ -146,13 +172,21 @@ class GoShapeResolver {
     });
   }
 
-  fieldsOf(written: string, fromFile: string, role: ShapeRole): ShapeFields | undefined {
+  fieldsOf(written: string, fromFile: string, role: ShapeRole): GoRead | undefined {
     const text = written.trim();
     const found = /^struct\s*\{/.test(text) ? this.inline(text, fromFile) : /^(?:\[|map\[|chan\b|func\b|interface\b)/.test(text.replace(/^\*+/, '')) ? undefined : this.resolve(text, fromFile, role);
-    if (found === undefined) return undefined;
+    return found === undefined ? undefined : this.foundFields(found, role);
+  }
+
+  /** Fields of a struct already found, with the structs its fields name. */
+  foundFields(found: Found, role: ShapeRole): GoRead {
     const state = { complete: !found.custom };
-    const collected = this.collect(found, role, 0, new Set(), state);
-    return { fields: settle(collected), complete: state.complete };
+    const kept = settle(this.collect(found, role, 0, new Set(), state));
+    const nested = new Map<string, Found>();
+    for (const item of kept) {
+      if (item.field.shape !== undefined && item.target !== undefined && !nested.has(item.field.shape)) nested.set(item.field.shape, item.target);
+    }
+    return { fields: kept.map((item) => item.field), complete: state.complete, nested };
   }
 
   /**
@@ -198,18 +232,26 @@ class GoShapeResolver {
       }
       const goName = declared.name ?? declared.type.replace(/^\*/, '').replace(/\[[\s\S]*$/, '').split('.').pop() ?? declared.type;
       if (!/^[A-Z]/.test(goName)) continue;
-      out.push({ field: this.field(found.file, declared.type, tagName === '' ? goName : tagName, options, declared.tag, role), depth, tagged: tagName !== '' });
+      const { field, target } = this.field(found.file, declared.type, tagName === '' ? goName : tagName, options, declared.tag, role);
+      out.push({ field, depth, tagged: tagName !== '', ...(target === undefined ? {} : { target }) });
     }
     visited.delete(found.struct);
     return out;
   }
 
-  private field(file: GoShapeFile, type: string, name: string, options: readonly string[], tag: string | undefined, role: ShapeRole): ShapeField {
+  private field(
+    file: GoShapeFile,
+    type: string,
+    name: string,
+    options: readonly string[],
+    tag: string | undefined,
+    role: ShapeRole,
+  ): { field: ShapeField; target?: Found } {
     const required = [tagValue(tag, 'binding'), tagValue(tag, 'validate')].some((value) => value !== undefined && value.split(',').includes('required'));
     const omits = options.includes('omitempty') || options.includes('omitzero');
     const element = elementOf(type);
     const target = element.type === undefined ? undefined : this.resolve(element.type, file.file, role);
-    return shapeField({
+    const field = shapeField({
       name,
       type,
       optional: role === 'request' ? !required : omits,
@@ -217,6 +259,7 @@ class GoShapeResolver {
       list: element.list,
       ...(target === undefined || element.type === undefined ? {} : { shape: element.type.replace(/^\*+/, '') }),
     });
+    return target === undefined || field.shape === undefined ? { field } : { field, target };
   }
 }
 
@@ -237,7 +280,7 @@ function elementOf(type: string): { readonly type?: string; readonly list: boole
  * encoding/json's rule for promoted fields: per name, the shallowest wins; two
  * at that depth cancel out unless exactly one of them is tagged.
  */
-function settle(collected: readonly Collected[]): ShapeField[] {
+function settle(collected: readonly Collected[]): Collected[] {
   const keep = new Set<Collected>();
   const byName = new Map<string, Collected[]>();
   for (const item of collected) byName.set(item.field.name, [...(byName.get(item.field.name) ?? []), item]);
@@ -248,5 +291,5 @@ function settle(collected: readonly Collected[]): ShapeField[] {
     if (shallow.length === 1) keep.add(shallow[0] as Collected);
     else if (tagged.length === 1) keep.add(tagged[0] as Collected);
   }
-  return collected.filter((item) => keep.has(item)).map((item) => item.field);
+  return collected.filter((item) => keep.has(item));
 }

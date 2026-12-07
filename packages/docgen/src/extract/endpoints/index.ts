@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Gap, Skip } from '../../types/core.js';
-import type { EndpointEntry, EndpointsResult } from '../../types/entries.js';
+import type { EndpointEntry, EndpointsResult, ShapeRef } from '../../types/entries.js';
 import type { Extractor, ExtractorContext } from '../types.js';
 import type { Workspace } from '../../detect/workspaces.js';
 import { inapplicable, skip } from '../types.js';
@@ -29,6 +29,7 @@ import { extractPythonRealtime } from './python-realtime.js';
 import { extractGrpc } from '../proto/index.js';
 import { buildGrpcEndpoints } from '../proto/endpoints.js';
 import { resolveEndpointShapes } from '../shapes/index.js';
+import { mergeShapes } from '../shapes/common.js';
 import { compareStrings } from '../../util/sort.js';
 import { applicationScope, owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { findWorkspaces } from '../../detect/workspaces.js';
@@ -56,6 +57,8 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
 
     const entries: EndpointEntry[] = [];
     const gaps: Gap[] = [];
+    // Types only the fields of the JVM, Go, PHP and C# readers' shapes name.
+    const nested: (readonly ShapeRef[] | undefined)[] = [];
     const skips: Skip[] = [];
     const detected: string[] = [];
 
@@ -140,6 +143,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push(kind);
       entries.push(...withOwnership(result.entries, kind, workspaces));
       gaps.push(...result.gaps);
+      nested.push(result.shapes);
     }
 
     const fastapi = await extractFastApiEndpoints({ root: context.root, exclude });
@@ -176,6 +180,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push(...(spring.frameworks !== undefined && spring.frameworks.length > 0 ? spring.frameworks : ['spring']));
       entries.push(...withOwnership(spring.entries, 'spring', workspaces));
       gaps.push(...spring.gaps);
+      nested.push(spring.shapes);
     }
 
     const go = await extractGoEndpoints({ root: context.root, exclude });
@@ -183,6 +188,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       detected.push(...go.frameworks);
       entries.push(...withOwnership(go.entries, 'go', workspaces));
       gaps.push(...go.gaps);
+      nested.push(go.shapes);
     }
 
     // GraphQL fields and tRPC procedures are operations, not URL routes. They
@@ -247,6 +253,13 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
     if (crossCheck.specFound) detected.push('openapi-spec');
     // Fields of the request and response shapes the readers named (src/extract/shapes).
     const shaped = await resolveEndpointShapes({ root: context.root, exclude, entries: [...crossCheck.annotated, ...persistent, ...operations] });
+    const readerShapes = mergeShapes(...nested);
+    const shapes =
+      readerShapes.length === 0
+        ? shaped.shapes
+        : [...shaped.shapes, ...readerShapes].sort(
+            (a, b) => compareStrings(a.kind, b.kind) || compareStrings(a.name, b.name) || compareStrings(a.source?.file ?? '', b.source?.file ?? ''),
+          );
 
     return {
       extractor: 'endpoints',
@@ -270,7 +283,7 @@ export const endpointsExtractor: Extractor<EndpointEntry> = {
       skips,
       ...(crossCheck.summary === undefined ? {} : { openapi: crossCheck.summary }),
       ...(gateway.summary.length === 0 ? {} : { gateways: gateway.summary }),
-      ...(shaped.shapes.length === 0 ? {} : { shapes: shaped.shapes }),
+      ...(shapes.length === 0 ? {} : { shapes }),
       durationMs: Date.now() - startedAt,
     };
   },

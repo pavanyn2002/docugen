@@ -3,12 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
+import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { PhpClassLocator, readPsr4 } from '../php-classes.js';
 import { PATH_MARKER, PHP_TREE_IGNORE_GLOBS } from '../php-tree.js';
+import { mergeShapes } from '../shapes/common.js';
 import { fillPhpShapes } from '../shapes/php.js';
 import { SymfonyControllers } from './symfony-attributes.js';
 import type { AttributeRoute } from './symfony-attributes.js';
@@ -33,6 +34,8 @@ export interface SymfonyResult {
   readonly found: boolean;
   readonly entries: readonly EndpointEntry[];
   readonly gaps: readonly Gap[];
+  /** Classes only referred to from fields of the entries' shapes (shapes/php.ts). */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 const EMPTY: SymfonyResult = { found: false, entries: [], gaps: [] };
@@ -51,6 +54,7 @@ export async function extractSymfonyEndpoints(args: { root: string; exclude: rea
   const manifests = (await fg(['composer.json', '**/composer.json'], { cwd: args.root, ignore: [...ignore], onlyFiles: true })).map(toPosix).sort(compareStrings);
   const entries: EndpointEntry[] = [];
   const gaps: Gap[] = [];
+  let shapes: ShapeRef[] = [];
   let found = false;
   for (const manifest of manifests) {
     const appDir = path.posix.dirname(manifest) === '.' ? '' : path.posix.dirname(manifest);
@@ -66,6 +70,7 @@ export async function extractSymfonyEndpoints(args: { root: string; exclude: rea
     const app = await readApplication(args.root, appDir, composerText, ignore);
     entries.push(...app.entries);
     gaps.push(...app.gaps);
+    shapes = mergeShapes(shapes, app.shapes);
   }
   if (!found) return EMPTY;
   return {
@@ -80,6 +85,7 @@ export async function extractSymfonyEndpoints(args: { root: string; exclude: rea
         (a.source?.line ?? 0) - (b.source?.line ?? 0) ||
         compareStrings(a.message, b.message),
     ),
+    ...(shapes.length === 0 ? {} : { shapes }),
   };
 }
 
@@ -180,7 +186,8 @@ async function readApplication(root: string, appDir: string, composerText: strin
     );
   }
   gaps.push(...controllers.gaps);
-  const entries = fillPhpShapes(loaded.flatMap((item) => item.entries), locator);
+  const shaped = fillPhpShapes(loaded.flatMap((item) => item.entries), locator);
+  const entries = shaped.entries;
 
   // Controllers with routes that no import loads. API Platform and FOSRest
   // classes are read too, for their not-read gaps.
@@ -213,7 +220,7 @@ async function readApplication(root: string, appDir: string, composerText: strin
       source: { file: security.file },
     });
   }
-  return { found: true, entries, gaps };
+  return { found: true, entries, gaps, ...(shaped.shapes.length === 0 ? {} : { shapes: shaped.shapes }) };
 }
 
 /** Container parameters from `parameters:` in config/services.yaml and config/packages/*.yaml. */

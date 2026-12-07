@@ -1,8 +1,8 @@
-import type { EndpointEntry, ShapeField } from '../../types/entries.js';
+import type { EndpointEntry, ShapeField, ShapeRef } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
 import { nullableProjects } from '../schema/efcore-projects.js';
-import { fillEntryShapes, genericParts, memo, mergeInherited, shapeField, withFields } from './common.js';
-import type { ShapeFields, ShapeRole } from './common.js';
+import { collectNested, fillEntryShapes, genericParts, memo, mergeInherited, shapeField, withFields } from './common.js';
+import type { NestedRead, NestedRoot, ShapeRole } from './common.js';
 import { readCsShapeFile } from './csharp-read.js';
 import type { CsShapeFile, CsShapeMember, CsShapeType } from './csharp-read.js';
 
@@ -75,17 +75,41 @@ interface Declared {
   readonly file: CsShapeFile;
 }
 
-export function fillCSharpShapes(entries: readonly EndpointEntry[], sources: CsShapeSources): EndpointEntry[] {
-  if (!entries.some((entry) => entry.requestShape?.kind === 'csharp' || entry.responseShape?.kind === 'csharp')) return [...entries];
+/** A read with the declarations its fields' `shape` names resolved to. */
+type CsRead = NestedRead<Declared>;
+
+/**
+ * Entries with their shapes' fields, and the nested types those fields name
+ * (for `EndpointsResult.shapes`), named like the ASP.NET readers' shapes: the
+ * field's `shape` text, kind `csharp`, no source.
+ */
+export function fillCSharpShapes(entries: readonly EndpointEntry[], sources: CsShapeSources): { entries: EndpointEntry[]; shapes: ShapeRef[] } {
+  if (!entries.some((entry) => entry.requestShape?.kind === 'csharp' || entry.responseShape?.kind === 'csharp')) return { entries: [...entries], shapes: [] };
   const resolver = new CsShapeResolver(sources);
   const read = memo((key: string) => {
     const [file, name, role] = key.split('\u0000') as [string, string, ShapeRole];
     return resolver.fieldsOf(name, file, role);
   });
-  return fillEntryShapes(entries, (shape, entry, role) => {
+  const roots: NestedRoot<Declared>[] = [];
+  const filled = fillEntryShapes(entries, (shape, entry, role) => {
     if (shape.kind !== 'csharp') return shape;
-    return withFields(shape, read(`${entry.handler?.file ?? entry.source.file}\u0000${shape.name}\u0000${role}`));
+    const fields = read(`${entry.handler?.file ?? entry.source.file}\u0000${shape.name}\u0000${role}`);
+    if (fields !== undefined) roots.push({ kind: shape.kind, role, read: fields });
+    return withFields(shape, fields);
   });
+  const idOf = (target: Declared): string => `${target.type.file}#${target.type.nestedName}`;
+  const reads = new Map<string, CsRead>();
+  const shapes = collectNested(roots, {
+    id: idOf,
+    read: (target, role) => {
+      const key = `${idOf(target)}\u0000${role}`;
+      const known = reads.get(key) ?? resolver.nestedFields(target, role);
+      reads.set(key, known);
+      return known;
+    },
+    ref: (name, kind) => ({ name, kind }),
+  });
+  return { entries: filled, shapes };
 }
 
 class CsShapeResolver {
@@ -192,7 +216,7 @@ class CsShapeResolver {
     return { type: primary.type, parts: group.map((item) => item.type), file: primary.file };
   }
 
-  fieldsOf(written: string, fromFile: string, role: ShapeRole): ShapeFields | undefined {
+  fieldsOf(written: string, fromFile: string, role: ShapeRole): CsRead | undefined {
     const text = written.trim().replace(/\?$/, '');
     if (text.endsWith('[]')) return undefined;
     const base = genericParts(text).base.split('.').pop() as string;
@@ -202,11 +226,17 @@ class CsShapeResolver {
     return this.typeFields(found, role, new Set());
   }
 
-  private typeFields(declared: Declared, role: ShapeRole, visited: Set<CsShapeType>): ShapeFields {
+  /** Fields of a declaration a field's `shape` named. */
+  nestedFields(declared: Declared, role: ShapeRole): CsRead {
+    return this.typeFields(declared, role, new Set());
+  }
+
+  private typeFields(declared: Declared, role: ShapeRole, visited: Set<CsShapeType>): CsRead {
     visited.add(declared.type);
     let complete = true;
     let inherited: readonly ShapeField[] = [];
     const own: ShapeField[] = [];
+    const nested = new Map<string, Declared>();
     for (const part of declared.parts) {
       const file = this.file(part.file);
       if (file?.syntaxError === true) complete = false;
@@ -221,6 +251,7 @@ class CsShapeResolver {
           const read = this.typeFields(parent, role, visited);
           inherited = read.fields;
           complete &&= read.complete;
+          for (const [name, target] of read.nested) nested.set(name, target);
         }
       }
       for (const member of part.members) {
@@ -229,13 +260,17 @@ class CsShapeResolver {
           complete = false;
           continue;
         }
-        own.push(this.memberField(part, member, role));
+        const { field, target } = this.memberField(part, member, role);
+        own.push(field);
+        if (field.shape !== undefined && target !== undefined && !nested.has(field.shape)) nested.set(field.shape, target);
       }
     }
-    return { fields: mergeInherited(inherited, own), complete };
+    const fields = mergeInherited(inherited, own);
+    const named = new Set(fields.map((field) => field.shape).filter((shape): shape is string => shape !== undefined));
+    return { fields, complete, nested: new Map([...nested].filter(([name]) => named.has(name))) };
   }
 
-  private memberField(owner: CsShapeType, member: CsShapeMember, role: ShapeRole): ShapeField {
+  private memberField(owner: CsShapeType, member: CsShapeMember, role: ShapeRole): { field: ShapeField; target?: Declared } {
     const attributes = member.attributes;
     const named = attributes.find((attribute) => attribute.name === 'JsonPropertyName')?.args[0]?.expr;
     const newtonsoft = attributes.find((attribute) => attribute.name === 'JsonProperty');
@@ -251,7 +286,7 @@ class CsShapeResolver {
     const element = elementOf(type);
     const target = element.type === undefined ? undefined : this.resolve(element.type, owner.file, owner.namespace);
     const shape = target !== undefined && (target.type.kind === 'class' || target.type.kind === 'record' || target.type.kind === 'struct') ? element.type : undefined;
-    return shapeField({
+    const field = shapeField({
       name: wire ?? member.name,
       type,
       optional: role === 'request' ? !required : omits,
@@ -260,6 +295,7 @@ class CsShapeResolver {
       list: element.list,
       ...(shape === undefined ? {} : { shape }),
     });
+    return shape === undefined || target === undefined ? { field } : { field, target };
   }
 
   private isNullable(owner: CsShapeType, member: CsShapeMember, type: string): boolean {

@@ -1,6 +1,6 @@
-import type { EndpointEntry, ShapeField } from '../../types/entries.js';
-import { fillEntryShapes, genericParts, memo, mergeInherited, shapeField, withFields } from './common.js';
-import type { ShapeFields, ShapeRole } from './common.js';
+import type { EndpointEntry, ShapeField, ShapeRef } from '../../types/entries.js';
+import { collectNested, fillEntryShapes, genericParts, memo, mergeInherited, shapeField, withFields } from './common.js';
+import type { NestedRead, NestedRoot, ShapeRole } from './common.js';
 import { readDtoFile } from './jvm-read.js';
 import type { DtoAnnotation, DtoFile, DtoImport, DtoMember, DtoType } from './jvm-read.js';
 
@@ -79,17 +79,41 @@ const POLYMORPHIC_ANNOTATIONS: ReadonlySet<string> = new Set(['JsonTypeInfo', 'J
 const OMITTING_INCLUDES = /\b(?:NON_NULL|NON_ABSENT|NON_EMPTY|NON_DEFAULT)\b/;
 const MAX_INHERITANCE = 12;
 
-export function fillJvmShapes(entries: readonly EndpointEntry[], sources: JvmShapeSources): EndpointEntry[] {
+/**
+ * Entries with their shapes' fields, and the nested shapes those fields name
+ * (for `EndpointsResult.shapes`). Nested shapes are named like the reader's
+ * endpoint shapes: the field's `shape` text, the parent's kind, no source.
+ */
+export function fillJvmShapes(entries: readonly EndpointEntry[], sources: JvmShapeSources): { entries: EndpointEntry[]; shapes: ShapeRef[] } {
   const resolver = new JvmShapeResolver(sources);
   const read = memo((key: string) => {
     const [file, name, role] = key.split('\u0000') as [string, string, ShapeRole];
     return resolver.fieldsOf(name, file, role);
   });
-  return fillEntryShapes(entries, (shape, entry, role) => {
+  const roots: NestedRoot<Located>[] = [];
+  const filled = fillEntryShapes(entries, (shape, entry, role) => {
     if (shape.kind !== 'java' && shape.kind !== 'kotlin') return shape;
-    return withFields(shape, read(`${entry.source.file}\u0000${shape.name}\u0000${role}`));
+    const fields = read(`${entry.source.file}\u0000${shape.name}\u0000${role}`);
+    if (fields !== undefined) roots.push({ kind: shape.kind, role, read: fields });
+    return withFields(shape, fields);
   });
+  const idOf = (target: Located): string => `${target.file.file}#${target.type.nestedName}`;
+  const reads = new Map<string, JvmRead>();
+  const shapes = collectNested(roots, {
+    id: idOf,
+    read: (target, role) => {
+      const key = `${idOf(target)}\u0000${role}`;
+      const known = reads.get(key) ?? resolver.nestedFields(target, role);
+      reads.set(key, known);
+      return known;
+    },
+    ref: (name, kind) => ({ name, kind }),
+  });
+  return { entries: filled, shapes };
 }
+
+/** A read with the declarations its fields' `shape` names resolved to. */
+type JvmRead = NestedRead<Located>;
 
 class JvmShapeResolver {
   private readonly parsed = new Map<string, DtoFile | null>();
@@ -155,7 +179,7 @@ class JvmShapeResolver {
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
-  fieldsOf(written: string, fromFile: string, role: ShapeRole): ShapeFields | undefined {
+  fieldsOf(written: string, fromFile: string, role: ShapeRole): JvmRead | undefined {
     const text = written.trim();
     if (text.endsWith('[]')) return undefined;
     const base = genericParts(text).base.replace(/\?$/, '');
@@ -166,11 +190,17 @@ class JvmShapeResolver {
     return this.typeFields(found, new Set(), role);
   }
 
-  private typeFields(located: Located, visited: Set<DtoType>, role: ShapeRole): ShapeFields {
+  /** Fields of a declaration a field's `shape` named (see {@link JvmRead.nested}). */
+  nestedFields(located: Located, role: ShapeRole): JvmRead {
+    return this.typeFields(located, new Set(), role);
+  }
+
+  private typeFields(located: Located, visited: Set<DtoType>, role: ShapeRole): JvmRead {
     visited.add(located.type);
     const { file, type } = located;
     let complete = !file.syntaxError && !type.annotations.some((annotation) => POLYMORPHIC_ANNOTATIONS.has(annotation.name));
     let inherited: readonly ShapeField[] = [];
+    const nested = new Map<string, Located>();
     if (type.superclass !== undefined && simpleName(type.superclass) !== 'Object' && simpleName(type.superclass) !== 'Any') {
       const parent = visited.size >= MAX_INHERITANCE ? undefined : this.resolve(type.superclass, file.file);
       if (parent === undefined || visited.has(parent.type) || parent.type.kind === 'interface') {
@@ -179,6 +209,7 @@ class JvmShapeResolver {
         const read = this.typeFields(parent, visited, role);
         inherited = read.fields;
         complete &&= read.complete;
+        for (const [name, target] of read.nested) nested.set(name, target);
       }
     }
     const ignored = new Set(ignoredNames(type.annotations));
@@ -191,14 +222,24 @@ class JvmShapeResolver {
         complete = false;
         continue;
       }
-      const field = this.memberField(located, member, naming, classOmits, role);
+      const { field, target } = this.memberField(located, member, naming, classOmits, role);
       if (ignored.has(field.name) || ignored.has(member.name)) continue;
       own.push(field);
+      if (field.shape !== undefined && target !== undefined && !nested.has(field.shape)) nested.set(field.shape, target);
     }
-    return { fields: mergeInherited(inherited, own), complete };
+    const fields = mergeInherited(inherited, own);
+    // Only the declarations a listed field still names (a redeclared field may have replaced an inherited one).
+    const named = new Set(fields.map((field) => field.shape).filter((shape): shape is string => shape !== undefined));
+    return { fields, complete, nested: new Map([...nested].filter(([name]) => named.has(name))) };
   }
 
-  private memberField(located: Located, member: DtoMember, naming: ((name: string) => string) | undefined, classOmits: boolean, role: ShapeRole): ShapeField {
+  private memberField(
+    located: Located,
+    member: DtoMember,
+    naming: ((name: string) => string) | undefined,
+    classOmits: boolean,
+    role: ShapeRole,
+  ): { field: ShapeField; target?: Located } {
     const { file } = located;
     const annotations = member.annotations;
     const property = annotations.find((annotation) => annotation.name === 'JsonProperty');
@@ -222,7 +263,7 @@ class JvmShapeResolver {
     const element = elementType(type);
     const target = element === undefined ? undefined : this.resolve(element.type, file.file);
     const shape = target !== undefined && (target.type.kind === 'class' || target.type.kind === 'record' || target.type.kind === 'object') ? element?.type.replace(/\?$/, '') : undefined;
-    return shapeField({
+    const field = shapeField({
       name,
       type,
       optional: role === 'request' ? !required : omits,
@@ -230,6 +271,7 @@ class JvmShapeResolver {
       list: element?.list === true,
       ...(shape === undefined ? {} : { shape }),
     });
+    return shape === undefined || target === undefined ? { field } : { field, target };
   }
 }
 

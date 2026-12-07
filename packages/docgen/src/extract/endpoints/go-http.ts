@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
+import type { EndpointEntry, HttpMethod, ShapeRef } from '../../types/entries.js';
 import { loadGrammar, syntaxErrorGap, withTreeSync } from '../../parse/tree-sitter.js';
 import type { SyntaxNode } from '../../parse/tree-sitter.js';
 import { toPosix } from '../../util/paths.js';
@@ -37,6 +37,8 @@ export interface GoEndpointsResult {
   readonly gaps: readonly Gap[];
   /** Routers actually seen, e.g. `['gin']`. Sorted. */
   readonly frameworks: readonly string[];
+  /** Structs only referred to from fields of the entries' shapes (shapes/go.ts). */
+  readonly shapes?: readonly ShapeRef[];
 }
 
 /** Globs every Go extractor skips: tests and vendored third-party code are not the repo's own surfaces. */
@@ -248,7 +250,7 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
   const evaluated = evaluateGoRoutes(analyses, constants, packageNames);
   const gaps = evaluated.gaps;
   // Request / response shapes get their fields from the structs they name (shapes/go.ts).
-  const entries = fillGoShapes(evaluated.entries, {
+  const shaped = fillGoShapes(evaluated.entries, {
     files,
     packageNames,
     read: (file) => {
@@ -259,12 +261,13 @@ export async function extractGoEndpoints(args: { root: string; exclude: readonly
       }
     },
   });
+  const entries = shaped.entries;
   // A router import with no registration at all (a middleware package, say) is
   // not an endpoint source; reporting it as one would produce an empty section.
   if (entries.length === 0 && gaps.filter((gap) => gap.kind !== 'source-syntax-error').length === 0) return EMPTY;
 
   const frameworks = [...new Set(analyses.flatMap((analysis) => analysis.frameworks.map((id) => FRAMEWORK_LABELS[id])))].sort(compareStrings);
-  return { found: true, entries, gaps, frameworks };
+  return { found: true, entries, gaps, frameworks, ...(shaped.shapes.length === 0 ? {} : { shapes: shaped.shapes }) };
 }
 
 /**
