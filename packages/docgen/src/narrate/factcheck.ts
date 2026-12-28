@@ -58,10 +58,15 @@ const ASSERTS_PUBLIC: readonly RegExp[] = [
   // plainly the request itself ("does not check the request body") and no access word appears later
   // in the sentence. "does not check the request for authentication" is still a claim.
   new RegExp(
-    String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:require|need|enforce|check)\w*\b` +
+    String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:require|need|enforce)\w*\b` +
       String.raw`(?!\s+(?:(?:the|its|any|an?|that|this|whether|if)\s+)*${VALIDATION_OBJECT}s?\b(?![^.]*\b${ACCESS_WORD}\b))[^.]*`,
     'i',
   ),
+  // "does not check" says what a handler leaves out, which is about access only when it names who
+  // calls or what they present: "does not check the booking's status" is a rule about bookings.
+  new RegExp(String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+check\w*\b(?=[^.]*(?<![/\w])(?:${ACCESS_WORD}|who|anything|users?)\b)[^.]*`, 'i'),
+  // The same, said the other way round: "permissions are not checked".
+  new RegExp(String.raw`(?<![/\w])${ACCESS_WORD}\s+(?:[\w-]+\s+){0,3}?(?:is|are|was|were)(?:n't|\s+not)\s+checked\b[^.]*`, 'i'),
   /\b(?:needn't|need\s+not|doesn't\s+need|don't\s+need)\b[^.]*/i,
   /\b(?:requires?|needs?|has|have|with|performs?|applies|enforces?)\s+no\s+(?:auth\w*|log[- ]?in|login|tokens?|credentials?|guards?|session|api[- ]?keys?|permission\w*|access\s+control)\w*/i,
   /\bno\s+(?:auth\w*|log[- ]?in|login|tokens?|credentials?|guards?|session|api[- ]?keys?|permissions?)\s+(?:is\s+|are\s+)?(?:required|needed|necessary|enforced|checked|applied|declared)\b/i,
@@ -231,8 +236,11 @@ function clauseAround(text: string, index: number): { text: string; offset: numb
 }
 
 /** A caller without credentials is refused. */
-const TURNED_AWAY =
-  /\bwithout\s+(?:any\s+|a\s+|an\s+|the\s+)?(?:valid\s+)?(?:auth\w*|tokens?|credentials?|log[- ]?in|login|session|api[- ]?key|signing\s+in|logging\s+in)\b[^.]*?\b(?:40[13]|reject\w*|refus\w*|denied|turned\s+away|unauthori[sz]ed|forbidden|fails?)\b|\b(?:40[13]|reject\w*|refus\w*|den(?:y|ies|ied)|turned\s+away)\b[^.]*?\bwithout\s+(?:any\s+|a\s+|an\s+|the\s+)?(?:valid\s+)?(?:auth\w*|tokens?|credentials?|log[- ]?in|login|session|api[- ]?key)\b/i;
+const TURNED_AWAY = (() => {
+  const missing = String.raw`\b(?:without|has\s+no|have\s+no|with\s+no|lacks?|lacking|missing)\s+(?:any\s+|a\s+|an\s+|the\s+)?(?:valid\s+)?(?:auth\w*|tokens?|credentials?|log[- ]?in|login|session|api[- ]?key|signing\s+in|logging\s+in)\b`;
+  const refused = String.raw`\b(?:40[13]|reject\w*|refus\w*|den(?:y|ies|ied)|turned\s+away|unauthori[sz]ed|forbidden|fails?)\b`;
+  return new RegExp(`${missing}[^.]*?${refused}|${refused}[^.]*?${missing}`, 'i');
+})();
 
 /** What a claim says about access, sentence by sentence. */
 export function classify(text: string): Assertion {
