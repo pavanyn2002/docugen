@@ -5,6 +5,7 @@ import { GoConstantTable } from './go-constants.js';
 import type { GoConstantScope } from './go-constants.js';
 import { frameworkOfImport, frameworkSpec } from './go-frameworks.js';
 import type { GoFramework } from './go-frameworks.js';
+import type { PatternSyntax } from './go-dispatch-pattern.js';
 import { GoDirResolver, importAliases } from './go-packages.js';
 import { baseTypeName } from './go-syntax.js';
 import type { GoExpr, GoFileModel, GoFunctionModel, GoStructModel } from './go-syntax.js';
@@ -12,7 +13,7 @@ import { evaluateFunction, prescanSharedRouters } from './go-eval.js';
 import { finalizeBuilders } from './go-register.js';
 import { EMPTY_PROOF, proveGoWrappers } from './go-wrappers.js';
 import { typeKey } from './go-wrapper-types.js';
-import type { ComboSpec, WrapperProof, WrapperSpec } from './go-wrapper-types.js';
+import type { ComboSpec, DispatchCompiler, DispatchSpec, WrapperProof, WrapperSpec } from './go-wrapper-types.js';
 import { joinPath } from './paths.js';
 
 /**
@@ -138,6 +139,31 @@ export interface ComboValue {
   readonly handlers: readonly GoExpr[];
 }
 
+/** The group object a dispatch method hands to its callback (go-wrapper-dispatch.ts): its matchers are routes below one catch-all. */
+export interface DispatchValue {
+  readonly kind: 'dispatch';
+  readonly spec: DispatchSpec;
+  /** The router the catch-all is registered on. */
+  readonly router: RouterState;
+  /** The catch-all's path without the catch-all; undefined when the matchers are not tried on the end of it. */
+  readonly base: string | undefined;
+  readonly viaHelper: boolean;
+  /** The group's own prefix stack, undefined below a computed prefix. Mutable, as on a wrapper. */
+  prefix: string | undefined;
+  middleware: GoExpr[];
+  /** Routes read, and matchers (or places that may add some) that could not be. */
+  readonly tally: { routes: number; unresolved: number };
+}
+
+/** A matcher's pattern compiled ahead of the matcher: `p := g.PatternRegexp("/<name>", mw...)`. */
+export interface PatternValue {
+  readonly kind: 'pattern';
+  readonly type: string;
+  readonly text: string;
+  readonly syntax: PatternSyntax;
+  readonly middleware: readonly GoExpr[];
+}
+
 /** A gorilla/mux `*Route` being built by a chain such as `r.Path(p).Methods("GET").HandlerFunc(h)`. */
 export interface RouteBuilder {
   readonly kind: 'route';
@@ -195,7 +221,7 @@ export interface StripValue {
   readonly router: RouterState;
 }
 
-export type Value = RouterState | RouteBuilder | TypedValue | StringValue | SliceValue | FuncValue | StripValue | ComboValue;
+export type Value = RouterState | RouteBuilder | TypedValue | StringValue | SliceValue | FuncValue | StripValue | ComboValue | DispatchValue | PatternValue;
 
 /** A type as written, and where it is declared when that is in the repository. */
 export interface GoTypeRef {
@@ -362,6 +388,29 @@ export class RouteGraph {
     return /^[A-Za-z_]\w*$/.test(base) ? this.wrappers.wrappers.get(typeKey(analysis.dir, base)) : undefined;
   }
 
+  /** The group type of a proven dispatch method, by package directory and name. */
+  dispatchNamed(dir: string, name: string): DispatchSpec | undefined {
+    return this.wrappers.dispatches.get(typeKey(dir, name));
+  }
+
+  /** The function `name` of package `dir`, when it compiles a matcher's pattern. */
+  patternCompiler(dir: string, name: string): DispatchCompiler | undefined {
+    for (const spec of this.wrappers.dispatches.values()) {
+      const compiler = spec.dir === dir ? spec.functions.get(name) : undefined;
+      if (compiler !== undefined) return compiler;
+    }
+    return undefined;
+  }
+
+  /** True when a parameter of this type is handed the group object of a dispatch method. */
+  isDispatchType(analysis: GoFileAnalysis, type: string): boolean {
+    if (this.wrappers.dispatches.size === 0) return false;
+    const base = baseTypeName(type);
+    const qualified = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(base);
+    const dir = qualified === null ? analysis.dir : this.dirOfAlias(analysis, qualified[1] as string);
+    return dir !== undefined && this.dispatchNamed(dir, qualified === null ? base : (qualified[2] as string)) !== undefined;
+  }
+
   /** The framework whose own router type this is (`*gin.RouterGroup` → gin), wrappers aside. */
   frameworkRouterType(analysis: GoFileAnalysis, type: string): GoFramework | undefined {
     const match = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(baseTypeName(type));
@@ -474,12 +523,12 @@ export class RouteGraph {
     return this.freshRouter(framework, resolved, wrapper !== undefined || baseTypeName(type) === 'echo.Echo', wrapper);
   }
 
-  /** A method of a wrapper or combo type: library code of the wrapper, not an entry point. */
+  /** A method of a wrapper, combo or dispatch group type: library code of the wrapper, not an entry point. */
   isWrapperMethod(item: Located): boolean {
     const type = item.fn.receiverType;
     if (type === undefined) return false;
     const key = typeKey(item.analysis.dir, type);
-    return this.wrappers.wrappers.has(key) || this.wrappers.combos.has(key);
+    return this.wrappers.wrappers.has(key) || this.wrappers.combos.has(key) || this.wrappers.dispatches.has(key);
   }
 
   // ── reporting ──────────────────────────────────────────────────────────────

@@ -5,8 +5,9 @@ import type { MethodContext, PathForm } from './go-wrapper-forms.js';
 import { proveJoiners, proveRegistration } from './go-wrapper-routes.js';
 import { proveChild, proveGroup, proveUse } from './go-wrapper-structure.js';
 import { proveCombo, proveConstructors } from './go-wrapper-combo.js';
+import { proveDispatch } from './go-wrapper-dispatch.js';
 import { typeKey } from './go-wrapper-types.js';
-import type { Candidate, RegistrationProof, StructureProof, WrapperMethod, WrapperProof, WrapperRoute, WrapperSpec } from './go-wrapper-types.js';
+import type { Candidate, DispatchSpec, RegistrationProof, StructureProof, WrapperMethod, WrapperProof, WrapperRoute, WrapperSpec } from './go-wrapper-types.js';
 import type { Located, RouteGraph } from './go-routes.js';
 
 /**
@@ -35,7 +36,9 @@ import type { Located, RouteGraph } from './go-routes.js';
  * - **use**: it appends its variadic parameter to a middleware field, or hands
  *   each element to the inner router's `Use` — go-wrapper-structure.ts;
  * - **combo**: it returns a value of a second type that keeps the receiver and
- *   the path, whose methods forward to proven route methods — go-wrapper-combo.ts.
+ *   the path, whose methods forward to proven route methods — go-wrapper-combo.ts;
+ * - **dispatch**: it registers one catch-all served by matchers a callback adds
+ *   to a group object — go-wrapper-dispatch.ts.
  *
  * Then the type as a whole is checked: route paths are joined only to the
  * field the group methods maintain, nothing else assigns that field, and a
@@ -43,22 +46,26 @@ import type { Located, RouteGraph } from './go-routes.js';
  * and `Use` methods fill. Anything not proven keeps today's gap at its calls.
  */
 
-export const EMPTY_PROOF: WrapperProof = { wrappers: new Map(), combos: new Set(), constructors: new Map() };
+export const EMPTY_PROOF: WrapperProof = { wrappers: new Map(), combos: new Set(), constructors: new Map(), dispatches: new Map() };
 
 /** Prove every wrapper type of the repository. */
 export function proveGoWrappers(graph: RouteGraph): WrapperProof {
   const wrappers = new Map<string, WrapperSpec>();
   const combos = new Set<string>();
   const constructors = new Map<string, string>();
+  const dispatches = new Map<string, DispatchSpec>();
   for (const candidate of candidatesOf(graph)) {
     const spec = proveWrapper(graph, candidate);
     if (spec === undefined) continue;
     const key = typeKey(candidate.analysis.dir, candidate.struct.name);
     wrappers.set(key, spec);
-    for (const method of spec.methods.values()) if (method.kind === 'combo') combos.add(typeKey(method.combo.dir, method.combo.name));
+    for (const method of spec.methods.values()) {
+      if (method.kind === 'combo') combos.add(typeKey(method.combo.dir, method.combo.name));
+      if (method.kind === 'dispatch') dispatches.set(typeKey(method.spec.dir, method.spec.name), method.spec);
+    }
     for (const name of proveConstructors(graph, candidate.analysis.dir, candidate.struct.name, candidate.routerField)) constructors.set(typeKey(candidate.analysis.dir, name), key);
   }
-  return { wrappers, combos, constructors };
+  return { wrappers, combos, constructors, dispatches };
 }
 
 /** Structs with exactly one named (not embedded) field typed as a known router, and methods. */
@@ -132,7 +139,14 @@ function proveWrapper(graph: RouteGraph, candidate: Candidate): WrapperSpec | un
     unproven.delete(item.fn.name);
   }
 
-  if (![...methods.values()].some((item) => item.kind === 'route' || item.kind === 'combo')) return undefined;
+  for (const item of candidate.methods) {
+    const route = methods.get(item.fn.name);
+    const dispatch = route?.kind === 'route' ? proveDispatch(graph, candidate, item, route) : undefined;
+    if (route?.kind !== 'route' || dispatch === undefined) continue;
+    methods.set(item.fn.name, typeof dispatch === 'string' ? { ...route, undispatched: dispatch } : dispatch);
+  }
+
+  if (![...methods.values()].some((item) => item.kind === 'route' || item.kind === 'combo' || item.kind === 'dispatch')) return undefined;
   return { name: candidate.struct.name, dir: candidate.analysis.dir, framework: candidate.framework, routerField: candidate.routerField, methods, unproven };
 }
 

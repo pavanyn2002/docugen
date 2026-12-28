@@ -3,9 +3,10 @@ import { REGISTRATION_NAMES } from './go-frameworks.js';
 import type { GoExpr } from './go-syntax.js';
 import { evaluateArgs, evaluateExpression, evaluateLiteral, invoke, localStringValue } from './go-eval.js';
 import type { CallExpr } from './go-eval.js';
+import { dispatchGroup, spreadArgs } from './go-dispatch-calls.js';
 import { labelOf, listedMethods, mountRouter, pathValue, pushRoute, use } from './go-register.js';
 import type { JoinSeparator } from './go-wrapper-forms.js';
-import type { WrapperChild, WrapperGroup, WrapperHandlers, WrapperMount, WrapperRoute, WrapperSpec } from './go-wrapper-types.js';
+import type { WrapperChild, WrapperDispatch, WrapperGroup, WrapperHandlers, WrapperMount, WrapperRoute, WrapperSpec } from './go-wrapper-types.js';
 import type { ComboValue, Frame, RouteGraph, RouterState, Value } from './go-routes.js';
 
 /**
@@ -30,7 +31,18 @@ export function wrapperCall(graph: RouteGraph, frame: Frame, call: CallExpr, sta
   switch (method.kind) {
     case 'route':
       evaluateArgs(graph, frame, call.args);
-      emitWrapperRoute(graph, frame, call, state, method, call.args[method.path.param], call.args, handlerArgs(method.handlers, call.args, call.spread));
+      emitWrapperRoute(graph, frame, call, state, method, call.args[method.path.param], call.args, handlerArgs(frame, method.handlers, call.args, call.spread));
+      if (method.undispatched !== undefined) {
+        graph.gap(
+          'go-route-group-unresolved',
+          `${labelOf(call)}(...) serves its path by dispatching inside a callback, but docgen could not follow how (${method.undispatched}), so only the path it registers is documented.`,
+          frame.analysis.file,
+          call.line,
+        );
+      }
+      return undefined;
+    case 'dispatch':
+      dispatchRoute(graph, frame, call, state, method);
       return undefined;
     case 'mount':
       mountWrapper(graph, frame, call, state, method);
@@ -43,7 +55,7 @@ export function wrapperCall(graph: RouteGraph, frame: Frame, call: CallExpr, sta
     case 'use': {
       evaluateArgs(graph, frame, call.args);
       const site = { file: frame.analysis.file, line: call.line };
-      for (const arg of call.args.slice(method.middleware)) state.middleware.push({ ...use(arg), site, ...(state.shared === true ? { entry: frame.entry } : {}) });
+      for (const arg of spreadArgs(frame, call.args.slice(method.middleware), call.spread).list) state.middleware.push({ ...use(arg), site, ...(state.shared === true ? { entry: frame.entry } : {}) });
       return undefined;
     }
     case 'combo':
@@ -53,7 +65,7 @@ export function wrapperCall(graph: RouteGraph, frame: Frame, call: CallExpr, sta
         router: state,
         spec: method.combo,
         ...(call.args[method.path] === undefined ? {} : { pathArg: call.args[method.path] as GoExpr }),
-        handlers: method.handlers === undefined ? [] : call.args.slice(method.handlers),
+        handlers: method.handlers === undefined ? [] : spreadArgs(frame, call.args.slice(method.handlers), call.spread).list,
       };
   }
 }
@@ -73,9 +85,9 @@ export function comboCall(graph: RouteGraph, frame: Frame, call: CallExpr, combo
     }
     return undefined;
   }
-  const own = method.rest === undefined ? [] : call.args.slice(method.rest);
-  const handlers = [...(method.keepsHandlers ? combo.handlers : []), ...own];
-  emitWrapperRoute(graph, frame, call, combo.router, method.route, combo.pathArg, [], { list: handlers, spread: method.rest !== undefined && call.spread });
+  const own = spreadArgs(frame, method.rest === undefined ? [] : call.args.slice(method.rest), method.rest !== undefined && call.spread);
+  const handlers = [...(method.keepsHandlers ? combo.handlers : []), ...own.list];
+  emitWrapperRoute(graph, frame, call, combo.router, method.route, combo.pathArg, [], { list: handlers, spread: own.spread });
   return method.chain ? combo : undefined;
 }
 
@@ -113,9 +125,9 @@ interface HandlerArgs {
   readonly spread: boolean;
 }
 
-function handlerArgs(handlers: WrapperHandlers, args: readonly GoExpr[], spread: boolean): HandlerArgs {
-  const rest = handlers.rest === undefined ? [] : args.slice(handlers.rest);
-  const restSpread = handlers.rest !== undefined && spread && args.length - 1 >= handlers.rest;
+function handlerArgs(frame: Frame, handlers: WrapperHandlers, args: readonly GoExpr[], spread: boolean): HandlerArgs {
+  const given = handlers.rest === undefined ? [] : args.slice(handlers.rest);
+  const { list: rest, spread: restSpread } = spreadArgs(frame, given, spread && given.length > 0);
   const single = handlers.handler === undefined ? undefined : args[handlers.handler];
   if (single === undefined) return { list: rest, spread: restSpread };
   // Echo's order: a handler parameter plus variadic middleware. A spread slice
@@ -153,6 +165,29 @@ function emitWrapperRoute(
   const routePath = behindPrefix(state, resolved.value, route.path.join);
   const site = { file: frame.analysis.file, line: call.line };
   for (const method of methods) pushRoute(graph, frame, site, target, method, routePath, handlers.list, resolved.viaHelper, handlers.spread, false, false);
+}
+
+/** A catch-all served by matchers: the matchers are the routes, and the catch-all only when one of them could not be read. */
+function dispatchRoute(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterState, method: WrapperDispatch): void {
+  const { route } = method;
+  evaluateArgs(graph, frame, call.args.filter((_, index) => index !== method.fn));
+  const pathArg = call.args[route.path.param];
+  const resolved = pathArg === undefined ? undefined : pathValue(graph, frame, call, pathArg);
+  if (pathArg === undefined || resolved === undefined) {
+    graph.gap(
+      'go-route-path-unresolved',
+      `The path of ${labelOf(call)}(${pathArg?.text ?? ''}, ...) is computed, so neither it nor the routes matched under it are documented.`,
+      frame.analysis.file,
+      call.line,
+    );
+    return;
+  }
+  const routePath = behindPrefix(state, resolved.value, route.path.join);
+  const middleware = method.middleware === undefined ? [] : spreadArgs(frame, call.args.slice(method.middleware), call.spread).list;
+  if (dispatchGroup(graph, frame, call, state, method, routePath, resolved.viaHelper, middleware)) return;
+  const site = { file: frame.analysis.file, line: call.line };
+  const handlers = handlerArgs(frame, route.handlers, call.args, call.spread);
+  pushRoute(graph, frame, site, route.middleware ? state : { ...state, middleware: [] }, 'ALL', routePath, handlers.list, resolved.viaHelper, handlers.spread, false, false);
 }
 
 function methodsOf(graph: RouteGraph, frame: Frame, call: CallExpr, route: WrapperRoute, args: readonly GoExpr[]): HttpMethod[] | undefined {
@@ -219,7 +254,7 @@ function groupStack(graph: RouteGraph, frame: Frame, call: CallExpr, state: Rout
   const saved = { stackPrefix: state.stackPrefix, middleware: state.middleware, resolved: state.resolved };
   state.stackPrefix = `${saved.stackPrefix ?? ''}${resolved?.value ?? ''}`;
   state.resolved = saved.resolved && resolved !== undefined;
-  if (method.middleware !== undefined) state.middleware = [...saved.middleware, ...call.args.slice(method.middleware).map((arg) => use(arg))];
+  if (method.middleware !== undefined) state.middleware = [...saved.middleware, ...spreadArgs(frame, call.args.slice(method.middleware), call.spread).list.map((arg) => use(arg))];
   try {
     const value = fnArg.kind === 'func' ? undefined : evaluateExpression(graph, frame, fnArg);
     if (fnArg.kind === 'func' && fnArg.params.length === 0) evaluateLiteral(graph, frame, fnArg, new Map());
@@ -253,7 +288,7 @@ function childGroup(graph: RouteGraph, frame: Frame, call: CallExpr, state: Rout
     root: state.root,
     prefix: method.inner ? `${state.prefix}/${value}` : state.prefix,
     stackPrefix: method.join === undefined ? (state.stackPrefix ?? '') : behindPrefix(state, value, method.join),
-    middleware: [...state.middleware, ...(method.middleware === undefined ? [] : call.args.slice(method.middleware).map((arg) => use(arg)))],
+    middleware: [...state.middleware, ...(method.middleware === undefined ? [] : spreadArgs(frame, call.args.slice(method.middleware), call.spread).list.map((arg) => use(arg)))],
     resolved: state.resolved && resolved !== undefined,
     ...(state.framework === undefined ? {} : { framework: state.framework }),
     ...(state.wrapper === undefined ? {} : { wrapper: state.wrapper }),
