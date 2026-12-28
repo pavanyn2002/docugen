@@ -389,17 +389,37 @@ function collapseTrailingSlashTwins(routes: readonly RawGoRoute[]): readonly Raw
  *
  *   Gin / Echo / Fiber / httprouter   /users/:id   /files/*filepath
  *   chi / net/http / gorilla/mux      /users/{id}  /users/{id:[0-9]+}  /files/{path...}
+ *
+ * A brace parameter may be part of a segment (`/{name}_{version}.deb`), and its
+ * expression may hold braces and slashes of its own (`{id:(@[a-z]+/)?[a-z]+}`).
  */
 export function goParams(routePath: string): readonly string[] {
   const names: string[] = [];
-  for (const segment of routePath.split('/')) {
-    const colon = /^[:*]([A-Za-z_]\w*)/.exec(segment);
-    if (colon?.[1] !== undefined) {
-      names.push(colon[1]);
+  let index = 0;
+  while (index < routePath.length) {
+    const char = routePath[index];
+    if (char === '{') {
+      const end = closingBrace(routePath, index);
+      if (end < 0) break;
+      const name = /^([A-Za-z_][\w-]*)(?::|\.\.\.$|$)/.exec(routePath.slice(index + 1, end))?.[1];
+      if (name !== undefined) names.push(name);
+      index = end + 1;
       continue;
     }
-    const brace = /^\{([A-Za-z_]\w*)(?::[^}]*|\.\.\.)?\}$/.exec(segment);
-    if (brace?.[1] !== undefined) names.push(brace[1]);
+    if ((char === ':' || char === '*') && (index === 0 || routePath[index - 1] === '/')) {
+      const name = /^[A-Za-z_]\w*/.exec(routePath.slice(index + 1))?.[0];
+      if (name !== undefined) names.push(name);
+    }
+    index += 1;
   }
   return names;
+}
+
+function closingBrace(text: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < text.length; index += 1) {
+    if (text[index] === '{') depth += 1;
+    else if (text[index] === '}' && (depth -= 1) === 0) return index;
+  }
+  return -1;
 }
