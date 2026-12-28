@@ -9,7 +9,7 @@ import { lineOf, loadGrammar, syntaxErrorGap, withTreeSync } from '../../parse/t
 import { PHP_TREE_IGNORE_GLOBS } from '../php-tree.js';
 import { foldMigrationTree } from './laravel-fold.js';
 import type { TableState } from './laravel-blueprint.js';
-import { EMPTY_RESULT } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
 /**
@@ -123,7 +123,7 @@ export function foldLaravelMigrations(
     kind: 'table' as const,
     fields: [...table.fields.values()].sort((a, b) => compareStrings(a.name, b.name)),
     indexes: table.indexes,
-    relations: [...table.relations].sort((a, b) => compareStrings(a.field, b.field)),
+    ...relationsOf(table.relations),
   }));
 
   return { entries: entries.sort((a, b) => compareStrings(a.name, b.name)), gaps };

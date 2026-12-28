@@ -19,6 +19,15 @@ export interface FluentRelation {
   /** The navigation on the other entity, and the cardinality seen from there. */
   readonly inverseProperty?: string;
   readonly inverseCardinality: Cardinality;
+  /** `HasOne<Buyer>()`: the other entity, when no navigation names it. */
+  readonly targetType?: string;
+  /** Key properties from `HasForeignKey(...)`, and the entity `HasForeignKey<T>` says they are on. */
+  readonly foreignKey?: readonly string[];
+  readonly dependent?: string;
+  /** `IsRequired(...)` on the relationship. */
+  readonly required?: boolean;
+  /** Entity or table from `UsingEntity<T>()` / `UsingEntity("name")`. */
+  readonly through?: string;
 }
 
 export interface UnresolvedName {
@@ -42,7 +51,7 @@ export interface FluentConfig {
   readonly columnNames: ReadonlyMap<string, string>;
   /** Property → required (true) or optional (false), from `IsRequired(...)`. */
   readonly required: ReadonlyMap<string, boolean>;
-  readonly indexes: readonly { readonly properties: readonly string[]; readonly unique: boolean }[];
+  readonly indexes: readonly { readonly properties: readonly string[]; readonly unique: boolean; readonly partial?: boolean }[];
   readonly relations: readonly FluentRelation[];
   /** Columns mapped by string name only, with the type when the call states it. */
   readonly declaredByName: readonly { readonly name: string; readonly type?: string }[];
@@ -74,6 +83,26 @@ function flag(link: FluentLink): boolean | undefined {
   return arg.text === 'true';
 }
 
+/** The calls after `HasOne(...).WithMany(...)` that describe the key. */
+function relationKey(links: readonly FluentLink[]): Partial<FluentRelation> {
+  const key = links.find((link) => link.name === 'HasForeignKey');
+  const [first] = key?.args ?? [];
+  const single = key?.args.length === 1 ? propertyName(first, true) : undefined;
+  const foreignKey = first?.kind === 'members' ? first.members : single === undefined ? undefined : [single];
+  const requiredCall = links.find((link) => link.name === 'IsRequired');
+  const required = requiredCall === undefined ? undefined : flag(requiredCall);
+  const using = links.find((link) => link.name === 'UsingEntity');
+  const usingName = using?.args[0]?.kind === 'string' ? literalOf(using.args[0].expr) : undefined;
+  const usingType = /^[\w.]+$/.test(using?.typeArgs ?? '') ? using?.typeArgs?.split('.').pop() : undefined;
+  const through = usingName ?? usingType;
+  return {
+    ...(foreignKey === undefined || foreignKey.length === 0 ? {} : { foreignKey }),
+    ...(key?.typeArgs === undefined ? {} : { dependent: key.typeArgs }),
+    ...(required === undefined ? {} : { required }),
+    ...(through === undefined ? {} : { through }),
+  };
+}
+
 export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig {
   let tableName: string | undefined;
   let isView = false;
@@ -84,7 +113,7 @@ export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig
   const owned = new Set<string>();
   const columnNames = new Map<string, string>();
   const required = new Map<string, boolean>();
-  const indexes: { properties: readonly string[]; unique: boolean }[] = [];
+  const indexes: { properties: readonly string[]; unique: boolean; partial?: boolean }[] = [];
   const relations: FluentRelation[] = [];
   const byName: { name: string; type?: string }[] = [];
 
@@ -165,7 +194,7 @@ export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig
                     : [];
             if (properties.length === 0) break;
             const uniqueCall = rest.find((next) => next.name === 'IsUnique');
-            indexes.push({ properties, unique: uniqueCall !== undefined && flag(uniqueCall) === true });
+            indexes.push({ properties, unique: uniqueCall !== undefined && flag(uniqueCall) === true, ...(rest.some((item) => item.name === 'HasFilter') ? { partial: true } : {}) });
             break;
           }
           case 'HasOne':
@@ -186,6 +215,8 @@ export function readFluentConfig(scopes: readonly EfConfigScope[]): FluentConfig
               cardinality,
               ...(inverseProperty === undefined ? {} : { inverseProperty }),
               inverseCardinality,
+              ...(link.typeArgs === undefined ? {} : { targetType: link.typeArgs }),
+              ...relationKey(rest),
             });
             break;
           }

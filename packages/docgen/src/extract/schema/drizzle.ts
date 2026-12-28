@@ -9,10 +9,10 @@ import { literalString, parseSourceFile, ts, walk } from '../../util/ts-ast.js';
 import { loadPathAliases } from '../../util/tsconfig.js';
 import type { PathAlias } from '../../util/tsconfig.js';
 import { scanDrizzleFile } from './drizzle-scan.js';
-import type { DrizzleFileScan, ImportBinding, RawColumn, RawTable, VariableRef } from './drizzle-scan.js';
+import type { DrizzleFileScan, ImportBinding, RawColumn, RawRelation, RawTable, VariableRef } from './drizzle-scan.js';
 import { JS_SOURCE_GLOB, JS_TEST_GLOBS, propertyKey } from './js-schema-sources.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { readRepoText } from '../../util/repo-files.js';
 
 /**
@@ -227,7 +227,7 @@ interface Assembled {
   readonly columns: readonly RawColumn[];
   /** Property key -> database column name. */
   readonly names: ReadonlyMap<string, string>;
-  readonly relations: SchemaRelation[];
+  readonly relations: KeyedRelation[];
 }
 
 async function assemble(
@@ -285,9 +285,15 @@ async function assemble(
   // Foreign keys declared on columns and in the table's extra config.
   for (const item of assembled.values()) {
     const { table, names } = item;
-    const link = async (field: string, target: VariableRef, source: Gap['source']): Promise<void> => {
+    const link = async (columns: readonly [string, ...string[]], target: VariableRef, source: Gap['source']): Promise<void> => {
       const resolved = await resolver.table(table.file, target);
-      item.relations.push({ field, targetModel: resolved?.name ?? target.variable, cardinality: 'many-to-one' });
+      const [field] = columns;
+      item.relations.push({
+        field,
+        targetModel: resolved?.name ?? target.variable,
+        cardinality: 'many-to-one',
+        key: { kind: 'foreign-key', columns, ...(source === undefined ? {} : { source }) },
+      });
       if (resolved === undefined) {
         gaps.push({
           extractor: 'schema',
@@ -301,11 +307,11 @@ async function assemble(
     };
 
     for (const column of item.columns) {
-      if (column.reference !== undefined) await link(names.get(column.key) ?? column.key, column.reference, column.source);
+      if (column.reference !== undefined) await link([names.get(column.key) ?? column.key], column.reference, column.source);
     }
     for (const foreignKey of table.foreignKeys) {
-      const first = foreignKey.keys[0];
-      if (first !== undefined) await link(names.get(first) ?? first, foreignKey.target, table.source);
+      const [first, ...rest] = foreignKey.keys.map((key) => names.get(key) ?? key);
+      if (first !== undefined) await link([first, ...rest], foreignKey.target, table.source);
     }
   }
 
@@ -342,6 +348,7 @@ async function assemble(
           field: relation.field,
           targetModel: target?.name ?? relation.target.variable,
           cardinality: relationCardinality(relation.kind, relation.fieldKeys, item),
+          key: relationKey(relation, item, target === undefined ? undefined : assembled.get(target)),
         });
       }
     }
@@ -388,6 +395,25 @@ function relationCardinality(
   return column?.unique === true || solePrimaryKey || uniqueIndex ? 'one-to-one' : 'many-to-one';
 }
 
+/** `fields` and `references` name the key; Drizzle pairs the other end by `relationName`, or by there being only one. */
+function relationKey(relation: RawRelation, owner: Assembled, target: Assembled | undefined): NonNullable<KeyedRelation['key']> {
+  const base = {
+    kind: 'navigation' as const,
+    collection: relation.kind === 'many',
+    pair: relation.name ?? '',
+    source: relation.source,
+  };
+  if (relation.fieldKeys.length === 0) return { ...base, keySide: 'target' };
+  return {
+    ...base,
+    keySide: 'source',
+    columns: relation.fieldKeys.map((key) => owner.names.get(key) ?? key),
+    ...(relation.referenceKeys.length === 0 || target === undefined
+      ? {}
+      : { targetColumns: relation.referenceKeys.map((key) => target.names.get(key) ?? key) }),
+  };
+}
+
 function toEntry(item: Assembled): SchemaEntry {
   const { table, names } = item;
   const compositeKeyMembers = new Set(table.compositeKeys.flat());
@@ -411,6 +437,7 @@ function toEntry(item: Assembled): SchemaEntry {
       ...(index.name === undefined ? {} : { name: index.name }),
       fields: index.keys.map((key) => names.get(key) ?? key),
       ...(index.unique ? { unique: true } : {}),
+      ...(index.partial === true ? { partial: true } : {}),
     }))
     .sort((a, b) => compareStrings(a.name ?? '', b.name ?? '') || compareStrings(a.fields.join(','), b.fields.join(',')));
 
@@ -434,7 +461,7 @@ function toEntry(item: Assembled): SchemaEntry {
     ...(table.variable === table.name ? {} : { modelName: table.variable }),
     fields: [...byName.values()].sort((a, b) => compareStrings(a.name, b.name)),
     indexes,
-    relations,
+    ...relationsOf(relations),
   };
 }
 

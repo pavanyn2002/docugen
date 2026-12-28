@@ -1,12 +1,11 @@
 import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { Gap, SourceRef } from '../../types/core.js';
+import type { SchemaEntry, SchemaField, SchemaIndex } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
-import { compareStrings } from '../../util/sort.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
 /**
  * Prisma schema files.
@@ -161,8 +160,9 @@ export function parsePrismaSchema(
     const modelName = modelMatch[2] as string;
     const startLine = index + 1;
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
     const indexes: SchemaIndex[] = [];
+    const uniqueKeys: (readonly string[])[] = [];
     let tableName = modelName;
 
     index += 1;
@@ -187,6 +187,7 @@ export function parsePrismaSchema(
           const columns = parseBracketList(argument);
           if (columns.length > 0) {
             indexes.push({ fields: columns, ...(kind === 'unique' ? { unique: true } : {}) });
+            if (kind === 'id') uniqueKeys.push(columns);
           }
         }
         continue;
@@ -207,6 +208,7 @@ export function parsePrismaSchema(
           field: name,
           targetModel: baseType,
           cardinality: isList ? 'one-to-many' : 'many-to-one',
+          key: relationKey(attributes, { isList, isOptional, source: { file, line: index } }),
         });
         continue;
       }
@@ -242,11 +244,47 @@ export function parsePrismaSchema(
       ...(tableName === modelName ? {} : { modelName }),
       fields: sortFields(fields),
       indexes,
-      relations: [...relations].sort((a, b) =>compareStrings(a.field, b.field)),
+      ...relationsOf(relations),
+      ...(uniqueKeys.length === 0 ? {} : { uniqueKeys }),
     });
   }
 
   return { entries, gaps };
+}
+
+/**
+ * `@relation("Name", fields: [authorId], references: [id])`.
+ *
+ * Only the end with `fields` stores the key. The two ends share the relation's
+ * name, or are the only unnamed relation between their models: Prisma rejects
+ * a schema where the pairing is unclear.
+ */
+function relationKey(
+  attributes: string,
+  end: { readonly isList: boolean; readonly isOptional: boolean; readonly source: SourceRef },
+): NonNullable<KeyedRelation['key']> {
+  const args = attributeArgument(attributes, 'relation') ?? '';
+  const listOf = (name: string): readonly string[] =>
+    (new RegExp(`\\b${name}\\s*:\\s*\\[([^\\]]*)\\]`).exec(args)?.[1] ?? '').split(',').map(fieldName).filter((part) => part !== '');
+  const columns = listOf('fields');
+  const targetColumns = listOf('references');
+  const name = /^\s*(?:name\s*:\s*)?"([^"]*)"/.exec(args)?.[1] ?? /,\s*name\s*:\s*"([^"]*)"/.exec(args)?.[1];
+  const constraint = /\bmap\s*:\s*"([^"]*)"/.exec(args)?.[1];
+  return {
+    kind: 'navigation',
+    collection: end.isList,
+    pair: name ?? '',
+    source: end.source,
+    ...(columns.length === 0
+      ? { ...(end.isList ? {} : { keySide: 'target' as const }) }
+      : {
+          columns,
+          keySide: 'source' as const,
+          optional: end.isOptional,
+          ...(targetColumns.length === 0 ? {} : { targetColumns }),
+          ...(constraint === undefined ? {} : { constraint }),
+        }),
+  };
 }
 
 /** Fields keep declaration order; only the primary key is hoisted for readability. */

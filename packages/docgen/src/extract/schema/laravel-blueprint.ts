@@ -1,7 +1,9 @@
-import type { SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaField, SchemaIndex } from '../../types/entries.js';
 import { pluralize, underscore } from '../inflect.js';
 import { evaluate, stringListOf, stringOf } from '../php-tree.js';
 import type { PhpArgument, PhpEvalContext } from '../php-tree.js';
+import { renameRelationColumn } from './types.js';
+import type { KeyedRelation } from './types.js';
 
 /**
  * One `$table->...` statement of a Laravel migration, applied to a table.
@@ -28,7 +30,7 @@ export interface TableState {
   line: number;
   readonly fields: Map<string, SchemaField>;
   indexes: SchemaIndex[];
-  relations: SchemaRelation[];
+  relations: KeyedRelation[];
 }
 
 const COLUMN_TYPES: ReadonlySet<string> = new Set([
@@ -244,7 +246,7 @@ export function applyBlueprintStatement(
     const targetTable = modifierString(modifier('on'));
     // The column exists either way; only a readable target becomes a relation.
     if (columns !== undefined && targetTable !== undefined) {
-      for (const column of columns) setRelation(table, column, targetTable);
+      for (const column of columns) setRelation(table, column, targetTable, columns);
     }
     return columns !== undefined;
   }
@@ -354,10 +356,16 @@ export function applyBlueprintStatement(
   return true;
 }
 
-function setRelation(table: TableState, field: string, targetModel: string): void {
+function setRelation(
+  table: TableState,
+  field: string,
+  targetModel: string,
+  /** Every column of the constraint, when it has more than this one. */
+  columns: readonly string[] = [field],
+): void {
   table.relations = [
     ...table.relations.filter((relation) => relation.field !== field),
-    { field, targetModel, cardinality: 'many-to-one' },
+    { field, targetModel, cardinality: 'many-to-one', key: { kind: 'foreign-key', columns } },
   ];
 }
 
@@ -382,7 +390,7 @@ function renameColumn(table: TableState, from: string, to: string): void {
   if (field === undefined) return;
   table.fields.delete(from);
   table.fields.set(to, { ...field, name: to });
-  table.relations = table.relations.map((relation) => (relation.field === from ? { ...relation, field: to } : relation));
+  table.relations = table.relations.map((relation) => renameRelationColumn(relation, from, to));
   table.indexes = table.indexes.map((index) => ({
     ...index,
     fields: index.fields.map((column) => (column === from ? to : column)),

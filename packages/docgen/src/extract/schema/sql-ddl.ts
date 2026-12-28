@@ -2,7 +2,7 @@ import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaIndex, SchemaReference, SchemaRelation } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { EMPTY_RESULT } from './types.js';
 import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
@@ -109,6 +109,7 @@ export const sqlDdlProvider: SchemaProvider = {
         fields: [...table.columns.values()],
         indexes: table.indexes,
         relations: table.relations,
+        ...keysOf(table),
       }))
       .sort((a, b) =>compareStrings(a.name, b.name));
 
@@ -245,6 +246,95 @@ interface MutableTable {
   columns: Map<string, SchemaField>;
   indexes: SchemaIndex[];
   relations: SchemaRelation[];
+  /** Every foreign key with all its columns, wherever the migrations declare it. */
+  keys: SqlKey[];
+  /** Unique and primary keys added by ALTER TABLE. */
+  uniqueKeys: { readonly name?: string; readonly columns: readonly string[]; readonly primary: boolean }[];
+  /** Columns whose NOT NULL a later ALTER TABLE set or dropped, which `columns` does not show. */
+  notNull: Map<string, boolean>;
+}
+
+interface SqlKey {
+  readonly field: string;
+  readonly target: string;
+  readonly columns: readonly string[];
+  readonly targetColumns: readonly string[];
+  readonly name?: string;
+  readonly source: { readonly file: string; readonly line: number };
+}
+
+/**
+ * The entry's `references` and `uniqueKeys`.
+ *
+ * `relations` keeps one row per key as written in CREATE TABLE, named after
+ * its first column. A key can have several columns, and a dump adds its keys
+ * with ALTER TABLE at the end of the file; both are complete only here.
+ */
+function keysOf(table: MutableTable): Pick<SchemaEntry, 'references' | 'uniqueKeys'> {
+  const primary = new Set(table.uniqueKeys.filter((key) => key.primary).flatMap((key) => key.columns));
+  const notNull = (column: string): boolean | undefined => {
+    if (primary.has(column)) return true;
+    return table.notNull.get(column) ?? (table.columns.get(column)?.nullable === undefined ? undefined : table.columns.get(column)?.nullable === false);
+  };
+  const references = table.keys
+    .filter((key) => key.columns.every((column) => table.columns.has(column)))
+    .map((key): SchemaReference => {
+      const changed = key.columns.some((column) => primary.has(column) || table.notNull.has(column));
+      return {
+        field: key.field,
+        target: key.target,
+        kind: 'foreign-key',
+        columns: key.columns,
+        ...(key.targetColumns.length === 0 ? {} : { targetColumns: key.targetColumns }),
+        ...(changed ? { nullable: !key.columns.every((column) => notNull(column) === true) } : {}),
+        ...(key.name === undefined ? {} : { constraint: key.name }),
+        source: key.source,
+      };
+    });
+  return {
+    ...(references.length === 0 ? {} : { references }),
+    ...(table.uniqueKeys.length === 0 ? {} : { uniqueKeys: table.uniqueKeys.map((key) => key.columns) }),
+  };
+}
+
+/** `[CONSTRAINT name] FOREIGN KEY (a, b) REFERENCES t (x, y)`, as a whole key. */
+function readForeignKey(text: string, source: SqlKey['source']): SqlKey | undefined {
+  const constraint = text.replace(CONSTRAINT_NAME, '');
+  const foreign = FOREIGN_KEY.exec(constraint);
+  if (foreign === null) return undefined;
+  const list = (written: string | undefined): readonly string[] =>
+    (written ?? '').split(',').map((part) => normaliseIdentifier(part)).filter((part) => part !== '');
+  const columns = list(foreign[1]);
+  if (columns.length === 0) return undefined;
+  const rest = constraint.slice(foreign.index + foreign[0].length);
+  const name = constraintName(text);
+  return {
+    field: columns[0] as string,
+    target: normaliseIdentifier(foreign[2] as string),
+    columns,
+    targetColumns: list(/^\s*\(([^)]*)\)/.exec(rest)?.[1]),
+    ...(name === undefined ? {} : { name }),
+    source,
+  };
+}
+
+/** `author_id int REFERENCES users (id)`, on the column itself. */
+function inlineForeignKey(text: string, column: string, source: SqlKey['source']): SqlKey | undefined {
+  const references = INLINE_REFERENCES.exec(text);
+  if (references === null) return undefined;
+  const referenced = /^\s*\(\s*([^),]+?)\s*\)/.exec(text.slice(references.index + references[0].length))?.[1];
+  return {
+    field: column,
+    target: normaliseIdentifier(references[1] as string),
+    columns: [column],
+    targetColumns: referenced === undefined ? [] : [normaliseIdentifier(referenced)],
+    source,
+  };
+}
+
+function constraintName(text: string): string | undefined {
+  const name = /^constraint\s+("[^"]+"|`[^`]+`|\[[^\]]+\]|[^\s(]+)\s/i.exec(text)?.[1];
+  return name === undefined ? undefined : normaliseIdentifier(name);
 }
 
 /** Split SQL into statements, respecting quotes, comments, and dollar-quoted bodies. */
@@ -351,13 +441,20 @@ const RENAME_TABLE = /^rename\s+to\s+([^\s,;]+)/i;
  * left real columns out of the schema, and a comparison against an ORM model
  * then reported them as missing from the migrations.
  */
-function applyAlter(tables: Map<string, MutableTable>, tableName: string, actions: string): void {
+function applyAlter(
+  tables: Map<string, MutableTable>,
+  tableName: string,
+  actions: string,
+  source: { readonly file: string; readonly line: number },
+): void {
   const table = tables.get(tableName);
   if (table === undefined) return;
 
   for (const raw of splitTopLevel(actions)) {
     const action = raw.trim();
     if (action === '') continue;
+
+    if (alterKey(table, action, source)) continue;
 
     const renamedTable = RENAME_TABLE.exec(action);
     if (renamedTable !== null) {
@@ -376,6 +473,12 @@ function applyAlter(tables: Map<string, MutableTable>, tableName: string, action
       if (column !== undefined) {
         table.columns.delete(from);
         table.columns.set(to, { ...column, name: to });
+        const rename = (names: readonly string[]): string[] => names.map((name) => (name === from ? to : name));
+        table.keys = table.keys.map((key) => ({ ...key, columns: rename(key.columns) }));
+        table.uniqueKeys = table.uniqueKeys.map((key) => ({ ...key, columns: rename(key.columns) }));
+        const notNull = table.notNull.get(from);
+        table.notNull.delete(from);
+        if (notNull !== undefined) table.notNull.set(to, notNull);
       }
       continue;
     }
@@ -384,7 +487,11 @@ function applyAlter(tables: Map<string, MutableTable>, tableName: string, action
       const added = ADD_COLUMN.exec(action);
       if (added !== null) {
         const column = parseColumn(added[1] as string);
-        if (column !== undefined) table.columns.set(column.name, column);
+        if (column !== undefined) {
+          table.columns.set(column.name, column);
+          const key = inlineForeignKey(added[1] as string, column.name, source);
+          if (key !== undefined) table.keys.push(key);
+        }
         continue;
       }
     }
@@ -394,6 +501,45 @@ function applyAlter(tables: Map<string, MutableTable>, tableName: string, action
       if (dropped !== null) table.columns.delete(normaliseIdentifier(dropped[1] as string));
     }
   }
+}
+
+const ADD_CONSTRAINT = /^add\s+(constraint\s+\S+\s+)?(foreign\s+key|primary\s+key|unique)\b/i;
+const DROP_CONSTRAINT = /^drop\s+(?:constraint|foreign\s+key)\s+(?:if\s+exists\s+)?([^\s,;]+)/i;
+const ALTER_NOT_NULL = /^alter\s+(?:column\s+)?("[^"]+"|`[^`]+`|\[[^\]]+\]|[^\s]+)\s+(set|drop)\s+not\s+null\b/i;
+
+/** An action that changes keys or nullability. True when it needs no further reading. */
+function alterKey(table: MutableTable, action: string, source: SqlKey['source']): boolean {
+  const added = ADD_CONSTRAINT.exec(action);
+  if (added !== null) {
+    const text = action.replace(/^add\s+/i, '');
+    const kind = (added[2] as string).toLowerCase();
+    if (kind.startsWith('foreign')) {
+      const key = readForeignKey(text, source);
+      if (key !== undefined) table.keys.push(key);
+      return true;
+    }
+    const columns = indexColumns(text.replace(CONSTRAINT_NAME, ''));
+    const name = constraintName(text);
+    if (columns.length > 0) table.uniqueKeys.push({ ...(name === undefined ? {} : { name }), columns, primary: kind.startsWith('primary') });
+    return true;
+  }
+  if (/^drop\s+primary\s+key\b/i.test(action)) {
+    table.uniqueKeys = table.uniqueKeys.filter((key) => !key.primary);
+    return true;
+  }
+  const dropped = DROP_CONSTRAINT.exec(action);
+  if (dropped !== null) {
+    const name = normaliseIdentifier(dropped[1] as string);
+    table.keys = table.keys.filter((key) => key.name !== name);
+    table.uniqueKeys = table.uniqueKeys.filter((key) => key.name !== name);
+    return true;
+  }
+  const nullability = ALTER_NOT_NULL.exec(action);
+  if (nullability !== null) {
+    table.notNull.set(normaliseIdentifier(nullability[1] as string), (nullability[2] as string).toLowerCase() === 'set');
+    return true;
+  }
+  return false;
 }
 const DROP_TABLE = /^drop\s+table\s+(?:if\s+exists\s+)?([^\s;]+)/i;
 const CREATE_INDEX = /^create\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?([^\s]+)\s+on\s+([^\s(]+)\s*\(([^)]*)\)/i;
@@ -416,6 +562,9 @@ function applyStatements(
         columns: new Map(),
         indexes: [],
         relations: [],
+        keys: [],
+        uniqueKeys: [],
+        notNull: new Map(),
       };
       parseTableBody(created[2] as string, table, file, statement.line, gaps);
       tables.set(name, table);
@@ -430,7 +579,7 @@ function applyStatements(
 
     const altered = ALTER_TABLE.exec(text);
     if (altered !== null) {
-      applyAlter(tables, normaliseIdentifier(altered[1] as string), altered[2] as string);
+      applyAlter(tables, normaliseIdentifier(altered[1] as string), altered[2] as string, { file, line: statement.line });
       continue;
     }
 
@@ -445,6 +594,7 @@ function applyStatements(
             .map((part) => normaliseIdentifier(part.trim().split(/\s+/)[0] ?? ''))
             .filter((part) => part.length > 0),
           ...(indexed[1] === undefined ? {} : { unique: true }),
+          ...(/^\s*(?:include\s*\([^)]*\)\s*)?where\b/i.test(text.slice(indexed.index + indexed[0].length)) ? { partial: true } : {}),
         });
       }
     }
@@ -546,6 +696,8 @@ function parseTableBody(
           targetModel: normaliseIdentifier(foreign[2] as string),
           cardinality: 'many-to-one',
         });
+        const key = readForeignKey(part, { file, line });
+        if (key !== undefined) table.keys.push(key);
         continue;
       }
       // `PRIMARY KEY (\`id\`) USING BTREE` (MySQL) and `CONSTRAINT pk PRIMARY
@@ -583,6 +735,8 @@ function parseTableBody(
         targetModel: normaliseIdentifier(references[1] as string),
         cardinality: 'many-to-one',
       });
+      const key = inlineForeignKey(part, column.name, { file, line });
+      if (key !== undefined) table.keys.push(key);
     }
   }
 }

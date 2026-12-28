@@ -1,13 +1,15 @@
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaIndex, SchemaReference, SchemaRelation } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
 import { evaluateString, literalOf, mergeConstants, simpleTypeName, snakeCase } from '../csharp-tree.js';
 import type { CSharpConstants, CsArgument } from '../csharp-tree.js';
 import { readFluentConfig } from './efcore-fluent.js';
 import type { FluentConfig } from './efcore-fluent.js';
 import type { EfClass, EfConfigScope, EfDbSet, EfProperty } from './efcore-scan.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProviderResult } from './types.js';
+import { navigationKey } from './efcore-keys.js';
+import type { KeyedEntity } from './efcore-keys.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProviderResult } from './types.js';
 
 /**
  * The second pass over an EF Core model: what the classes, sets and fluent
@@ -290,7 +292,7 @@ export class EfModel {
 
     const keyNames = this.keyNames(entity);
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
     const columnOf = new Map<string, string>();
 
     for (const property of entity.properties) {
@@ -299,10 +301,22 @@ export class EfModel {
 
       const navigation = this.navigationTarget(property.type);
       if (navigation !== undefined) {
+        const cardinality = this.cardinality(entity, property, navigation);
         relations.push({
           field: property.name,
           targetModel: navigation.target,
-          cardinality: this.cardinality(entity, property, navigation),
+          cardinality,
+          key: navigationKey({
+            entity,
+            property,
+            navigation,
+            other: this.entities.get(navigation.target),
+            cardinality,
+            navigationTarget: (type) => this.navigationTarget(type),
+            columnOf: (holder, name) => this.columnNamed(holder, name),
+            keyNames: (holder) => this.keyNames(holder),
+            nullableContext: (item) => this.nullableContext(item),
+          }),
         });
         continue;
       }
@@ -368,6 +382,8 @@ export class EfModel {
       return undefined;
     }
 
+    const linked = relationsOf(relations);
+    const references = [...(linked.references ?? []), ...this.navigationlessKeys(entity, where)];
     return {
       id: `schema:table:${tableName}`,
       source: where,
@@ -378,8 +394,35 @@ export class EfModel {
       ...(tableName === cls.name ? {} : { modelName: cls.name }),
       fields: fields.sort((a, b) => compareStrings(a.name, b.name)),
       indexes: this.indexes(entity, columnOf),
-      relations: relations.sort((a, b) => compareStrings(a.field, b.field)),
+      relations: linked.relations,
+      ...(references.length === 0 ? {} : { references }),
     };
+  }
+
+  /** `HasOne<Buyer>().WithMany().HasForeignKey(o => o.BuyerId)`: a key neither entity has a navigation for. */
+  private navigationlessKeys(entity: Entity, source: SchemaReference['source']): readonly SchemaReference[] {
+    return entity.config.relations.flatMap((relation): SchemaReference[] => {
+      const target = relation.targetType === undefined ? undefined : simpleTypeName(relation.targetType);
+      if (relation.property !== undefined || relation.inverseProperty !== undefined || target === undefined) return [];
+      if (relation.foreignKey === undefined || (relation.cardinality !== 'many-to-one' && relation.dependent !== entity.name)) return [];
+      const columns = relation.foreignKey.map((name) => this.columnNamed(entity, name));
+      return [{
+        field: columns[0] as string,
+        target,
+        kind: 'foreign-key',
+        columns,
+        ...(relation.cardinality === 'one-to-one' ? { unique: true } : {}),
+        ...(relation.required === undefined ? {} : { nullable: !relation.required }),
+        ...(source === undefined ? {} : { source }),
+      }];
+    });
+  }
+
+  /** The column of a property by name; a shadow property has no declaration to read. */
+  private columnNamed(entity: KeyedEntity, name: string): string {
+    const property = entity.properties.find((candidate) => candidate.name === name);
+    if (property !== undefined) return this.columnName(entity, property);
+    return entity.config.columnNames.get(name) ?? (this.input.snakeCaseNames ? snakeCase(name) : name);
   }
 
   private tableName(entity: Entity, derived: string[]): string {
@@ -420,7 +463,7 @@ export class EfModel {
     return conventional;
   }
 
-  private keyNames(entity: Entity): ReadonlySet<string> {
+  private keyNames(entity: KeyedEntity): ReadonlySet<string> {
     const { cls, config } = entity;
     if (config.hasNoKey || cls.attributes.some((candidate) => candidate.name === 'Keyless')) return new Set();
     if (config.key !== undefined) return new Set(config.key);
@@ -443,7 +486,7 @@ export class EfModel {
     return new Set(conventional === undefined ? [] : [conventional.name]);
   }
 
-  private columnName(entity: Entity, property: EfProperty): string {
+  private columnName(entity: KeyedEntity, property: EfProperty): string {
     const fluent = entity.config.columnNames.get(property.name);
     if (fluent !== undefined) return fluent;
     const column = property.attributes.find((candidate) => candidate.name === 'Column');
@@ -508,7 +551,7 @@ export class EfModel {
   }
 
   private indexes(entity: Entity, columnOf: ReadonlyMap<string, string>): readonly SchemaIndex[] {
-    const declared: { properties: readonly string[]; unique: boolean }[] = [...entity.config.indexes];
+    const declared: { properties: readonly string[]; unique: boolean; partial?: boolean }[] = [...entity.config.indexes];
     for (const attribute of entity.cls.attributes.filter((candidate) => candidate.name === 'Index')) {
       const properties = attribute.args
         .filter((arg) => arg.name === undefined)
@@ -521,6 +564,7 @@ export class EfModel {
       .map((index) => ({
         fields: index.properties.map((name) => columnOf.get(name) ?? name),
         ...(index.unique ? { unique: true } : {}),
+        ...(index.partial === true ? { partial: true } : {}),
       }))
       .sort((a, b) => compareStrings(a.fields.join(','), b.fields.join(',')));
   }

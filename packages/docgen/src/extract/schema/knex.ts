@@ -1,15 +1,15 @@
 import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap, SourceRef } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaIndex } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { isFunctionLike, JS_SOURCE_GLOB, JS_TEST_GLOBS, propertyKey, stripWrappers, unwindChain } from './js-schema-sources.js';
 import { readTableBuilder } from './knex-table.js';
 import type { TableOp } from './knex-table.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf, renameRelationColumn } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { readRepoText } from '../../util/repo-files.js';
 
 /**
@@ -366,7 +366,7 @@ interface MutableTable {
   source: SourceRef;
   readonly columns: Map<string, SchemaField>;
   indexes: SchemaIndex[];
-  relations: SchemaRelation[];
+  relations: KeyedRelation[];
 }
 
 function applyStep(
@@ -470,9 +470,7 @@ function applyTableOp(op: TableOp, table: MutableTable): void {
       );
       table.columns.clear();
       for (const [name, value] of renamed) table.columns.set(name, value);
-      table.relations = table.relations.map((relation) =>
-        relation.field === op.from ? { ...relation, field: op.to } : relation,
-      );
+      table.relations = table.relations.map((relation) => renameRelationColumn(relation, op.from, op.to));
       table.indexes = table.indexes.map((index) => ({
         ...index,
         fields: index.fields.map((name) => (name === op.from ? op.to : name)),
@@ -521,6 +519,6 @@ function toEntry(table: MutableTable): SchemaEntry {
     indexes: [...table.indexes].sort(
       (a, b) => compareStrings(a.name ?? '', b.name ?? '') || compareStrings(a.fields.join(','), b.fields.join(',')),
     ),
-    relations: [...table.relations].sort((a, b) => compareStrings(a.field, b.field)),
+    ...relationsOf(table.relations),
   };
 }

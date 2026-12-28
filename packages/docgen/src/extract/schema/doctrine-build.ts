@@ -1,5 +1,5 @@
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaIndex } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
 import { resolveClassName } from '../php-tree.js';
 import { annotationArgument, annotationString } from '../endpoints/symfony-annotations.js';
@@ -7,6 +7,8 @@ import type { AnnotationArgument, AnnotationValue } from '../endpoints/symfony-a
 import type { DoctrineNaming } from './doctrine-naming.js';
 import { UNPARSED } from './doctrine-scan.js';
 import type { DoctrineClass, DoctrineMapping, DoctrineMember } from './doctrine-scan.js';
+import { relationsOf } from './types.js';
+import type { KeyedRelation } from './types.js';
 
 /**
  * Doctrine entities, resolved into tables.
@@ -43,7 +45,7 @@ interface Owned {
 
 interface TableParts {
   readonly fields: SchemaField[];
-  readonly relations: SchemaRelation[];
+  readonly relations: KeyedRelation[];
   readonly indexes: SchemaIndex[];
 }
 
@@ -217,7 +219,7 @@ export function buildDoctrineSchema(
   /** Columns, relations and indexes from members, and the join tables they own. */
   function columnsOf(members: readonly Owned[], entity: DoctrineClass, seen: ReadonlySet<string>, withJoinTables: boolean): TableParts {
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
     const indexes: SchemaIndex[] = [];
     const add = (field: SchemaField): void => {
       const index = fields.findIndex((existing) => existing.name === field.name);
@@ -297,30 +299,52 @@ export function buildDoctrineSchema(
       const cardinality = ({ ManyToOne: 'many-to-one', OneToOne: 'one-to-one', OneToMany: 'one-to-many', ManyToMany: 'many-to-many' } as const)[
         association.name as 'ManyToOne' | 'OneToOne' | 'OneToMany' | 'ManyToMany'
       ];
-      relations.push({ field: member.property, targetModel: shortOf(target), cardinality });
-      const inverse = argOf(association, 'mappedBy') !== undefined;
-      if (inverse || association.name === 'OneToMany') continue;
-
+      const mappedBy = argOf(association, 'mappedBy');
+      const inverse = mappedBy !== undefined;
+      const inverseName = annotationString(mappedBy) ?? annotationString(argOf(association, 'inversedBy'));
+      const relate = (key: Partial<NonNullable<KeyedRelation['key']>>): void => {
+        relations.push({
+          field: member.property,
+          targetModel: shortOf(target),
+          cardinality,
+          key: {
+            kind: 'navigation',
+            collection: cardinality.endsWith('to-many'),
+            source: { file: owner.file, line: member.line },
+            ...(inverseName === undefined ? {} : { inverse: inverseName }),
+            ...key,
+          },
+        });
+      };
       if (association.name === 'ManyToMany') {
-        if (withJoinTables) joinTable(member, owner, entity, target, mappings);
+        const through = inverse || !withJoinTables ? undefined : joinTable(member, owner, entity, target, mappings);
+        relate({ keySide: 'join-table', ...(through === undefined ? {} : { through }) });
+        continue;
+      }
+      if (inverse || association.name === 'OneToMany') {
+        relate({ keySide: 'target' });
         continue;
       }
 
       // The owning side of a to-one association: its join column(s) live in this table.
       const joinColumns = joinColumnsOf(mappings, 'JoinColumn', 'JoinColumns');
       const targetKey = idColumns(target, seen)[0];
+      const columns: string[] = [];
       for (const joinColumn of joinColumns.length === 0 ? [undefined] : joinColumns) {
         const written = joinColumn === undefined ? undefined : annotationString(annotationArgument(joinColumn, 'name'));
         const nullable = joinColumn === undefined ? undefined : boolOf(annotationArgument(joinColumn, 'nullable'));
         const unique = joinColumn === undefined ? undefined : boolOf(annotationArgument(joinColumn, 'unique'));
+        const name = written === undefined ? naming.joinColumnName(member.property) : strip(written);
+        columns.push(name);
         add({
-          name: written === undefined ? naming.joinColumnName(member.property) : strip(written),
+          name,
           type: targetKey?.type ?? shortOf(target),
           nullable: isId ? false : (nullable ?? true),
           ...(isId ? { isPrimaryKey: true } : {}),
           ...((association.name === 'OneToOne' && !isId) || unique === true ? { isUnique: true } : {}),
         });
       }
+      relate({ keySide: 'source', columns, ...(association.name === 'OneToOne' ? { unique: true } : {}) });
     }
     return { fields, relations, indexes };
   }
@@ -336,8 +360,8 @@ export function buildDoctrineSchema(
     return found;
   }
 
-  /** The join table of the owning side of a many-to-many association. */
-  function joinTable(member: DoctrineMember, owner: DoctrineClass, entity: DoctrineClass, target: string, mappings: readonly DoctrineMapping[]): void {
+  /** The join table of the owning side of a many-to-many association. Returns its name. */
+  function joinTable(member: DoctrineMember, owner: DoctrineClass, entity: DoctrineClass, target: string, mappings: readonly DoctrineMapping[]): string {
     const table = mappingOf(mappings, 'JoinTable');
     const nested = (key: string): readonly (readonly AnnotationArgument[])[] => {
       const value = table === undefined ? undefined : annotationArgument(table.args, key);
@@ -360,6 +384,14 @@ export function buildDoctrineSchema(
         isPrimaryKey: true,
       };
     };
+    // Several columns to one side are one composite key.
+    const joinKey = (columns: readonly SchemaField[], className: string): KeyedRelation[] =>
+      columns.map((field) => ({
+        field: field.name,
+        targetModel: shortOf(className),
+        cardinality: 'many-to-one',
+        key: { kind: 'foreign-key', columns: columns.map((item) => item.name), source: { file: owner.file, line: member.line } },
+      }));
     const sourceColumns = (own.length === 0 ? [undefined] : own).map((written) => column(written, entity.name, 'source', sourceKey));
     const targetColumns = (inverse.length === 0 ? [undefined] : inverse).map((written) => column(written, target, 'target', targetKey));
     entries.push({
@@ -371,10 +403,7 @@ export function buildDoctrineSchema(
       kind: 'table',
       fields: [...sourceColumns, ...targetColumns].sort((a, b) => compareStrings(a.name, b.name)),
       indexes: [],
-      relations: [
-        ...sourceColumns.map((field) => ({ field: field.name, targetModel: shortOf(entity.name), cardinality: 'many-to-one' as const })),
-        ...targetColumns.map((field) => ({ field: field.name, targetModel: shortOf(target), cardinality: 'many-to-one' as const })),
-      ].sort((a, b) => compareStrings(a.field, b.field)),
+      ...relationsOf([...joinKey(sourceColumns, entity.name), ...joinKey(targetColumns, target)]),
     });
     if (writtenName === undefined) {
       gap(
@@ -385,6 +414,7 @@ export function buildDoctrineSchema(
         member.line,
       );
     }
+    return name;
   }
 
   /** `Table(indexes: [...], uniqueConstraints: [...])` and class-level `Index` / `UniqueConstraint`. */
@@ -458,7 +488,12 @@ export function buildDoctrineSchema(
       // A joined subclass's table is keyed by the root's id, which references the root's table.
       const keys = idColumns(root.name).map((field) => ({ ...field }));
       fields = [...keys.filter((key) => !fields.some((field) => field.name === key.name)), ...fields];
-      relations = [...relations, ...keys.map((key) => ({ field: key.name, targetModel: shortOf(root.name), cardinality: 'one-to-one' as const }))];
+      relations = [...relations, ...keys.map((key) => ({
+        field: key.name,
+        targetModel: shortOf(root.name),
+        cardinality: 'one-to-one' as const,
+        key: { kind: 'foreign-key' as const, columns: keys.map((item) => item.name) },
+      }))];
     } else if (inheritanceOf(entity) !== undefined) {
       const discriminator = mappingOf(entity.mappings, 'DiscriminatorColumn');
       const name = annotationString(argOf(discriminator, 'name', 0)) ?? 'dtype';
@@ -493,7 +528,7 @@ export function buildDoctrineSchema(
       ...(name === shortOf(entity.name) ? {} : { modelName: shortOf(entity.name) }),
       fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
       indexes: indexesOf(entity, columnFor).sort((a, b) => compareStrings(a.fields.join(','), b.fields.join(',')) || compareStrings(a.name ?? '', b.name ?? '')),
-      relations: [...relations].sort((a, b) => compareStrings(a.field, b.field)),
+      ...relationsOf(relations),
     });
   }
 

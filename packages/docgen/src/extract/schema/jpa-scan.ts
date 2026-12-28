@@ -10,6 +10,7 @@ import {
   simpleName,
 } from '../jvm-tree.js';
 import type { JvmAnnotation, JvmClass, JvmField, JvmFile, JvmValue } from '../jvm-tree.js';
+import type { KeyedRelation } from './types.js';
 
 /**
  * Reads the JPA-relevant declarations out of one Java or Kotlin file, from
@@ -100,7 +101,7 @@ export interface JpaType {
   readonly primaryKeyJoinColumn?: string;
   readonly indexes: readonly SchemaIndex[];
   readonly fields: readonly JpaColumn[];
-  readonly relations: readonly SchemaRelation[];
+  readonly relations: readonly KeyedRelation[];
   readonly embedded: readonly JpaEmbedded[];
   /** `@ElementCollection` fields: stored in a separate table that is not listed. */
   readonly elementCollections: readonly string[];
@@ -215,7 +216,7 @@ export function jpaTypesOf(source: JvmFile, sharedConstants: ReadonlyMap<string,
       ...(primaryKeyJoinColumn === undefined ? {} : { primaryKeyJoinColumn }),
       unresolvedNames,
       indexes: readIndexes(table),
-      ...readMembers(type, source.language, named),
+      ...readMembers(type, source.language, named, source.file),
     });
   }
 
@@ -295,10 +296,11 @@ function readMembers(
   type: JvmClass,
   language: JvmFile['language'],
   named: NameReader,
+  file: string,
 ): Pick<JpaType, 'fields' | 'relations' | 'embedded' | 'elementCollections' | 'joinTables' | 'implicitJoins' | 'inverseSides' | 'foreignColumns' | 'attributes'> {
   const foreignColumns: { targetModel: string; column: string }[] = [];
   const fields: JpaColumn[] = [];
-  const relations: SchemaRelation[] = [];
+  const relations: KeyedRelation[] = [];
   const embedded: JpaEmbedded[] = [];
   const elementCollections: string[] = [];
   const joinTables: JpaJoinTable[] = [];
@@ -335,8 +337,6 @@ function readMembers(
         return explicit?.kind === 'class' ? explicit.name : relationTarget(declaredType);
       })();
       const cardinality = RELATION_CARDINALITY.get(relationAnnotation.name) as NonNullable<SchemaRelation['cardinality']>;
-      relations.push({ field: member.name, targetModel: target, cardinality });
-
       const join = annotated.get('JoinColumn');
       const joinName = named(join?.args.get('name'), `join column of '${member.name}'`);
       const mappedBy = relationAnnotation.args.has('mappedBy');
@@ -376,6 +376,37 @@ function readMembers(
         (relationAnnotation.name === 'ManyToMany' ||
           annotated.has('JoinTable') ||
           (relationAnnotation.name === 'OneToMany' && join === undefined));
+      relations.push({
+        field: member.name,
+        targetModel: target,
+        cardinality,
+        key: {
+          kind: 'navigation',
+          collection: cardinality.endsWith('to-many'),
+          source: { file, line: member.line },
+          ...(mappedByName === undefined ? {} : { inverse: mappedByName }),
+          ...keyPlace(),
+        },
+      });
+      /** Which table stores this association, and in which columns when they are written. */
+      function keyPlace(): Partial<NonNullable<KeyedRelation['key']>> {
+        if (cardinality === 'many-to-many') return { keySide: 'join-table' };
+        // The join table of a one-to-many holds each target once: still one-to-many.
+        if (usesJoinTable) return cardinality === 'one-to-many' ? { keySide: 'join-table', unique: true } : {};
+        if (mappedBy) return { keySide: 'target' };
+        if (!ownsColumn) return joinName === undefined ? { keySide: 'target' } : { keySide: 'target', columns: [joinName] };
+        const several = annotations.filter((annotation) => annotation.name === 'JoinColumn');
+        const composite = several.length > 1
+          ? several.flatMap((item) => named(item.args.get('name'), `join column of '${member.name}'`) ?? [])
+          : joinColumnNames(annotated.get('JoinColumns')?.args.get('value'), named, `join column of '${member.name}'`);
+        const columns = composite.length > 1 ? composite : joinName === undefined ? undefined : [joinName];
+        return {
+          keySide: 'source',
+          ...(columns === undefined ? { ownsUnnamedKey: true } : { columns }),
+          optional: !required,
+          ...(cardinality === 'one-to-one' ? { unique: true } : {}),
+        };
+      }
       if (usesJoinTable) {
         const joinTable = annotated.get('JoinTable');
         const name = named(joinTable?.args.get('name'), `join table of '${member.name}'`);

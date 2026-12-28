@@ -10,8 +10,8 @@ import { compareStrings } from '../../util/sort.js';
 import { baseTypeName, stringValue, typeText } from '../endpoints/go-syntax.js';
 import { pluralize } from '../inflect.js';
 import { GO_SCHEMA_IGNORE, goSnakeCase } from './gorm-parse.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
 /**
  * ent (entgo.io) schemas, read from the Go syntax tree.
@@ -335,12 +335,13 @@ export function buildEntSchema(parses: readonly EntFileParse[]): SchemaProviderR
     }));
     if (!own.some((item) => item.name === 'id')) fields.push({ name: 'id', type: 'Int', nullable: false, isPrimaryKey: true });
 
-    const relations: SchemaRelation[] = schema.edges.map((edge) => {
+    const relations: KeyedRelation[] = schema.edges.map((edge) => {
       hasEdges = true;
       const target = byName.get(edge.target);
       const base = { field: edge.name, targetModel: target === undefined ? edge.target : tableOf(target) };
       const cardinality = edgeCardinality(schema, edge, target);
-      return cardinality === undefined ? base : { ...base, cardinality };
+      const key = edgeKey(schema, edge, target, cardinality);
+      return { ...base, ...(cardinality === undefined ? {} : { cardinality }), key };
     });
 
     const name = tableOf(schema);
@@ -359,7 +360,7 @@ export function buildEntSchema(parses: readonly EntFileParse[]): SchemaProviderR
       ...(name === schema.name ? {} : { modelName: schema.name }),
       fields: fields.sort((a, b) => compareStrings(a.name, b.name)),
       indexes: schemaIndexes.sort((a, b) => compareStrings(a.fields.join(','), b.fields.join(','))),
-      relations: relations.sort((a, b) => compareStrings(a.field, b.field)),
+      ...relationsOf(relations),
     };
   });
 
@@ -390,15 +391,44 @@ export function buildEntSchema(parses: readonly EntFileParse[]): SchemaProviderR
 /** Cardinality is proven only by an edge and its inverse together; a lone edge leaves it out. */
 function edgeCardinality(owner: EntType, edge: EntEdge, target: EntType | undefined): SchemaRelation['cardinality'] {
   if (target === undefined) return undefined;
-  const inverse =
-    edge.direction === 'to'
-      ? target.edges.find((item) => item.direction === 'from' && item.ref === edge.name && item.target === owner.name)
-      : target.edges.find((item) => item.direction === 'to' && item.name === edge.ref && item.target === owner.name);
+  const inverse = inverseEdge(owner, edge, target);
   if (inverse === undefined) return undefined;
   if (edge.unique && inverse.unique) return 'one-to-one';
   if (edge.unique) return 'many-to-one';
   if (inverse.unique) return 'one-to-many';
   return 'many-to-many';
+}
+
+function inverseEdge(owner: EntType, edge: EntEdge, target: EntType): EntEdge | undefined {
+  return edge.direction === 'to'
+    ? target.edges.find((item) => item.direction === 'from' && item.ref === edge.name && item.target === owner.name)
+    : target.edges.find((item) => item.direction === 'to' && item.name === edge.ref && item.target === owner.name);
+}
+
+/**
+ * Where ent puts an edge's column. It generates the column's name, so the key
+ * is known without one. An edge pair is stored on the side that is unique, and
+ * on the `edge.From` side when both are.
+ */
+function edgeKey(
+  owner: EntType,
+  edge: EntEdge,
+  target: EntType | undefined,
+  cardinality: SchemaRelation['cardinality'],
+): NonNullable<KeyedRelation['key']> {
+  const inverse = target === undefined ? undefined : inverseEdge(owner, edge, target);
+  const base = {
+    kind: 'navigation' as const,
+    collection: !edge.unique,
+    source: { file: owner.file, line: owner.line },
+    ...(inverse === undefined ? {} : { inverse: inverse.name }),
+  };
+  if (cardinality === undefined) return base;
+  if (cardinality === 'many-to-many') return { ...base, keySide: 'join-table' };
+  const holds = cardinality === 'many-to-one' || (cardinality === 'one-to-one' && edge.direction === 'from');
+  return holds
+    ? { ...base, keySide: 'source', ownsUnnamedKey: true, ...(cardinality === 'one-to-one' ? { unique: true } : {}) }
+    : { ...base, keySide: 'target' };
 }
 
 function compact(text: string): string {
