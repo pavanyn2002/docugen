@@ -2,9 +2,11 @@ import fg from '../../util/glob.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { EndpointEntry, HttpMethod } from '../../types/entries.js';
+import type { EndpointAccess, EndpointDependency, EndpointEntry, HttpMethod } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
+import { FastApiDependencies } from './fastapi-dependencies.js';
+import type { DeclaredDependency, HandlerDependencies } from './fastapi-dependencies.js';
 import { joinPath } from './paths.js';
 import {
   evaluatePythonString,
@@ -49,19 +51,25 @@ export interface FastApiResult {
 
 const EMPTY: FastApiResult = { found: false, entries: [], gaps: [] };
 
+/** One `dependencies=` argument as written, and where. */
+interface DependencyList {
+  readonly expression: string;
+  readonly file: string;
+  readonly line: number;
+  /** Read from a router class, whose constructor may also pass on its caller's list. */
+  readonly inherited?: boolean;
+}
+
 interface Registration {
   readonly variable: string;
   readonly method: HttpMethod;
   readonly routePath: string;
   readonly line: number;
   readonly handler?: string;
-  /** `dependencies=[Depends(x)]` on the decorator, and `Security(x)` parameters. */
-  readonly guards?: readonly string[];
-  /**
-   * Callables named in parameter `Depends(x)`. A guard only when the same
-   * callable is shown to be one elsewhere in the repository (see below).
-   */
-  readonly parameterDependencies?: readonly string[];
+  /** `dependencies=[Depends(x)]` on the decorator. */
+  readonly guards?: readonly DependencyList[];
+  /** The handler as named by `add_api_route` or a call-style registration; a decorated one follows its decorator. */
+  readonly handlerExpression?: string;
   /** `router.get("/x")(handler)`: only trusted on a router declared in the file. */
   readonly callStyle?: boolean;
   /** The handler also carries an API-version decorator such as Polar's `@version(starting_from=...)`. */
@@ -82,7 +90,7 @@ interface RouterDecl {
   readonly ownPrefixUnresolved?: string;
   readonly line?: number;
   /** `dependencies=[Depends(x)]` given to the router, or by its class's constructor. */
-  readonly guards?: readonly string[];
+  readonly guards?: readonly DependencyList[];
   readonly isApp: boolean;
   /**
    * The class instantiated, when it is neither `FastAPI` nor `APIRouter` and so
@@ -103,7 +111,7 @@ interface Include {
   /** The `prefix=` expression when it could not be evaluated; `prefix` is then ''. */
   readonly prefixUnresolved?: string;
   /** `include_router(r, dependencies=[Depends(x)])`: applies to everything `r` serves. */
-  readonly guards?: readonly string[];
+  readonly guards?: readonly DependencyList[];
   readonly line: number;
 }
 
@@ -247,28 +255,21 @@ function prefixArg(
 }
 
 /**
- * Names in a `dependencies=[Depends(get_current_user), Security(scopes)]`
- * argument. These are the dependencies FastAPI runs for their effect, which
- * is how a router or route declares its authentication: Mealie's
- * `UserAPIRouter` passes `dependencies=[Depends(get_current_user)]`.
- * Parameter `Depends(...)` is not read, since a database session is declared
- * the same way; parameter `Security(...)` is, as it exists only for this.
+ * The `dependencies=` arguments in a call's argument text or a class body.
+ * These are the dependencies FastAPI runs for their effect, which is how a
+ * router or route usually declares its authentication: Mealie's
+ * `UserAPIRouter` passes `dependencies=[Depends(get_current_user)]`. What each
+ * one is for is read from its code (fastapi-dependencies.ts).
  */
-export function dependencyGuards(argumentText: string): readonly string[] {
-  const names = new Set<string>();
-  for (const match of argumentText.matchAll(/(?:^|[,(\s])dependencies\s*=\s*/g)) {
-    const list = firstArgument(argumentText.slice((match.index ?? 0) + match[0].length)).trim();
-    if (!list.startsWith('[') && !list.startsWith('(')) continue;
-    // Every element of the list is run for its effect. `Depends(get_user)` is
-    // named by its callable; anything else by its call as written, such as
-    // Mealie's `require(Perm.GROUP_ORGANIZE)`, a helper returning a Depends.
-    for (const element of topLevelElements(list.slice(1, -1))) {
-      const wrapped = /^(?:Depends|Security)\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/.exec(element);
-      const name = wrapped?.[1] ?? element.replace(/\s+/g, ' ');
-      if (name !== '' && name !== 'Depends()') names.add(name);
-    }
+function dependencyLists(argumentText: string, file: string, line: number | ((offset: number) => number), inherited = false): readonly DependencyList[] {
+  const lists: DependencyList[] = [];
+  for (const match of argumentText.matchAll(/(?:^|[,(\s])dependencies\s*=(?!=)\s*/g)) {
+    const start = (match.index ?? 0) + match[0].length;
+    const expression = firstArgument(argumentText.slice(start)).trim();
+    if (expression === '' || expression === 'None' || expression === '[]') continue;
+    lists.push({ expression, file, line: typeof line === 'number' ? line : line(start), ...(inherited ? { inherited } : {}) });
   }
-  return [...names].sort(compareStrings);
+  return lists;
 }
 
 /** The comma-separated elements of a list's inside, brackets and strings respected. */
@@ -313,7 +314,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
       if (secondEnd === undefined) continue;
       argumentText = contents.slice(secondStart, secondEnd - 1);
       const prefix = prefixArg(argumentText, constants);
-      const guards = dependencyGuards(argumentText);
+      const guards = dependencyLists(argumentText, file, lineOf(contents, match.index));
       routers.set(variable, {
         ownPrefix: prefix.value,
         ...(prefix.unresolved === undefined ? {} : { ownPrefixUnresolved: prefix.unresolved }),
@@ -327,13 +328,13 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     }
 
     if (kind === 'FastAPI') {
-      const guards = dependencyGuards(argumentText);
+      const guards = dependencyLists(argumentText, file, lineOf(contents, match.index));
       routers.set(variable, { ownPrefix: '', isApp: true, ...(guards.length === 0 ? {} : { guards }) });
     } else if (ROUTER_CLASS_NAME.test(kind)) {
       // Every router kind serves its own `prefix=`; a custom subclass is
       // still an APIRouter and takes the same arguments.
       const prefix = prefixArg(argumentText, constants);
-      const guards = dependencyGuards(argumentText);
+      const guards = dependencyLists(argumentText, file, lineOf(contents, match.index));
       routers.set(variable, {
         ownPrefix: prefix.value,
         ...(prefix.unresolved === undefined ? {} : { ownPrefixUnresolved: prefix.unresolved }),
@@ -375,34 +376,19 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     // The decorated function is the handler; it is the next def after this.
     const after = contents.slice(match.index);
     const handler = /^\s*(?:async[ \t]+)?def[ \t]+(\w+)/m.exec(after.replace(/^[^\n]*\n/, ''));
-    const guards = new Set(dependencyGuards(`(${argumentText}`));
+    const guards = dependencyLists(`(${argumentText}`, file, line);
     const definition = /(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(/.exec(contents.slice(argsEnd));
     const versionGated =
       definition !== null &&
       stackedDecorators(contents, match.index, argsEnd, argsEnd + definition.index).some((name) =>
         VERSION_DECORATOR.test(name.split('.').pop() ?? ''),
       );
-    const parameterDependencies = new Set<string>();
-    if (definition !== null) {
-      const paramsStart = argsEnd + definition.index + definition[0].length;
-      const paramsEnd = closeOf(contents, paramsStart);
-      const params = paramsEnd === undefined ? '' : contents.slice(paramsStart, paramsEnd - 1);
-      for (const security of params.matchAll(/\bSecurity\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/g)) {
-        guards.add(security[1] as string);
-      }
-      for (const dependency of params.matchAll(/\bDepends\s*\(\s*(?:dependency\s*=\s*)?([\w.]+)/g)) {
-        parameterDependencies.add(dependency[1] as string);
-      }
-    }
 
     for (const method of methods) registrations.push({
       variable,
       method,
       routePath,
-      ...(guards.size === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
-      ...(parameterDependencies.size === 0
-        ? {}
-        : { parameterDependencies: [...parameterDependencies].sort(compareStrings) }),
+      ...(guards.length === 0 ? {} : { guards }),
       line,
       ...(handler?.[1] === undefined ? {} : { handler: handler[1] }),
       ...(versionGated ? { versionGated: true } : {}),
@@ -424,13 +410,16 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     if (routePath === null || argsEnd === undefined) continue;
     const applied = /^[ \t]*\(\s*([\w.]+)\s*\)/.exec(contents.slice(argsEnd));
     if (applied === null) continue;
+    const guards = dependencyLists(`(${contents.slice(argsStart, argsEnd - 1)}`, file, lineOf(contents, match.index));
     registrations.push({
       variable,
       method: verb.toUpperCase() as HttpMethod,
       routePath: routePath[2] as string,
       line: lineOf(contents, match.index),
       handler: applied[1] as string,
+      handlerExpression: applied[1] as string,
       callStyle: true,
+      ...(guards.length === 0 ? {} : { guards }),
       ...(hiddenFromSchema(contents.slice(argsStart, argsEnd - 1)) ? { hidden: true } : {}),
     });
   }
@@ -459,13 +448,14 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     }
     const rest = topLevelElements(argumentText).slice(1);
     const endpoint = keywordArgument(`(${argumentText}`, 'endpoint') ?? rest.find((element) => !/^\w+\s*=/.test(element.trim()));
-    const guards = dependencyGuards(`(${argumentText}`);
+    const guards = dependencyLists(`(${argumentText}`, file, line);
     for (const method of methods) registrations.push({
       variable,
       method,
       routePath,
-      ...(guards.length === 0 ? {} : { guards: [...guards].sort(compareStrings) }),
+      ...(guards.length === 0 ? {} : { guards }),
       line,
+      ...(endpoint === undefined ? {} : { handlerExpression: endpoint.trim() }),
       ...(endpoint !== undefined && /^[\w.]+$/.test(endpoint.trim()) ? { handler: endpoint.trim().split('.').pop() as string } : {}),
       ...(hiddenFromSchema(argumentText) ? { hidden: true } : {}),
     });
@@ -480,7 +470,7 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     const close = closeOf(contents, open + 1);
     const restText = close === undefined ? '' : contents.slice(match.index + match[0].length, close - 1);
     const prefix = prefixArg(restText, constants);
-    const guards = dependencyGuards(restText);
+    const guards = dependencyLists(restText, file, lineOf(contents, match.index));
     includes.push({
       receiver: match[1] as string,
       target: match[2] as string,
@@ -557,7 +547,7 @@ export async function extractFastApiEndpoints(args: {
   const tainted = new Set<string>();
   // Guards a router inherits from where it is included: the including router's
   // own and inherited guards, plus the include's `dependencies=`.
-  const inheritedGuards = new Map<string, Set<string>>();
+  const inheritedGuards = new Map<string, Set<DependencyList>>();
   for (const analysis of analyses.values()) {
     for (const [variable, decl] of analysis.routers) {
       if (decl.ownPrefixUnresolved === undefined) continue;
@@ -694,7 +684,7 @@ export async function extractFastApiEndpoints(args: {
           ...(analysis.routers.get(parentVariable)?.guards ?? []),
           ...(include.guards ?? []),
         ];
-        const childGuards = inheritedGuards.get(childKey) ?? new Set<string>();
+        const childGuards = inheritedGuards.get(childKey) ?? new Set<DependencyList>();
         for (const guard of passed) {
           if (!childGuards.has(guard)) {
             childGuards.add(guard);
@@ -725,20 +715,11 @@ export async function extractFastApiEndpoints(args: {
     if (!changed) break;
   }
 
-  // Callables shown to be guards somewhere in the repository: in a
-  // `dependencies=[...]` list (a router, router class, include or decorator) or
-  // a `Security(...)` parameter. FastAPI's documented style for authentication,
-  // `user: User = Depends(get_current_user)`, then counts as a guard on that
-  // route; a parameter `Depends(get_db)` does not, as nothing shows `get_db`
-  // guarding anything. No name is guessed at.
-  const provenGuards = new Set<string>();
-  for (const analysis of analyses.values()) {
-    for (const decl of analysis.routers.values()) for (const guard of decl.guards ?? []) provenGuards.add(lastSegment(guard));
-    for (const include of analysis.includes) for (const guard of include.guards ?? []) provenGuards.add(lastSegment(guard));
-    for (const registration of analysis.registrations) {
-      for (const guard of registration.guards ?? []) provenGuards.add(lastSegment(guard));
-    }
-  }
+  const access = await readAccess(new FastApiDependencies(args.root, fileSet), [...analyses.values()], (analysis, registration) => [
+    ...(inheritedGuards.get(key(analysis.file, registration.variable)) ?? []),
+    ...(analysis.routers.get(registration.variable)?.guards ?? []),
+    ...(registration.guards ?? []),
+  ]);
 
   const entries: EndpointEntry[] = [];
   // Per file, method and path: is any handler there version-gated, and which ones are not.
@@ -749,6 +730,7 @@ export async function extractFastApiEndpoints(args: {
       // A router never included anywhere still serves its own prefix; saying
       // nothing about it would hide endpoints that exist in the file.
       const own = analysis.routers.get(registration.variable)?.ownPrefix ?? '';
+      const who = access.get(registration);
       const bucket = mounts.get(key(analysis.file, registration.variable));
       const effective =
         bucket === undefined || bucket.size === 0
@@ -771,14 +753,8 @@ export async function extractFastApiEndpoints(args: {
           ...(registration.method === 'WS' ? { protocol: 'websocket' as const } : {}),
           path: fullPath,
           params: pythonParams(fullPath),
-          middleware: [
-            ...new Set([
-              ...(inheritedGuards.get(key(analysis.file, registration.variable)) ?? []),
-              ...(analysis.routers.get(registration.variable)?.guards ?? []),
-              ...(registration.guards ?? []),
-              ...(registration.parameterDependencies ?? []).filter((name) => provenGuards.has(lastSegment(name))),
-            ]),
-          ].sort(compareStrings),
+          middleware: who?.guards ?? [],
+          ...(who === undefined ? {} : { access: who.access }),
           ...(tainted.has(key(analysis.file, registration.variable)) ? { finalPathResolved: false } : {}),
           ...(registration.handler === undefined
             ? {}
@@ -802,7 +778,127 @@ export async function extractFastApiEndpoints(args: {
     entries[index] = { ...(entries[index] as EndpointEntry), requestConstrained: true };
   }
 
+  gaps.push(...accessGaps(entries));
   return { found: true, entries, gaps };
+}
+
+interface RouteAccess {
+  /** Labels for the endpoint's `middleware`. */
+  readonly guards: readonly string[];
+  readonly access: EndpointAccess;
+}
+
+/** `deps.get_current_user` -> `get_current_user`; a call written as text is kept whole. */
+function lastSegment(name: string): string {
+  return /^[\w.]+$/.test(name) ? (name.split('.').pop() as string) : name;
+}
+
+/**
+ * Who may call each route, from the dependencies that run before its handler.
+ *
+ * A guard is listed when its code shows that it turns callers away. A
+ * dependency that could not be read is never taken for one: it makes the
+ * route's status unresolved. It is still listed among the guards where it is
+ * declared to run for its effect (`dependencies=[...]`, `Security(...)`), since
+ * leaving it out would read as "nothing runs here", but it is marked.
+ */
+async function readAccess(
+  dependencies: FastApiDependencies,
+  analyses: readonly FileAnalysis[],
+  listsOf: (analysis: FileAnalysis, registration: Registration) => readonly DependencyList[],
+): Promise<ReadonlyMap<Registration, RouteAccess>> {
+  const read = new Map<DependencyList, readonly DeclaredDependency[]>();
+  const routes: (HandlerDependencies & { readonly registration: Registration; readonly listed: readonly DeclaredDependency[] })[] = [];
+  /** Unread callables declared somewhere to run for their effect: the same one in a parameter is listed too. */
+  const effectful = new Set<string>();
+  for (const analysis of analyses) {
+    for (const registration of analysis.registrations) {
+      const listed: DeclaredDependency[] = [];
+      for (const list of listsOf(analysis, registration)) {
+        const known = read.get(list) ?? (await dependencies.list(list.expression, { file: list.file, line: list.line }, list.inherited));
+        read.set(list, known);
+        listed.push(...known);
+      }
+      const handler = await dependencies.handler(analysis.file, registration.line, registration.handlerExpression);
+      for (const item of [...listed, ...handler.parameters.filter((parameter) => parameter.security)]) {
+        if (item.kind === 'unresolved') effectful.add(lastSegment(item.name));
+      }
+      routes.push({ registration, listed, ...handler });
+    }
+  }
+
+  const out = new Map<Registration, RouteAccess>();
+  for (const { registration, listed, parameters, attributes, found } of routes) {
+    const declared = [...listed, ...parameters];
+    const guards = declared.filter((item) =>
+      rejects(item) || (item.kind === 'unresolved' && (item.via === 'dependencies' || effectful.has(lastSegment(item.name)))));
+    const established = declared.some(rejects);
+    // Attributes of a class-based view reach the handler only if a decorator on
+    // the class injects them, which is code of its own. They are named, not assumed.
+    const onClass = established ? [] : attributes.filter((item) => item.kind !== 'ordinary');
+    const open = declared.some((item) => item.kind === 'unresolved');
+    const status = established ? 'guarded'
+      : open || onClass.length > 0 || !found ? 'unresolved'
+      : declared.some((item) => item.kind === 'authentication') ? 'optional'
+      : 'none-found';
+    const reason = status !== 'unresolved' || open ? undefined
+      : onClass.length > 0 ? 'its handler is a method of a class whose attributes declare dependencies, and whether those are injected was not established'
+      : 'the definition of its handler was not found, so the dependencies in its parameters are not known';
+    const shown = [...declared.filter((item) => item.kind !== 'ordinary' || item.via === 'dependencies'), ...onClass];
+    out.set(registration, {
+      guards: [...new Set(guards.map((item) => item.name))].sort(compareStrings),
+      access: { status, ...(reason === undefined ? {} : { reason }), dependencies: distinctDependencies(shown) },
+    });
+  }
+  return out;
+}
+
+/** Whether the dependency is shown to turn a caller away. */
+function rejects(item: EndpointDependency): boolean {
+  return item.kind === 'authorization' || (item.kind === 'authentication' && item.optional !== true);
+}
+
+function distinctDependencies(items: readonly DeclaredDependency[]): readonly EndpointDependency[] {
+  const byKey = new Map<string, EndpointDependency>();
+  for (const { security: _security, ...item } of items) {
+    const identity = JSON.stringify([item.name, item.via, item.kind, item.scopes ?? [], item.definition?.file ?? '']);
+    if (!byKey.has(identity)) byKey.set(identity, item);
+  }
+  return [...byKey].sort(([a], [b]) => compareStrings(a, b)).map(([, item]) => item);
+}
+
+/** One gap per dependency that could not be established, naming the endpoints it runs before. */
+function accessGaps(entries: readonly EndpointEntry[]): readonly Gap[] {
+  const open = new Map<string, { dependency: EndpointDependency; affects: Set<string> }>();
+  for (const entry of entries) {
+    for (const dependency of entry.access?.dependencies ?? []) {
+      if (dependency.kind !== 'unresolved' && dependency.via !== 'class') continue;
+      const identity = JSON.stringify([dependency.via === 'class', dependency.name, dependency.reason ?? '', dependency.definition ?? dependency.source.file]);
+      const known = open.get(identity) ?? { dependency, affects: new Set<string>() };
+      known.affects.add(`${entry.method} ${entry.path}`);
+      open.set(identity, known);
+    }
+  }
+  return [...open].sort(([a], [b]) => compareStrings(a, b)).map(([, { dependency, affects }]): Gap => {
+    const count = `${affects.size} endpoint${affects.size === 1 ? '' : 's'}`;
+    const onClass = dependency.via === 'class';
+    const shown = dependency.kind === 'unresolved' ? `; what it does could not be established either (${dependency.reason ?? 'its code could not be read'})`
+      : `, and its code shows ${dependency.kind}${dependency.optional === true ? ' that lets anonymous callers through' : ''}`;
+    return {
+      extractor: 'endpoints',
+      kind: onClass ? 'fastapi-class-dependency-unresolved' : 'fastapi-dependency-unresolved',
+      message: onClass
+        ? `\`${dependency.name}\` is declared as an attribute of the class that holds the handlers of ${count}${shown}. ` +
+          'Whether the class decorator injects it was not established, so it is not listed as a guard and their authentication status is unresolved.'
+        : `What the dependency \`${dependency.name}\` does could not be established: ${dependency.reason ?? 'its code could not be read'}. ` +
+          `It runs before ${count}; where no other guard is shown, whether they need authentication is not known.`,
+      source: dependency.source,
+      framework: 'fastapi',
+      expression: dependency.name,
+      certainty: 'low',
+      affects: [...affects].sort(compareStrings),
+    };
+  });
 }
 
 /**
@@ -831,7 +927,7 @@ async function confirmRouters(
     const withGuards =
       classGuards.length === 0
         ? decl
-        : { ...decl, guards: [...new Set([...(decl.guards ?? []), ...classGuards])].sort(compareStrings) };
+        : { ...decl, guards: [...(decl.guards ?? []), ...classGuards] };
     // A class from a package outside the repository cannot be followed; in a
     // file that imports fastapi a `*Router` is still most likely an APIRouter
     // subclass (fastapi-utils' `InferringRouter`), as before this check. A
@@ -930,13 +1026,13 @@ class RouterClassResolver {
    * through its bases: Mealie's `AdminAPIRouter.__init__` calls
    * `super().__init__(..., dependencies=[Depends(get_admin_user)])`.
    */
-  async guards(file: string, name: string, depth = 0): Promise<readonly string[]> {
+  async guards(file: string, name: string, depth = 0): Promise<readonly DependencyList[]> {
     const last = name.split('.').pop() as string;
     if (last === 'APIRouter' || depth > 8) return [];
     const source = await this.source(file);
     if (source === undefined) return [];
     const imports = readPythonImports(source);
-    const follow = async (moduleSpec: string, target: string): Promise<readonly string[]> => {
+    const follow = async (moduleSpec: string, target: string): Promise<readonly DependencyList[]> => {
       const resolved = resolvePythonModule(file, moduleSpec, this.files);
       return resolved === undefined ? [] : this.guards(resolved, target, depth + 1);
     };
@@ -958,11 +1054,11 @@ class RouterClassResolver {
     const bodyStart = header.index + header[0].length;
     const next = /\n(?=\S)/.exec(source.slice(bodyStart));
     const body = source.slice(bodyStart, next === null ? source.length : bodyStart + next.index);
-    const names = new Set(dependencyGuards(body));
+    const lists = [...dependencyLists(body, file, (offset) => lineOf(source, bodyStart + offset), true)];
     for (const base of (header[1] as string).split(',').map((item) => item.trim()).filter((item) => /^[\w.]+$/.test(item))) {
-      for (const inherited of await this.guards(file, base, depth + 1)) names.add(inherited);
+      lists.push(...await this.guards(file, base, depth + 1));
     }
-    return [...names].sort(compareStrings);
+    return lists;
   }
 
   private async followModule(
@@ -992,11 +1088,6 @@ class RouterClassResolver {
     }
     return this.sources.get(file);
   }
-}
-
-/** `deps.get_current_user` -> `get_current_user`; a call written as text is kept whole. */
-function lastSegment(name: string): string {
-  return /^[\w.]+$/.test(name) ? (name.split('.').pop() as string) : name;
 }
 
 /** `.routers.items` -> `.routers`, so a module import can be resolved. */

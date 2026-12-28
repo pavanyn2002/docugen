@@ -149,6 +149,53 @@ export interface EndpointEntry extends EntryBase {
   readonly protocol?: EndpointProtocol;
   /** gRPC only: the direction of a streaming method. Absent for a unary call. */
   readonly streaming?: StreamingMode;
+  /**
+   * What the code shows about who may call this endpoint. Set by readers that
+   * classify each dependency from its source (FastAPI); absent elsewhere, where
+   * `middleware` is all that is known.
+   */
+  readonly access?: EndpointAccess;
+}
+
+/**
+ * `guarded`     a dependency is shown to reject callers that are not allowed
+ * `optional`    credentials are read, but a request without them is let through
+ * `unresolved`  something runs whose purpose could not be established, so the
+ *               endpoint may or may not need authentication
+ * `none-found`  no guard was found; not a claim that the endpoint is public
+ */
+export type AccessStatus = 'guarded' | 'optional' | 'unresolved' | 'none-found';
+
+export interface EndpointAccess {
+  readonly status: AccessStatus;
+  /** Why the status is `unresolved`, when no single dependency explains it. */
+  readonly reason?: string;
+  /**
+   * Dependencies with a bearing on access, plus every one run only for its
+   * effect. An ordinary parameter dependency (a database session) is left out.
+   */
+  readonly dependencies: readonly EndpointDependency[];
+}
+
+/** A dependency of an endpoint and what its code shows it does. */
+export interface EndpointDependency {
+  /** As written in the code: `get_admin_user`, `auth.get_user`, `require_role("admin")`. A label, never evidence. */
+  readonly name: string;
+  readonly kind: 'authentication' | 'authorization' | 'ordinary' | 'unresolved';
+  /** Declared in a handler parameter, in a `dependencies=[...]` list, or on the handler's class. */
+  readonly via: 'parameter' | 'dependencies' | 'class';
+  /** True for authentication that lets a request without credentials through. */
+  readonly optional?: true;
+  /** What an authorization check looks at: `role`, `permission`, `scope`, `user attribute`. */
+  readonly checks?: readonly string[];
+  /** Scopes given to `Security(..., scopes=[...])`. */
+  readonly scopes?: readonly string[];
+  readonly evidence?: readonly { readonly text: string; readonly source: SourceRef }[];
+  /** Why the purpose could not be established. */
+  readonly reason?: string;
+  readonly definition?: SourceRef;
+  /** Where the dependency is declared. */
+  readonly source: SourceRef;
 }
 
 /**
