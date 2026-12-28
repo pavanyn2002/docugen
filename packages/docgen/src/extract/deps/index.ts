@@ -1,15 +1,17 @@
-import fg from '../../util/glob.js';
-import path from 'node:path';
 import type { Gap, Skip } from '../../types/core.js';
-import type { DepsResult, ModuleEntry } from '../../types/entries.js';
-import { resolveImport } from '../../util/modules.js';
-import { aliasCandidates, loadPathAliases } from '../../util/tsconfig.js';
-import { toPosix } from '../../util/paths.js';
-import { literalString, parseSourceFile, ts } from '../../util/ts-ast.js';
+import type { DepsResult, ModuleCoverage, ModuleEntry } from '../../types/entries.js';
 import type { Extractor, ExtractorContext } from '../types.js';
 import { inapplicable, skip } from '../types.js';
 import { compareStrings } from '../../util/sort.js';
-import { readRepoText } from '../../util/repo-files.js';
+import { languageContext } from './shared.js';
+import type { LanguageContext, LanguageModules } from './shared.js';
+import { readJavaScriptModules } from './javascript.js';
+import { readPythonModules } from './python.js';
+import { readJvmModules } from './jvm.js';
+import { readGoModules } from './go.js';
+import { readDotnetModules } from './dotnet.js';
+
+export { packageNameOf } from './javascript.js';
 
 /**
  * The internal module dependency graph.
@@ -17,17 +19,23 @@ import { readRepoText } from '../../util/repo-files.js';
  * Only imports that resolve to a file in the repo become edges; bare package
  * specifiers are recorded separately as externals, since a graph mixing the two
  * is unreadable and answers neither question well.
+ *
+ * Every edge is an import or a project reference written in the source. None
+ * says that one service calls another at run time.
  */
-/** Non-code imports: real in a bundler, but not edges in a module graph. */
-const ASSET_EXTENSION =
-  /\.(?:json|css|scss|sass|less|styl|pcss|postcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|md|mdx|txt|ya?ml|graphql|gql|wasm|html)$/i;
 
-/**
- * Single-file components the graph does not parse. Importing one is an edge to
- * a module the graph cannot see, not an unresolved import: on directus and koel
- * these were 600 of 680 "unresolved" imports, burying the ones that matter.
- */
-const COMPONENT_EXTENSION = /\.(?:vue|svelte|astro)$/i;
+/** Languages with imports that no reader handles, so a repository written in one is told so. */
+const UNSUPPORTED: readonly { readonly language: string; readonly extensions: readonly string[] }[] = [
+  { language: 'Ruby', extensions: ['rb'] },
+  { language: 'PHP', extensions: ['php'] },
+  { language: 'Rust', extensions: ['rs'] },
+  { language: 'Scala', extensions: ['scala'] },
+  { language: 'Swift', extensions: ['swift'] },
+  { language: 'Dart', extensions: ['dart'] },
+  { language: 'Elixir', extensions: ['ex', 'exs'] },
+  { language: 'C / C++', extensions: ['c', 'cc', 'cpp', 'cxx', 'h', 'hpp'] },
+  { language: 'Vue / Svelte / Astro components', extensions: ['vue', 'svelte', 'astro'] },
+];
 
 export const depsExtractor: Extractor<ModuleEntry> = {
   id: 'deps',
@@ -35,116 +43,53 @@ export const depsExtractor: Extractor<ModuleEntry> = {
 
   async run(context: ExtractorContext): Promise<DepsResult> {
     const startedAt = Date.now();
-    const exclude = context.config.effectiveExclude;
+    const languages = languageContext(context.root, context.config.effectiveExclude);
 
-    const files = (
-      await fg(['**/*.{ts,tsx,js,jsx,mjs,cjs}'], { cwd: context.root, ignore: [...exclude], onlyFiles: true })
-    )
-      .map(toPosix)
-      .sort();
+    const read: LanguageModules[] = [];
+    for (const reader of [
+      (ctx: LanguageContext) => readJavaScriptModules(context.root, ctx),
+      readPythonModules,
+      readJvmModules,
+      readGoModules,
+      readDotnetModules,
+    ]) {
+      const found = await reader(languages);
+      if (found !== undefined) read.push(found);
+    }
 
-    if (files.length === 0) {
+    const unsupported = await unsupportedLanguages(languages);
+    const coverage = [...read.flatMap((language) => language.coverage), ...unsupported]
+      .sort((a, b) => b.files - a.files || compareStrings(a.language, b.language));
+    const skips: Skip[] = unsupported.map((item) =>
+      skip('deps', 'language-not-read', `Imports in ${item.language} are not read (${item.files} file(s)).`));
+
+    if (read.length === 0) {
       return {
         ...inapplicable<ModuleEntry>(
           'deps',
-          [skip('deps', 'no-source-files', 'No JavaScript or TypeScript source files were found.')],
+          [skip('deps', 'no-source-files', 'No JavaScript, TypeScript, Python, Java, Kotlin, Go or C# source files were found.'), ...skips],
           Date.now() - startedAt,
         ),
         cycles: [],
+        ...(coverage.length === 0 ? {} : { coverage }),
       };
     }
 
-    const fileSet = new Set(files);
-    let componentImports = 0;
-    const componentKinds = new Set<string>();
-    const aliases = await loadPathAliases(context.root);
-    const entries: ModuleEntry[] = [];
-    const gaps: Gap[] = [];
-    const skips: Skip[] = [];
-
-    for (const relative of files) {
-      let contents: string;
-      try {
-        contents = await readRepoText(path.join(context.root, relative));
-      } catch {
-        continue;
-      }
-
-      const source = parseSourceFile(relative, contents);
-      const internal = new Set<string>();
-      const externals = new Set<string>();
-      const unresolved: string[] = [];
-
-      for (const specifier of collectSpecifiers(source)) {
-        const isRelative = specifier.startsWith('.');
-        // An aliased specifier looks external but points inside the repo.
-        // Counting `@/lib/db` as a package called `@/lib` invents a dependency
-        // that does not exist and drops a real edge from the import graph.
-        const isAliased = !isRelative && aliasCandidates(specifier, aliases, relative).length > 0;
-
-        if (!isRelative && !isAliased) {
-          // Trim a deep import to its package name: '@scope/pkg/sub' -> '@scope/pkg'.
-          externals.add(packageNameOf(specifier));
-          continue;
-        }
-        // An imported stylesheet or image is not a module-graph edge, and
-        // reporting it as unresolved would bury the imports that matter.
-        if (ASSET_EXTENSION.test(specifier)) continue;
-        if (COMPONENT_EXTENSION.test(specifier)) {
-          componentImports += 1;
-          componentKinds.add((/\.(\w+)$/.exec(specifier)?.[1] ?? '').toLowerCase());
-          continue;
-        }
-
-        const resolved = resolveImport(relative, specifier, fileSet, aliases);
-        if (resolved === undefined) unresolved.push(specifier);
-        else if (resolved !== relative) internal.add(resolved);
-      }
-
-      if (unresolved.length > 0) {
-        // Naming the specifiers is what makes this actionable: an import of a
-        // directory that does not exist is a real defect, and one of a JSON
-        // fixture is noise. Only the reader can tell them apart.
-        gaps.push({
-          extractor: 'deps',
-          kind: 'import-unresolved',
-          message:
-            `${unresolved.length} import(s) do not resolve to a scanned source file: ` +
-            `${[...new Set(unresolved)].sort().slice(0, 8).join(', ')}` +
-            `${unresolved.length > 8 ? ', …' : ''}.`,
-          source: { file: relative },
-        });
-      }
-
-      entries.push({
-        id: `module:${relative}`,
-        source: { file: relative, line: 1 },
-        extractionMethod: 'ast',
-        certainty: 'high',
-        module: relative,
-        imports: [...internal].sort(),
-        externals: [...externals].sort(),
-      });
-    }
-
-    if (componentImports > 0) {
-      gaps.push({
-        extractor: 'deps',
-        kind: 'deps-component-files-not-read',
-        message:
-          `${componentImports} import(s) of ${[...componentKinds].sort().map((kind) => `.${kind}`).join(', ')} ` +
-          'components are not part of the module graph, which reads JavaScript and TypeScript files only.',
-      });
-    }
-
+    const entries = read.flatMap((language) => language.entries);
+    const gaps: Gap[] = read.flatMap((language) => language.gaps);
     const cycles = findCycles(entries);
-    if (cycles.length > 0) {
+    const languageOf = new Map(entries.map((entry) => [entry.module, entry.language]));
+    // Reported only where every import runs at load time. A Python cycle is often
+    // one `if TYPE_CHECKING` or function-level import, a Java or C# cycle is legal,
+    // and Go refuses to compile one; those are listed with the module graph.
+    const scriptCycles = cycles.filter((cycle) => languageOf.get(cycle[0] ?? '') === undefined);
+    if (scriptCycles.length > 0) {
       gaps.push({
         extractor: 'deps',
         kind: 'import-cycle',
         message:
-          `${cycles.length} import cycle(s) found. The shortest is: ` +
-          `${(cycles[0] ?? []).join(' → ')}. Cycles make module initialisation order significant ` +
+          `${scriptCycles.length} import cycle(s) found. The shortest is: ` +
+          `${(scriptCycles[0] ?? []).join(' → ')}. Cycles make module initialisation order significant ` +
           'and are a common source of undefined-at-import bugs.',
       });
     }
@@ -152,47 +97,25 @@ export const depsExtractor: Extractor<ModuleEntry> = {
     return {
       extractor: 'deps',
       applicable: true,
-      detected: ['typescript-imports'],
-      entries: entries.sort((a, b) =>compareStrings(a.module, b.module)),
+      detected: read.map((language) => language.provider),
+      entries: entries.sort((a, b) => compareStrings(a.module, b.module)),
       gaps: gaps.sort(
-        (a, b) =>compareStrings(a.kind, b.kind) ||compareStrings((a.source?.file ?? ''), b.source?.file ?? ''),
+        (a, b) => compareStrings(a.kind, b.kind) || compareStrings(a.source?.file ?? '', b.source?.file ?? '') || compareStrings(a.message, b.message),
       ),
       skips,
       cycles,
+      coverage,
       durationMs: Date.now() - startedAt,
     };
   },
 };
 
-/** Static imports, re-exports, dynamic imports, and require calls. */
-function collectSpecifiers(source: ts.SourceFile): readonly string[] {
-  const specifiers: string[] = [];
-
-  const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      const value = literalString(node.moduleSpecifier);
-      if (value !== undefined) specifiers.push(value);
-    } else if (ts.isCallExpression(node)) {
-      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
-      if (isDynamicImport || isRequire) {
-        const value = literalString(node.arguments[0]);
-        if (value !== undefined) specifiers.push(value);
-      }
-    }
-    node.forEachChild(visit);
-  };
-
-  visit(source);
-  return specifiers;
-}
-
-export function packageNameOf(specifier: string): string {
-  if (specifier.startsWith('@')) {
-    const parts = specifier.split('/');
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
-  }
-  return specifier.split('/')[0] ?? specifier;
+async function unsupportedLanguages(context: LanguageContext): Promise<readonly ModuleCoverage[]> {
+  const files = await context.glob([`**/*.{${UNSUPPORTED.flatMap((item) => item.extensions).join(',')}}`]);
+  return UNSUPPORTED.flatMap((item): readonly ModuleCoverage[] => {
+    const count = files.filter((file) => item.extensions.includes(file.slice(file.lastIndexOf('.') + 1))).length;
+    return count === 0 ? [] : [{ language: item.language, status: 'unsupported', files: count, modules: 0, internal: 0, external: 0, unresolved: 0 }];
+  });
 }
 
 /**
