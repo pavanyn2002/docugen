@@ -1,4 +1,13 @@
-import type { ConfigResult, DepsResult, ModuleEntry, RoutesResult, SchemaResult } from '../types/entries.js';
+import type {
+  ConfigResult,
+  DepsResult,
+  ModuleEntry,
+  RoutesResult,
+  SchemaRelationship,
+  SchemaRelationshipEnd,
+  SchemaResult,
+} from '../types/entries.js';
+import { relationshipsOf } from '../extract/schema/relationships.js';
 import { safeNodeId } from './mermaid-validate.js';
 
 /**
@@ -133,26 +142,26 @@ export function renderErd(schema: SchemaResult | undefined, maxNodes: number): s
     lines.push('  }');
   }
 
-  for (const table of shown) {
-    for (const relation of table.relations) {
-      // Only draw an edge when both ends are on the diagram.
-      const target = shown.find(
-        (candidate) => candidate.name === relation.targetModel || candidate.modelName === relation.targetModel,
-      );
-      if (target === undefined || !names.has(table.name)) continue;
-
-      const cardinality =
-        relation.cardinality === 'one-to-one'
-          ? '||--||'
-          : relation.cardinality === 'many-to-many'
-            ? '}o--o{'
-            : relation.cardinality === 'one-to-many'
-              ? '||--o{'
-              : '}o--||';
-      relationLines.add(
-        `  ${nodeId('t', table.name)} ${cardinality} ${nodeId('t', target.name)} : ${label(relation.field)}`,
-      );
+  // Only draw a line when both ends are on the diagram.
+  const drawn = (end: SchemaRelationshipEnd): boolean =>
+    end.resolved && names.has(end.table) && shown.some((table) => table.name === end.table && table.workspace === end.workspace);
+  const relationships = relationshipsOf(schema as SchemaResult).filter(({ from, to }) => drawn(from) && drawn(to));
+  const keysOf = new Set(relationships.filter(({ from }) => from.columns.length > 0).map(({ from, to }) => JSON.stringify([from.workspace, from.table, to.table])));
+  let throughJoinTables = 0;
+  for (const relationship of relationships) {
+    const { from, to, through } = relationship;
+    // The association table and its two keys already draw this one.
+    if (through !== undefined && [from, to].every((end) => keysOf.has(JSON.stringify([end.workspace, through, end.table])))) {
+      throughJoinTables += 1;
+      continue;
     }
+    relationLines.add(`  ${nodeId('t', from.table)} ${erCardinality(relationship)} ${nodeId('t', to.table)} : ${label(erLabel(relationship))}`);
+  }
+  if (relationLines.size > 0) {
+    lines.push('  %% o| marks a key that is nullable, or whose nullability was not read; || a key that is NOT NULL.');
+  }
+  if (throughJoinTables > 0) {
+    lines.push(`  %% ${throughJoinTables} many-to-many relation(s) are drawn as the two keys of their association table.`);
   }
 
   // Only relations are deduplicated, and only among themselves.
@@ -162,6 +171,32 @@ export function renderErd(schema: SchemaResult | undefined, maxNodes: number): s
     lines.push(`  %% ${tables.length - maxNodes} further tables omitted — see schema.md`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Mermaid's cardinality tokens. Only the parent end can be mandatory, and only
+ * when the key was read as NOT NULL; the child end always allows none, because
+ * no key obliges a parent to have children. A dotted line is a relation that
+ * could belong to more than one key.
+ */
+function erCardinality({ cardinality, nullable, ambiguous }: SchemaRelationship): string {
+  const from = cardinality === 'one-to-one' ? '|o' : '}o';
+  const to = cardinality === undefined || cardinality === 'many-to-many' ? 'o{' : nullable === false ? '||' : 'o|';
+  return `${from}${ambiguous === undefined ? '--' : '..'}${to}`;
+}
+
+/** `author / books`: the property on the key's own table first. */
+function propertyNames(table: string, declarations: SchemaRelationship['declarations']): string {
+  const own = declarations.filter((item) => item.table === table);
+  const others = declarations.filter((item) => item.table !== table);
+  return [...new Set([...own, ...others].map(({ field }) => field))].join(' / ');
+}
+
+/** The key's columns; for a relation with no key read, the properties that declare it. */
+function erLabel({ from, declarations, cardinality, ambiguous }: SchemaRelationship): string {
+  const name = from.columns.length > 0 ? from.columns.join(', ') : propertyNames(from.table, declarations);
+  if (ambiguous !== undefined) return `${name} - ambiguous`;
+  return cardinality === undefined ? `${name} - cardinality not read` : name;
 }
 
 // ── module graph ─────────────────────────────────────────────────────────────
