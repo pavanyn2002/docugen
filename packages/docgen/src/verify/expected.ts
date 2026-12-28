@@ -10,6 +10,7 @@ import { freshnessOfCards, relocateCitations } from '../infer/freshness.js';
 import type { CardFreshness } from '../infer/freshness.js';
 import { logicOf } from '../logic/evidence.js';
 import { evidenceFile } from '../logic/record.js';
+import { rulesPage } from '../render/pages/rules.js';
 import { loadAnswers } from '../questions/store.js';
 import { loadRequirements } from '../requirements/store.js';
 import { buildPending } from '../requirements/pending.js';
@@ -78,6 +79,8 @@ export async function computeExpected(run: RunResult, options: { readonly walkth
   files.push(...walkthroughFiles);
   const evidence = await evidenceFile(run, outDir);
   if (evidence !== undefined) files.push(evidence);
+  const rules = await rulesPage(run, outDir);
+  if (rules !== undefined) files.push(rules);
 
   const freshness = cards.length === 0 ? new Map<string, CardFreshness>()
     : await freshnessOfCards({ run, logic: await logicOf(run), surfaces: buildPlanContext(run).surfaces, cards, answers });
@@ -192,7 +195,12 @@ export async function computeExpected(run: RunResult, options: { readonly walkth
   };
 }
 
-export type DriftKind = 'missing' | 'changed' | 'orphaned';
+/**
+ * `moved`: the page says the same, and only the line numbers in its source
+ * links differ because code above them was edited. `sync` refreshes it; it does
+ * not make the documentation out of date.
+ */
+export type DriftKind = 'missing' | 'changed' | 'orphaned' | 'moved';
 
 export interface Drift {
   readonly file: string;
@@ -226,7 +234,7 @@ export async function findDrift(
       continue;
     }
     if (normalise(actual) !== normalise(file.contents)) {
-      drift.push({ file: file.path, kind: 'changed' });
+      drift.push({ file: file.path, kind: withoutLines(actual) === withoutLines(file.contents) ? 'moved' : 'changed' });
     }
   }
 
@@ -235,6 +243,15 @@ export async function findDrift(
   }
 
   return drift.sort((a, b) => compareStrings(a.file, b.file) || compareStrings(a.kind, b.kind));
+}
+
+/** A page without the line numbers of its source links, and without the fingerprint that covers them. */
+function withoutLines(contents: string): string {
+  return normalise(contents)
+    .replace(/^evidence_fingerprint: .*$/m, '')
+    .replace(/#L\d+\)/g, '#L)')
+    .replace(/:\d+(?=\]\([^)\s]*#L\))/g, ':')
+    .replace(/\[L\d+\](?=\([^)\s]*#L\))/g, '[L]');
 }
 
 /** Only explicitly marked generated files are eligible for orphan deletion. */

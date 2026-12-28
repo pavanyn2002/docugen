@@ -60,7 +60,9 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
     includeSymbols: (await loadFeatureRecords(config.root)).length > 0,
   });
   const { files: expected, freshness } = await computeExpected(run);
-  const drift = await findDrift(config.root, toPosix(config.outDir), expected);
+  const found = await findDrift(config.root, toPosix(config.outDir), expected);
+  const drift = found.filter((item) => item.kind !== 'moved');
+  const moved = found.filter((item) => item.kind === 'moved').map((item) => item.file);
   // What changed, not only which file: compared only when pages are stale, so
   // a clean check does no extra work.
   const semantic = drift.length === 0 ? undefined : await semanticDrift(config.root, toPosix(config.outDir), expected, run);
@@ -84,6 +86,8 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
         {
           ok: drift.length === 0 && governance.ok && !(options.strict === true && (openQuestions > 0 || untriaged > 0 || outdated > 0)),
           drift,
+          // Pages whose source links point at old line numbers and nothing else.
+          ...(moved.length === 0 ? {} : { moved }),
           ...(semantic === undefined ? {} : { semantic: semanticJson(semantic) }),
           behaviour: freshnessJson(freshness),
           openQuestions,
@@ -99,6 +103,7 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
     report(drift, expected.length, openQuestions, untriaged, governance, options);
     if (semantic !== undefined) reportSemantic(semantic, options);
     reportFreshness(freshness, options);
+    if (moved.length > 0) options.logger.info(`\n  ${colors().dim(`${moved.length} page(s) link to lines that have moved; \`docgen sync\` refreshes them.`)}`);
   }
 
   if (drift.length > 0) {

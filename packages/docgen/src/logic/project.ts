@@ -121,7 +121,9 @@ export class LogicProject {
     if (SELF.has(head)) {
       if (owner === undefined || second === undefined) return [];
       const member = await this.member(file, owner, second);
-      if (member === undefined) return chain.length > 2 ? this.viaType(context, second, chain[2] as string) : [];
+      if (member === undefined) return chain.length > 2
+        // `constructor(private service: AlbumService)` declares the field in the constructor.
+        ? this.viaType({ ...context, texts: [...(await this.constructorTexts(file, owner)), ...context.texts] }, second, chain[2] as string) : [];
       const third = chain[2];
       return third === undefined ? [member] : [member, ...(await this.viaType({ file, owner, texts: [...member.unit.statements.map((s) => s.text), ...(await this.constructorTexts(file, owner))] }, second, third))];
     }
@@ -153,7 +155,9 @@ export class LogicProject {
       }
     }
     if (second === undefined) return [];
-    const typed = head === '?' ? [] : await this.viaType(context, head, second);
+    // Kotlin and C# declare injected services in the class header.
+    const declared = owner === undefined || file.language === 'typescript' || file.language === 'python' ? [] : await this.constructorTexts(file, owner);
+    const typed = head === '?' ? [] : await this.viaType({ ...context, texts: [...context.texts, ...declared] }, head, second);
     if (typed.length > 0) return typed;
     return this.byUniqueName(file.language, chain.at(-1) as string);
   }
@@ -433,7 +437,7 @@ function typesOf(variable: string, texts: readonly string[]): readonly string[] 
   const patterns = [
     new RegExp(`(?<![\\w.$])${name}\\??: (?:Annotated\\[|Optional\\[|readonly )?([A-Za-z_][\\w.]*)`),
     new RegExp(`(?<![\\w$])(?:self\\.|this\\.|@)?${name}(?:: [^=]{1,80})? :?= (?:await |new |& ?)?([A-Z_][\\w.]*)(?:\\(|\\.new\\b| \\{|\\{)`),
-    new RegExp(`(?<![\\w.])((?:[\\w]+\\.)*[A-Z]\\w*)(?: ?<[^;(){}]*>)?\\??(?:\\[\\])? ${name}(?![\\w$])`),
+    new RegExp(`(?<![\\w.])((?:[\\w]+\\.)*[A-Z]\\w*)(?: ?<[^;(){}]*>)?\\??(?:\\[\\])? \\$?${name}(?![\\w$])`),
     new RegExp(`(?<![\\w.])${name} \\*? ?((?:\\w+\\.)?[A-Z]\\w*)`),
     new RegExp(`Depends\\(([A-Z]\\w*)\\)`),
   ];

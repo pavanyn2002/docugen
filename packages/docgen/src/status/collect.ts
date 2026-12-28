@@ -102,11 +102,11 @@ export async function collectStatus(args: {
   });
   const matrix = buildMatrix({ requirements, cards, references, answers });
 
-  const drift = await findDrift(
+  const drift = (await findDrift(
     config.root,
     toPosix(config.outDir),
     await computeExpectedFiles(run),
-  );
+  )).filter((item) => item.kind !== 'moved');
 
   return {
     name: path.basename(config.root),
