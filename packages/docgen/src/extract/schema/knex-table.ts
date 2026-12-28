@@ -2,6 +2,7 @@ import type { SchemaField, SchemaIndex, SchemaRelation } from '../../types/entri
 import { literalString, ts } from '../../util/ts-ast.js';
 import { isFunctionLike, literalText, stripWrappers, unwindChain } from './js-schema-sources.js';
 import type { ChainCall } from './js-schema-sources.js';
+import type { KeyedRelation } from './types.js';
 
 /**
  * The body of a Knex table-builder callback:
@@ -24,7 +25,7 @@ export type TableOp =
     }
   | { readonly op: 'primary'; readonly columns: readonly string[] }
   | { readonly op: 'index'; readonly index: SchemaIndex }
-  | { readonly op: 'foreign'; readonly relation: SchemaRelation }
+  | { readonly op: 'foreign'; readonly relation: KeyedRelation }
   | { readonly op: 'dropColumns'; readonly names: readonly string[] }
   | { readonly op: 'renameColumn'; readonly from: string; readonly to: string }
   | { readonly op: 'dropPrimary' }
@@ -174,7 +175,12 @@ function readStatement(expression: ts.Expression, builder: string, ops: TableOp[
       const target = referenceTarget(chain.calls);
       if (list === undefined || list[0] === undefined) return;
       if (target === undefined) note('a foreign key whose target table is not a literal', expression);
-      else ops.push({ op: 'foreign', relation: { field: list[0], targetModel: target, cardinality: 'many-to-one' } });
+      else {
+        ops.push({
+          op: 'foreign',
+          relation: { field: list[0], targetModel: target, cardinality: 'many-to-one', key: { kind: 'foreign-key', columns: list } },
+        });
+      }
       return;
     }
     case 'dropColumn':

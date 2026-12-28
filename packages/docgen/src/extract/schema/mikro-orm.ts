@@ -6,8 +6,8 @@ import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
 import { JS_SOURCE_GLOB, JS_TEST_GLOBS, literalText, propertyKey, stripWrappers } from './js-schema-sources.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { readRepoText } from '../../util/repo-files.js';
 
 /**
@@ -69,7 +69,11 @@ interface RawProperty {
   readonly name: string;
   readonly field?: SchemaField;
   readonly index?: SchemaIndex;
-  readonly relation?: { readonly cardinality: NonNullable<SchemaRelation['cardinality']>; readonly target?: string };
+  readonly relation?: {
+    readonly cardinality: NonNullable<SchemaRelation['cardinality']>;
+    readonly target?: string;
+    readonly key: NonNullable<KeyedRelation['key']>;
+  };
   /** A to-one relation whose join column name MikroORM derives at runtime. */
   readonly joinColumnDerived: boolean;
 }
@@ -246,12 +250,33 @@ function readProperty(
     const inverse =
       option(options, 'mappedBy') !== undefined ||
       (second !== undefined && (literalString(second) !== undefined || ts.isArrowFunction(second) || ts.isFunctionExpression(second)));
+    const inverseName =
+      propertyNamed(option(options, 'mappedBy')) ?? propertyNamed(option(options, 'inversedBy')) ?? propertyNamed(second);
     const holdsKey = cardinality === 'many-to-one' || (cardinality === 'one-to-one' && !inverse);
     const joinColumn = literalString(option(options, 'fieldName')) ?? literalString(option(options, 'joinColumn'));
 
     return {
       name,
-      relation: { cardinality, ...(target === undefined ? {} : { target }) },
+      relation: {
+        cardinality,
+        ...(target === undefined ? {} : { target }),
+        key: {
+          kind: 'navigation',
+          collection: cardinality.endsWith('to-many'),
+          ...(inverseName === undefined ? {} : { inverse: inverseName }),
+          ...(cardinality === 'many-to-many'
+            ? { keySide: 'join-table' }
+            : !holdsKey
+              ? { keySide: 'target' }
+              : {
+                  keySide: 'source',
+                  ...(joinColumn === undefined ? { ownsUnnamedKey: true } : { columns: [joinColumn] }),
+                  // MikroORM creates the column NOT NULL unless told otherwise.
+                  optional: option(options, 'nullable')?.kind === ts.SyntaxKind.TrueKeyword,
+                  ...(cardinality === 'one-to-one' || isUnique(call) ? { unique: true } : {}),
+                }),
+        },
+      },
       joinColumnDerived: holdsKey && joinColumn === undefined,
       ...(holdsKey && joinColumn !== undefined
         ? {
@@ -276,6 +301,15 @@ function entityName(argument: ts.Expression | undefined): string | undefined {
   const node = stripWrappers(argument);
   if (ts.isArrowFunction(node) && ts.isIdentifier(node.body)) return node.body.text;
   return undefined;
+}
+
+/** `(tag) => tag.books` or `'books'`: the property on the other entity. */
+function propertyNamed(argument: ts.Expression | undefined): string | undefined {
+  if (argument === undefined) return undefined;
+  const node = stripWrappers(argument);
+  const literal = literalString(node);
+  if (literal !== undefined) return literal;
+  return ts.isArrowFunction(node) && ts.isPropertyAccessExpression(node.body) ? node.body.name.text : undefined;
 }
 
 /** MikroORM's default UnderscoreNamingStrategy: `BookTag` -> `book_tag`. */
@@ -350,7 +384,7 @@ export function buildMikroOrmSchema(classes: readonly RawClass[]): { entries: re
 
     const fields: SchemaField[] = [];
     const indexes: SchemaIndex[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
     const unnamedJoins: string[] = [];
     for (const property of properties.values()) {
       if (property.field !== undefined) fields.push(property.field);
@@ -363,6 +397,7 @@ export function buildMikroOrmSchema(classes: readonly RawClass[]): { entries: re
         field: property.name,
         targetModel: target !== undefined && target.isEntity ? tableNameOf(target) : (property.relation.target ?? 'unknown'),
         cardinality: property.relation.cardinality,
+        key: property.relation.key,
       });
       if (property.relation.target === undefined) {
         gaps.push({
@@ -397,7 +432,7 @@ export function buildMikroOrmSchema(classes: readonly RawClass[]): { entries: re
       ...(name === raw.className ? {} : { modelName: raw.className }),
       fields: fields.sort((a, b) => compareStrings(a.name, b.name)),
       indexes: indexes.sort((a, b) => compareStrings(a.fields.join(','), b.fields.join(','))),
-      relations: relations.sort((a, b) => compareStrings(a.field, b.field)),
+      ...relationsOf(relations),
     });
   }
 

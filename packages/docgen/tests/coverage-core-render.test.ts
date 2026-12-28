@@ -52,7 +52,7 @@ describe('page rendering with incomplete extraction evidence', () => {
     expect(renderErd(undefined, 1)).toContain('NO_SCHEMA');
     const tables: SchemaEntry[] = [{ ...schema, fields: Array.from({ length: 21 }, (_, i) => ({ name: `f${i}`, type: '', isUnique: true })), relations: [{ field: 'many', targetModel: 'B', cardinality: 'many-to-many' }, { field: 'one', targetModel: 'B', cardinality: 'one-to-many' }] }, { ...schema, id: 'b', name: 'B' }];
     const erd = renderErd(result('schema', tables), 2);
-    for (const expected of ['unknown f0 UK', 'fields_not_shown_1', '}o--o{', '||--o{']) expect(erd).toContain(expected);
+    for (const expected of ['unknown f0 UK', 'fields_not_shown_1', '}o--o{', '}o--o|']) expect(erd).toContain(expected);
     expect(renderErd(result('schema', tables), 1)).toContain('further tables omitted');
     const modules = { ...result('deps', [{ ...entry, id: 'a', module: 'a.ts', imports: ['a.ts'], externals: [] }]), cycles: [['a.ts']] };
     expect(renderModules(modules, 10)).not.toContain('m_a_ts --> m_a_ts');

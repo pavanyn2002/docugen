@@ -10,9 +10,12 @@ import type {
   RouteEntry,
   RoutesResult,
   SchemaEntry,
+  SchemaRelation,
+  SchemaRelationship,
   SchemaResult,
   ShapeRef,
 } from '../types/entries.js';
+import { relationshipsOf } from '../extract/schema/relationships.js';
 import { EvidenceGraphBuilder } from './builder.js';
 import { graphEdgeId, graphNodeId } from './ids.js';
 import type {
@@ -303,9 +306,27 @@ function addSchema(builder: EvidenceGraphBuilder, result: SchemaResult, seed?: E
     }
   }
 
+  // One edge per declaration, as before; `relationship` says which of them
+  // describe the same association.
+  const relationshipOf = new Map<string, SchemaRelationship>();
+  const declarationKey = (workspace: string | undefined, table: string, field: string, file: string): string =>
+    JSON.stringify([workspace ?? '', table, field, file]);
+  for (const relationship of relationshipsOf(result)) {
+    // Without its target the association is not identified, only this declaration of it.
+    if (!relationship.from.resolved || !relationship.to.resolved) continue;
+    for (const { workspace, table, field, source } of relationship.declarations) {
+      relationshipOf.set(declarationKey(workspace, table, field, source.file), relationship);
+    }
+  }
+
   for (const entry of result.entries) {
     const from = nodeByEntry.get(entry) as string;
-    for (const relation of entry.relations) {
+    // Keys declared apart from the columns (composite keys, ALTER TABLE) are not in `relations`.
+    const listed = new Set(entry.relations.map((relation) => relation.field));
+    const apart = (entry.references ?? [])
+      .filter((reference) => reference.kind === 'foreign-key' && !listed.has(reference.field))
+      .map((reference): SchemaRelation => ({ field: reference.field, targetModel: reference.target }));
+    for (const relation of [...entry.relations, ...apart]) {
       const matches = nodesByName.get(schemaNameKey(entry.workspace, relation.targetModel)) ?? [];
       if (matches.length !== 1) {
         builder.addGap({
@@ -321,6 +342,7 @@ function addSchema(builder: EvidenceGraphBuilder, result: SchemaResult, seed?: E
       }
       const target = matches[0] as string;
       const provenance = extractedProvenance('schema', entry);
+      const relationship = relationshipOf.get(declarationKey(entry.workspace, entry.name, relation.field, entry.source.file));
       builder.addEdge({
         id: graphEdgeId('references', from, target, relation.field),
         kind: 'references',
@@ -330,6 +352,8 @@ function addSchema(builder: EvidenceGraphBuilder, result: SchemaResult, seed?: E
         properties: {
           field: relation.field,
           ...(relation.cardinality === undefined ? {} : { cardinality: relation.cardinality }),
+          ...(relationship === undefined ? {} : { relationship: relationship.id }),
+          ...(relationship?.nullable === undefined ? {} : { nullable: relationship.nullable }),
         },
       });
     }

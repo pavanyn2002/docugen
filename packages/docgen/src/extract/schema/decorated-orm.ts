@@ -4,8 +4,8 @@ import type { Gap } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaRelation } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { getProperty, literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { readRepoText } from '../../util/repo-files.js';
 
@@ -97,7 +97,9 @@ export function parseTypeormFile(
     const tableName = literalString(entityDecorator.arguments[0]) ?? className;
 
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
+    /** Database column name to the property it is listed under. */
+    const listedAs = new Map<string, string>();
 
     for (const member of node.members) {
       if (!ts.isPropertyDeclaration(member) || !ts.isIdentifier(member.name)) continue;
@@ -112,6 +114,7 @@ export function parseTypeormFile(
           field: name,
           targetModel: target ?? 'unknown',
           cardinality,
+          key: { ...typeormKey(member, decorator, found), source: positionOf(source, member, file) },
         });
         if (target === undefined) {
           gaps.push({
@@ -152,6 +155,9 @@ export function parseTypeormFile(
         ts.isObjectLiteralExpression(options) &&
         getProperty(options, 'unique')?.kind === ts.SyntaxKind.TrueKeyword;
 
+      const databaseName =
+        options !== undefined && ts.isObjectLiteralExpression(options) ? literalString(getProperty(options, 'name')) : undefined;
+      listedAs.set(databaseName ?? name, name);
       fields.push({
         name,
         type: declaredType ?? typeAnnotation ?? 'unknown',
@@ -171,11 +177,71 @@ export function parseTypeormFile(
       ...(tableName === className ? {} : { modelName: className }),
       fields: [...fields].sort((a, b) =>compareStrings(a.name, b.name)),
       indexes: [],
-      relations: [...relations].sort((a, b) =>compareStrings(a.field, b.field)),
+      ...relationsOf(relations.map((relation) => withListedColumns(relation, listedAs))),
     });
   });
 
   return { entries, gaps };
+}
+
+/** What a TypeORM relation decorator, and the ones beside it, say about the key. */
+function typeormKey(member: ts.PropertyDeclaration, decorator: string, call: ts.CallExpression): NonNullable<KeyedRelation['key']> {
+  const collection = decorator.endsWith('ToMany');
+  // The second argument is the inverse property, or already the options.
+  const inverse = propertyNamed(call.arguments[1]);
+  const options = call.arguments.find((argument): argument is ts.ObjectLiteralExpression => ts.isObjectLiteralExpression(argument));
+  const base = { kind: 'navigation' as const, collection, ...(inverse === undefined ? {} : { inverse }) };
+
+  if (decorator === 'ManyToMany') {
+    const joinTable = findDecorator(member, 'JoinTable')?.arguments[0];
+    const through = joinTable !== undefined && ts.isObjectLiteralExpression(joinTable) ? literalString(getProperty(joinTable, 'name')) : undefined;
+    return { ...base, keySide: 'join-table', ...(through === undefined ? {} : { through }) };
+  }
+  const join = findDecorator(member, 'JoinColumn');
+  // `@JoinColumn` marks the owner of a one-to-one; a many-to-one always owns.
+  if (decorator === 'OneToMany' || (decorator === 'OneToOne' && join === undefined)) return { ...base, keySide: 'target' };
+
+  const columns: string[] = [];
+  const targetColumns: string[] = [];
+  const written = join?.arguments[0];
+  const joins = written === undefined ? [] : ts.isArrayLiteralExpression(written) ? [...written.elements] : [written];
+  for (const item of joins) {
+    if (!ts.isObjectLiteralExpression(item)) continue;
+    const name = literalString(getProperty(item, 'name'));
+    const referenced = literalString(getProperty(item, 'referencedColumnName'));
+    if (name !== undefined) columns.push(name);
+    if (referenced !== undefined) targetColumns.push(referenced);
+  }
+  const nullable = options === undefined ? undefined : getProperty(options, 'nullable');
+  const stated = nullable?.kind === ts.SyntaxKind.FalseKeyword ? false : nullable?.kind === ts.SyntaxKind.TrueKeyword ? true : undefined;
+  return {
+    ...base,
+    keySide: 'source',
+    ...(columns.length > 0 && columns.length === joins.length ? { columns } : { ownsUnnamedKey: true }),
+    ...(targetColumns.length > 0 && targetColumns.length === joins.length ? { targetColumns } : {}),
+    ...(stated === undefined ? {} : { optional: stated }),
+    ...(decorator === 'OneToOne' ? { unique: true } : {}),
+  };
+}
+
+/**
+ * Name the key's columns the way the entry lists them. A column no property
+ * maps is nullable unless the relation says otherwise, as TypeORM creates it;
+ * an unnamed one is `<property>Id`, used only when the entity lists it.
+ */
+function withListedColumns(relation: KeyedRelation, listedAs: ReadonlyMap<string, string>): KeyedRelation {
+  const { key } = relation;
+  if (key?.keySide !== 'source') return relation;
+  const conventional = listedAs.get(`${relation.field}Id`);
+  if (key.columns === undefined) {
+    if (conventional === undefined) return { ...relation, key: { ...key, nullable: key.optional ?? true } };
+    const { ownsUnnamedKey: _unnamed, ...rest } = key;
+    return { ...relation, key: { ...rest, columns: [conventional] } };
+  }
+  const listed = key.columns.map((column) => listedAs.get(column));
+  return listed.every((column) => column !== undefined)
+    ? { ...relation, key: { ...key, columns: listed as string[] } }
+    : { ...relation, key: { ...key, nullable: key.optional ?? true } };
 }
 
 function findDecorator(node: ts.Node, name: string): ts.CallExpression | undefined {
@@ -199,6 +265,14 @@ function targetEntityName(argument: ts.Expression | undefined): string | undefin
   if (literal !== undefined) return literal;
   if (ts.isArrowFunction(argument) && ts.isIdentifier(argument.body)) return argument.body.text;
   return undefined;
+}
+
+/** `(photo) => photo.author` or `'author'`: the property on the other entity. */
+function propertyNamed(argument: ts.Expression | undefined): string | undefined {
+  if (argument === undefined) return undefined;
+  const literal = literalString(argument);
+  if (literal !== undefined) return literal;
+  return ts.isArrowFunction(argument) && ts.isPropertyAccessExpression(argument.body) ? argument.body.name.text : undefined;
 }
 
 // ── Sequelize ────────────────────────────────────────────────────────────────

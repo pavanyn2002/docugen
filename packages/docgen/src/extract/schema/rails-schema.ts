@@ -361,5 +361,6 @@ function pushIndex(table: TableDraft, columns: SyntaxNode | undefined, options: 
     ...(name === undefined ? {} : { name }),
     fields,
     ...(options.get('unique')?.type === 'true' ? { unique: true } : {}),
+    ...(options.has('where') ? { partial: true } : {}),
   });
 }
