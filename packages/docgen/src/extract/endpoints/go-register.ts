@@ -98,6 +98,14 @@ function knownEnd(graph: RouteGraph, frame: Frame, call: CallExpr, arg: GoExpr):
   return right.startsWith('/') ? { value: right, start: arg.left.text.trim() } : undefined;
 }
 
+/**
+ * A path below a prefix. Echo joins the two as written (`Group("/user")` and
+ * `GET("s", h)` serve `/users`); the others put a slash between them.
+ */
+function below(framework: RouterState['framework'], prefix: string, value: string): string {
+  return framework === 'echo' ? `${prefix}${value}` : `${prefix}/${value}`;
+}
+
 /** What to say about a prefix that could not be read in full. */
 function prefixGap(label: string, known: { start: string } | undefined, what: string): string {
   return known === undefined
@@ -219,7 +227,7 @@ function groupCall(graph: RouteGraph, frame: Frame, call: CallExpr, base: Router
         call.line,
       );
     }
-    prefix = `${base.prefix}/${literal?.value ?? known?.value ?? ''}`;
+    prefix = literal === undefined ? `${base.prefix}/${known?.value ?? ''}` : below(base.framework, base.prefix, literal.value);
     resolved = base.resolved && literal !== undefined;
   }
   const functions: Extract<Value, { kind: 'func' }>[] = [];
@@ -480,7 +488,7 @@ export function pushRoute(
   graph.pending.push({
     root: state.root,
     method,
-    relativePath: routePath === '' ? state.prefix : `${state.prefix}/${routePath}`,
+    relativePath: routePath === '' ? state.prefix : below(framework, state.prefix, routePath),
     uses: [...state.middleware, ...inline, ...(info?.wrappers ?? []).map((name) => ({ name }))],
     resolved: state.resolved,
     source,

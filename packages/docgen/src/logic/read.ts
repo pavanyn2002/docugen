@@ -296,8 +296,8 @@ function readStatements(node: Node, language: LogicLanguage, skip: ReadonlySet<N
       statements.push({
         depth,
         text: safeText(joinTokens(tokens)),
-        startLine: Math.min(...tokens.map((token) => token.a)),
-        endLine: Math.max(...tokens.map((token) => token.b)),
+        startLine: tokens.reduce((least, token) => Math.min(least, token.a), Infinity),
+        endLine: tokens.reduce((most, token) => Math.max(most, token.b), 0),
         refs: refsOf(tokens),
         assigns: assignsOf(visible),
         ...((tokens.at(-1) as Token).a - (tokens[0] as Token).a >= 3 ? { parts: partsOf(tokens) } : {}),
@@ -484,7 +484,7 @@ class UnitCollector {
       name: count === 1 ? label : `${label}~${count}`,
       kind,
       ...(owner === undefined ? {} : { owner }),
-      startLine: Math.min(node.a, ...statements.map((statement) => statement.startLine)),
+      startLine: statements.reduce((least, statement) => Math.min(least, statement.startLine), node.a),
       endLine: node.b,
       statements,
     });

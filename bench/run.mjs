@@ -88,6 +88,7 @@ function truth(check, dir, repo) {
 // and `{*slug}` / `{id?}` stay one segment. Then `:name` and `*name` (a named catch-all).
 const normalisePath = (value) => value
   .replace(/<(?:[\w.]+(?:\([^()]*\))?:)?\w+>/g, '{}')
+  .replace(/\[\[?(?:\.\.\.)?[\w-]+\]\]?/g, '{}')
   .replace(/\{\w+:(?:[^{}]|\{[^{}]*\})*\}/g, '{}')
   .replace(/\{[^{}]+\}/g, '{}')
   .replace(/[:*](\w+)\??/g, '{}')

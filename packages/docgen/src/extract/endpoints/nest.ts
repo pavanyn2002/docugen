@@ -318,7 +318,7 @@ function endpointKey(file: string, line: number | undefined): string {
 function bodyShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRef | undefined {
   for (const parameter of method.parameters) {
     if (findDecorator(parameter, 'Body') === undefined) continue;
-    const type = parameter.type?.getText(source);
+    const type = parameter.type?.getText(source).replace(/\s+/g, ' ');
     if (type === undefined) continue;
     return { name: type, kind: 'typescript' };
   }

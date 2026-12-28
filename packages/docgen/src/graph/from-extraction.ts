@@ -220,7 +220,7 @@ function addShape(
 ): void {
   const evidence = shape.source === undefined ? [endpoint.source] : [shape.source];
   const provenance = extractedProvenance('endpoints', endpoint, evidence);
-  const shapeId = graphNodeId('shape', `${endpoint.id}:${relationship}:${shape.kind}:${shape.name}`);
+  const shapeId = graphNodeId('shape', `${endpoint.id}:${relationship}:${shape.kind}:${shape.name.replace(/\s+/g, ' ')}`);
   builder.addNode({
     id: shapeId,
     kind: 'shape',

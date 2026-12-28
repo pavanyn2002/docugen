@@ -189,18 +189,22 @@ function singleAssignedOf(fn: GoFunctionModel): ReadonlySet<string> {
   let found = singleAssignedCache.get(fn);
   if (found !== undefined) return found;
   const counts = new Map<string, number>();
-  const count = (name: string): void => {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+  // An unrolled loop repeats its statements: one written assignment counts once.
+  const written = new Set<string>();
+  const count = (name: string, line: number): void => {
+    const site = `${line} ${name}`;
+    if (!written.has(site)) counts.set(name, (counts.get(name) ?? 0) + 1);
+    written.add(site);
   };
   visitStatements(
     fn.body,
     (stmt) => {
-      if (stmt.kind === 'assign') for (const target of stmt.targets) if (target.kind === 'ident') count(target.name);
-      if (stmt.kind === 'var') stmt.names.forEach(count);
+      if (stmt.kind === 'assign') for (const target of stmt.targets) if (target.kind === 'ident') count(target.name, stmt.line);
+      if (stmt.kind === 'var') for (const name of stmt.names) count(name, stmt.line);
     },
     () => undefined,
   );
-  for (const param of fn.params) count(param.name);
+  for (const param of fn.params) count(param.name, -1);
   found = new Set([...counts].filter(([, value]) => value === 1).map(([name]) => name));
   singleAssignedCache.set(fn, found);
   return found;

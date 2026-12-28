@@ -112,6 +112,8 @@ interface Include {
   readonly prefixUnresolved?: string;
   /** `include_router(r, dependencies=[Depends(x)])`: applies to everything `r` serves. */
   readonly guards?: readonly DependencyList[];
+  /** `app.mount("/api", api_app)`: a whole application, which runs none of the dependencies of the one it is mounted on. */
+  readonly mounted?: true;
   readonly line: number;
 }
 
@@ -164,7 +166,7 @@ const WEBSOCKET_DECORATORS = new Set(['websocket', 'websocket_route']);
  * or `X = factory(...)()`. Only the opening bracket is matched; the arguments
  * are read to their balancing bracket, since they hold calls of their own.
  */
-const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*((?:\w+\.)*(\w+))[ \t]*\(/gm;
+const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*(?::[^=\n]+)?=[ \t]*((?:\w+\.)*(\w+))[ \t]*\(/gm;
 
 /** A class name that reads as a router: `APIRouter`, `BackofficeRouter`. */
 const ROUTER_CLASS_NAME = /^\w+Router$/;
@@ -236,6 +238,58 @@ function closeOf(text: string, open: number): number | undefined {
 
 /** `app.include_router(items.router, prefix="/api")`. */
 const INCLUDE = /(\w+)\.include_router\s*\(\s*([\w.]+)/gm;
+
+/** `app.mount("/api", api_app)`, `app.mount("/api", app=api_app)`. */
+const MOUNT = /^[ \t]*(\w+)\.mount[ \t]*\(/gm;
+
+/**
+ * What an include's target stands for. `include_router(router)` inside
+ * `for router in API_ROUTERS:` includes every element of a list written in the
+ * same file; anything else is the target itself.
+ */
+function includeTargets(contents: string, at: number, target: string): readonly string[] {
+  if (target.includes('.')) return [target];
+  const lines = contents.slice(0, at).split('\n');
+  let indent = /^[ \t]*/.exec(contents.slice(contents.lastIndexOf('\n', at - 1) + 1))?.[0].length ?? 0;
+  for (let index = lines.length - 2; index >= 0 && indent > 0; index -= 1) {
+    const line = lines[index] as string;
+    const own = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+    if (line.trim() === '' || own >= indent) continue;
+    indent = own;
+    const loop = /^[ \t]*(?:async[ \t]+)?for[ \t]+(\w+)[ \t]+in[ \t]+(.+?)[ \t]*:[ \t]*$/.exec(line);
+    if (loop?.[1] !== target) continue;
+    return listElements(contents, loop[2] as string) ?? [target];
+  }
+  return [target];
+}
+
+/** The elements of `(a.router, b.router)`, or of the module-level list or tuple a name is assigned once. */
+function listElements(contents: string, expression: string): readonly string[] | undefined {
+  let text = expression.trim();
+  if (/^\w+$/.test(text)) {
+    const assigned = [...contents.matchAll(new RegExp(`^${text}[ \\t]*(?::[^=\\n]+)?=[ \\t]*[[(]`, 'gm'))];
+    const only = assigned[0];
+    if (only === undefined || assigned.length > 1 || new RegExp(`\\b${text}(?:\\.\\w+\\(|[ \\t]*\\+=)`).test(contents)) return undefined;
+    const open = only.index + only[0].length;
+    const close = closeOf(contents, open);
+    if (close === undefined) return undefined;
+    text = contents.slice(open - 1, close);
+  }
+  if (!/^[[(][\s\S]*[\])]$/.test(text)) return undefined;
+  const elements = topLevelElements(text.slice(1, -1)).map((element) => element.trim()).filter((element) => element !== '');
+  return elements.length === 0 ? undefined : elements;
+}
+
+/** The application a name holds: `api_app` itself, or the one the factory it was assigned from returns. */
+function applicationNamed(contents: string, name: string, routers: ReadonlyMap<string, RouterDecl>): string {
+  if (name.includes('.') || routers.has(name)) return name;
+  const factory = new RegExp(`^[ \\t]*${name}[ \\t]*(?::[^=\\n]+)?=[ \\t]*(\\w+)[ \\t]*\\(`, 'm').exec(contents)?.[1];
+  const header = factory === undefined ? null : new RegExp(`^def[ \\t]+${factory}\\b`, 'm').exec(contents);
+  if (header === null) return name;
+  const body = contents.slice(header.index + header[0].length);
+  const returned = /^[ \t]+return[ \t]+(\w+)[ \t]*$/m.exec(body.slice(0, /\n(?=(?:def|class|async def|@)\b)/.exec(body)?.index ?? body.length))?.[1];
+  return returned !== undefined && routers.get(returned)?.isApp === true ? returned : name;
+}
 
 /**
  * `prefix=...` inside a call's argument text, evaluated: a literal, a module
@@ -471,12 +525,33 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
     const restText = close === undefined ? '' : contents.slice(match.index + match[0].length, close - 1);
     const prefix = prefixArg(restText, constants);
     const guards = dependencyLists(restText, file, lineOf(contents, match.index));
-    includes.push({
+    for (const target of includeTargets(contents, match.index, match[2] as string)) includes.push({
       receiver: match[1] as string,
-      target: match[2] as string,
+      target,
       prefix: prefix.value,
       ...(prefix.unresolved === undefined ? {} : { prefixUnresolved: prefix.unresolved }),
       ...(guards.length === 0 ? {} : { guards }),
+      line: lineOf(contents, match.index),
+    });
+  }
+
+  MOUNT.lastIndex = 0;
+  while ((match = MOUNT.exec(contents)) !== null) {
+    const argsStart = match.index + match[0].length;
+    const argsEnd = closeOf(contents, argsStart);
+    if (argsEnd === undefined) continue;
+    const argumentText = contents.slice(argsStart, argsEnd - 1);
+    const positional = topLevelElements(argumentText).filter((element) => !/^\s*\w+\s*=(?!=)/.test(element));
+    const mounted = (keywordArgument(`(${argumentText}`, 'app') ?? positional[1] ?? '').trim();
+    const at = (keywordArgument(`(${argumentText}`, 'path') ?? positional[0] ?? '').trim();
+    if (!/^[\w.]+$/.test(mounted) || at === '') continue;
+    const prefix = evaluatePythonString(at, constants);
+    includes.push({
+      receiver: match[1] as string,
+      target: applicationNamed(contents, mounted, routers),
+      prefix: prefix === undefined ? '' : prefix.replace(/\/+$/, ''),
+      ...(prefix === undefined ? { prefixUnresolved: at } : {}),
+      mounted: true,
       line: lineOf(contents, match.index),
     });
   }
@@ -562,7 +637,7 @@ export async function extractFastApiEndpoints(args: {
       });
     }
     for (const include of analysis.includes) {
-      if (include.prefixUnresolved === undefined) continue;
+      if (include.prefixUnresolved === undefined || include.mounted === true) continue;
       gaps.push({
         extractor: 'endpoints',
         kind: 'fastapi-prefix-unresolved',
@@ -602,8 +677,21 @@ export async function extractFastApiEndpoints(args: {
     analysis: FileAnalysis,
     target: string,
   ): { file: string; variable: string } | undefined => {
-    const [head, tail] = target.split('.');
+    const segments = target.split('.');
+    const [head, tail] = segments;
     if (head === undefined) return undefined;
+
+    // `api.flows.router`: a module of the package `api`, or a module by its whole path.
+    if (segments.length > 2) {
+      const variable = segments.at(-1) as string;
+      const modules = segments.slice(0, -1);
+      const bound = analysis.imports.get(head);
+      for (const moduleSpec of [...(bound === undefined ? [] : [[bound, ...modules.slice(1)].join('.')]), modules.join('.')]) {
+        const resolved = resolvePythonModule(analysis.file, moduleSpec, fileSet);
+        if (resolved !== undefined && analyses.get(resolved)?.routers.has(variable) === true) return { file: resolved, variable };
+      }
+      return undefined;
+    }
 
     // Declared in this file: `include_router(router)`.
     if (tail === undefined && analysis.routers.has(head)) {
@@ -632,16 +720,22 @@ export async function extractFastApiEndpoints(args: {
   // router's parent as '' before the parent's own mount was known left a
   // phantom root copy of every endpoint of a router included in the same file.
   const includedKeys = new Set<string>();
+  /** Applications mounted at a path that could be read: a second, computed mount adds nothing to list. */
+  const mountedKnown = new Set<string>();
   for (const analysis of analyses.values()) {
     for (const include of analysis.includes) {
       const resolved = resolveTarget(analysis, include.target);
-      if (resolved !== undefined) includedKeys.add(key(resolved.file, resolved.variable));
+      if (resolved === undefined) continue;
+      const target = key(resolved.file, resolved.variable);
+      if (include.mounted === true && analyses.get(resolved.file)?.routers.get(resolved.variable)?.isApp !== true) continue;
+      includedKeys.add(target);
+      if (include.mounted === true && include.prefixUnresolved === undefined) mountedKnown.add(target);
     }
   }
   for (const analysis of analyses.values()) {
-    for (const [variable, decl] of analysis.routers) {
+    for (const variable of analysis.routers.keys()) {
       const routerKey = key(analysis.file, variable);
-      if (decl.isApp || !includedKeys.has(routerKey)) mounts.set(routerKey, new Set(['']));
+      if (!includedKeys.has(routerKey)) mounts.set(routerKey, new Set(['']));
     }
   }
 
@@ -653,6 +747,22 @@ export async function extractFastApiEndpoints(args: {
     for (const analysis of analyses.values()) {
       for (const include of analysis.includes) {
         const resolved = resolveTarget(analysis, include.target);
+        if (include.mounted === true) {
+          // `app.mount("/static", StaticFiles(...))` and other things that are not applications of ours.
+          if (resolved === undefined || analyses.get(resolved.file)?.routers.get(resolved.variable)?.isApp !== true) continue;
+          if (include.prefixUnresolved !== undefined) {
+            const elsewhere = mountedKnown.has(key(resolved.file, resolved.variable));
+            if (pass === 0) gaps.push({
+              extractor: 'endpoints',
+              kind: 'fastapi-prefix-unresolved',
+              message:
+                `${include.receiver}.mount(${include.prefixUnresolved}, ${include.target}) mounts an application at a path that could not be ` +
+                `evaluated statically, so its endpoints are listed ${elsewhere ? 'only where it is also mounted at a known path' : 'without that path'}.`,
+              source: { file: analysis.file, line: include.line },
+            });
+            if (elsewhere) continue;
+          }
+        }
         if (resolved === undefined) {
           if (pass === 0) {
             gaps.push({
@@ -679,7 +789,7 @@ export async function extractFastApiEndpoints(args: {
         const parentOwn = analysis.routers.get(parentVariable)?.ownPrefix ?? '';
 
         const childKey = key(resolved.file, resolved.variable);
-        const passed = [
+        const passed = include.mounted === true ? [] : [
           ...(inheritedGuards.get(key(analysis.file, parentVariable)) ?? []),
           ...(analysis.routers.get(parentVariable)?.guards ?? []),
           ...(include.guards ?? []),
