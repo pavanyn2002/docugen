@@ -110,9 +110,13 @@ const COMMENT = /(?:^|_)comment$/;
 /** Comments a compiler, runtime or framework acts on. */
 const DIRECTIVE = /^\/\/go:|^\/\/\s*\+build|^#\s*frozen_string_literal|^#\s*type:|^\/\/\/\s*<reference|@[A-Z]\w*(?:\\\w+)*\s*\(/;
 
+/** Code nested deeper than this is compared as text: generated files join thousands of strings with `+`. */
+const MAX_NESTING = 400;
+
 function fromTreeSitter(root: SyntaxNode): Node {
   const cursor = root.walk();
   try {
+    let depth = 0;
     const read = (): Node => {
       const node = cursor.currentNode;
       const type = cursor.nodeType;
@@ -121,9 +125,12 @@ function fromTreeSitter(root: SyntaxNode): Node {
       const f = cursor.currentFieldName ?? undefined;
       const base = { t: type, a, b, named: cursor.nodeIsNamed, ...(f === undefined ? {} : { f }) };
       if (COMMENT.test(type) || ATOMIC.has(type)) return { ...base, x: node.text, c: [] };
+      if (depth >= MAX_NESTING) return { ...base, x: node.text.replace(/\s+/g, ' '), c: [] };
       const c: Node[] = [];
       if (cursor.gotoFirstChild()) {
+        depth += 1;
         do c.push(read()); while (cursor.gotoNextSibling());
+        depth -= 1;
         cursor.gotoParent();
       }
       if (STRING_NODES.has(type)) return { ...base, x: node.text, c: c.filter((child) => INTERPOLATION.test(child.t)) };
@@ -137,7 +144,17 @@ function fromTreeSitter(root: SyntaxNode): Node {
 
 function fromTypeScript(source: ts.SourceFile): Node {
   const line = (position: number): number => source.getLineAndCharacterOfPosition(position).line + 1;
+  let depth = 0;
   const convert = (node: ts.Node, f?: string): Node[] => {
+    if (depth >= MAX_NESTING) return [{ t: 'Text', x: node.getText(source).replace(/\s+/g, ' '), a: line(node.getStart(source)), b: line(node.getEnd()), named: true, c: [], ...(f === undefined ? {} : { f }) }];
+    depth += 1;
+    try {
+      return convertNode(node, f);
+    } finally {
+      depth -= 1;
+    }
+  };
+  const convertNode = (node: ts.Node, f?: string): Node[] => {
     // JSDoc nodes sit in the same enumeration as syntax; they are comments.
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return [];
     if (node.kind === ts.SyntaxKind.EndOfFileToken) return [];

@@ -52,6 +52,9 @@ const DRF_NEUTRAL: ReadonlySet<string> = new Set([
   'APIView',
   'View',
   'object',
+  // `class OrderViewSet(Generic[T], ...)`: typing only.
+  'Generic',
+  'Protocol',
 ]);
 
 const HTTP_VERBS: ReadonlySet<string> = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
@@ -76,6 +79,8 @@ interface ExtraAction {
   readonly permissions?: readonly string[];
 }
 
+interface RouteMapping { readonly detail: boolean; readonly method: HttpMethod; readonly action: string }
+
 interface PyClass {
   readonly file: string;
   readonly name: string;
@@ -87,6 +92,8 @@ interface PyClass {
   readonly permissions?: readonly string[];
   /** `http_method_names`: the upper-case verbs listed, or 'computed' when not a literal. */
   readonly allowedVerbs?: readonly string[] | 'computed';
+  /** `self.routes[0].mapping.update({'delete': 'bulk_destroy'})` in a router class: verbs it adds to DRF's list (0) or detail (2) route. */
+  readonly routeMappings?: readonly RouteMapping[];
   /** Django access control: `LoginRequiredMixin`-style bases and `@method_decorator(login_required)`. */
   readonly accessControls?: readonly string[];
 }
@@ -245,6 +252,7 @@ function scanClasses(file: string, source: string): ReadonlyMap<string, PyClass>
       /^[ \t]+lookup_field[ \t]*=[ \t]*(["'])([^"']+)\1/m.exec(body)?.[2];
     const permissions = bracketedValue(body, /^[ \t]+permission_classes[ \t]*=[ \t]*[[(]/m);
     const allowedVerbs = readAllowedVerbs(body);
+    const routeMappings = readRouteMappings(body);
     const bases = splitArguments(match[2] ?? '')
       .filter((base) => !/^\w+\s*=/.test(base))
       // `ModelViewSet[Document]` is `ModelViewSet` with a type parameter for
@@ -270,6 +278,7 @@ function scanClasses(file: string, source: string): ReadonlyMap<string, PyClass>
       ...(lookup === undefined ? {} : { lookup }),
       ...(permissions === undefined ? {} : { permissions: identifierNames(permissions) }),
       ...(allowedVerbs === undefined ? {} : { allowedVerbs }),
+      ...(routeMappings.length === 0 ? {} : { routeMappings }),
       ...(accessControls.length === 0 ? {} : { accessControls }),
     });
   }
@@ -289,6 +298,18 @@ function readAllowedVerbs(body: string): readonly string[] | 'computed' | undefi
   if (list === undefined) return 'computed';
   const verbs = splitArguments(list).map((item) => /^(["'])(\w+)\1$/.exec(item)?.[2]?.toUpperCase());
   return verbs.some((verb) => verb === undefined) ? 'computed' : (verbs as string[]);
+}
+
+function readRouteMappings(body: string): readonly RouteMapping[] {
+  const found: RouteMapping[] = [];
+  const add = (route: string, verb: string, action: string): void => {
+    if (HTTP_VERBS.has(verb)) found.push({ detail: route === '2', method: verb.toUpperCase() as HttpMethod, action });
+  };
+  for (const match of body.matchAll(/\broutes\[([02])\]\.mapping\.update\(\s*\{([^{}]*)\}\s*,?\s*\)/g)) {
+    for (const pair of (match[2] as string).matchAll(/(["'])(\w+)\1\s*:\s*(["'])(\w+)\3/g)) add(match[1] as string, pair[2] as string, pair[4] as string);
+  }
+  for (const match of body.matchAll(/\broutes\[([02])\]\.mapping\[(["'])(\w+)\2\]\s*=\s*(["'])(\w+)\4/g)) add(match[1] as string, match[3] as string, match[5] as string);
+  return found;
 }
 
 /** The text inside the bracket a pattern ends on, balanced across nested calls. */
@@ -373,6 +394,8 @@ interface Capabilities {
   readonly actions: ReadonlySet<Action>;
   readonly verbs: ReadonlySet<HttpMethod>;
   readonly extraActions: readonly ExtraAction[];
+  /** Every method defined by the class and the bases found in this repository. */
+  readonly methods: ReadonlySet<string>;
   readonly lookup?: string;
   readonly permissions?: readonly string[];
   readonly allowedVerbs?: readonly string[] | 'computed';
@@ -387,6 +410,7 @@ function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<
   const verbs = new Set<HttpMethod>();
   const extraActions = new Map<string, ExtraAction>();
   const unresolvedBases: string[] = [];
+  const methods = new Set(cls.methods);
   let lookup = cls.lookup;
   let permissions = cls.permissions;
   let allowedVerbs = cls.allowedVerbs;
@@ -399,6 +423,7 @@ function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<
       const inherited = capabilitiesOf(index, parent, new Set([...visiting, cls]));
       for (const action of inherited.actions) actions.add(action);
       for (const verb of inherited.verbs) verbs.add(verb);
+      for (const method of inherited.methods) methods.add(method);
       for (const extra of inherited.extraActions) if (!extraActions.has(extra.name)) extraActions.set(extra.name, extra);
       lookup ??= inherited.lookup;
       permissions ??= inherited.permissions;
@@ -424,6 +449,7 @@ function capabilitiesOf(index: PythonIndex, cls: PyClass, visiting: ReadonlySet<
   return {
     actions,
     verbs,
+    methods,
     extraActions: [...extraActions.values()],
     ...(lookup === undefined ? {} : { lookup }),
     ...(permissions === undefined ? {} : { permissions }),
@@ -492,13 +518,16 @@ interface Registration {
 interface Router {
   readonly trailingSlash: boolean;
   readonly registrations: readonly Registration[];
+  /** drf-nested-routers: `NestedSimpleRouter(parent, 'orders', lookup='order')`. */
+  readonly nestedIn?: { readonly parent: string | undefined; readonly prefix: string | undefined; readonly lookup: string | undefined; readonly line: number };
   /** A router class defined in this repository on top of DRF's, which may add routes of its own. */
-  readonly customClass?: { readonly name: string; readonly file: string; readonly line: number };
+  readonly customClass?: { readonly name: string; readonly file: string; readonly line: number; readonly mappings: readonly RouteMapping[] };
 }
 
 /** `router = DefaultRouter(...)`, `routers.SimpleRouter()`, or any class call, checked below. */
 const ROUTER_DECL = /^[ \t]*(\w+)[ \t]*=[ \t]*((?:\w+\.)*(\w+Router))[ \t]*\(([^)]*)\)/gm;
-const DRF_ROUTERS: ReadonlySet<string> = new Set(['DefaultRouter', 'SimpleRouter']);
+const DRF_ROUTERS: ReadonlySet<string> = new Set(['DefaultRouter', 'SimpleRouter', 'NestedDefaultRouter', 'NestedSimpleRouter']);
+const NESTED_ROUTERS: ReadonlySet<string> = new Set(['NestedDefaultRouter', 'NestedSimpleRouter']);
 
 /**
  * Whether a router class is DRF's, or a class in this repository that extends
@@ -553,10 +582,50 @@ export function routersOf(index: PythonIndex, file: string): ReadonlyMap<string,
       registrations: registrations.get(match[1] as string) ?? [],
       ...(kind.custom === undefined
         ? {}
-        : { customClass: { name: kind.custom.name, file: kind.custom.file, line: kind.custom.line } }),
+        : { customClass: { name: kind.custom.name, file: kind.custom.file, line: kind.custom.line, mappings: kind.custom.routeMappings ?? [] } }),
+      ...(NESTED_ROUTERS.has(match[3] as string) ? { nestedIn: nestedArguments(match[4] as string, lineOf(source, match.index)) } : {}),
     });
   }
   return routers;
+}
+
+function nestedArguments(text: string, line: number): NonNullable<Router['nestedIn']> {
+  const args = splitArguments(text);
+  const value = (name: string, index: number): string | undefined => {
+    const named = args.find((arg) => new RegExp(`^${name}\\s*=`).test(arg));
+    if (named !== undefined) return named.replace(/^\w+\s*=\s*/, '');
+    const positional = args[index];
+    return positional === undefined || /^\w+\s*=/.test(positional) ? undefined : positional;
+  };
+  const literal = (item: string | undefined): string | undefined => /^r?(["'])([^"']*)\1$/.exec(item ?? '')?.[2];
+  const parent = value('parent_router', 0);
+  return {
+    parent: parent !== undefined && /^\w+$/.test(parent) ? parent : undefined,
+    prefix: literal(value('parent_prefix', 1)),
+    // drf-nested-routers' own default is `nested_<n>`, a counter that says nothing.
+    lookup: literal(value('lookup', 2)),
+    line,
+  };
+}
+
+/**
+ * Where a nested router's own prefixes start: `/orders/<order_pk>` for
+ * `NestedSimpleRouter(router, 'orders', lookup='order')`. The parameter is the
+ * parent ViewSet's lookup, so the parent registration has to be found.
+ */
+function nestedBase(index: PythonIndex, file: string, router: Router, depth = 0): string | undefined {
+  const nested = router.nestedIn;
+  if (nested === undefined) return '';
+  if (nested.parent === undefined || nested.prefix === undefined || depth > 6) return undefined;
+  const parent = findRouter(index, file, nested.parent);
+  if (parent === undefined) return undefined;
+  const above = nestedBase(index, parent.file, parent.router, depth + 1);
+  const registration = parent.router.registrations.find((item) => item.prefix === nested.prefix);
+  if (above === undefined || registration === undefined) return undefined;
+  const cls = registration.viewSet === undefined ? undefined : index.resolveClass(parent.file, registration.viewSet, [path.posix.join(path.posix.dirname(parent.file), 'views.py')]);
+  const lookup = cls === undefined ? 'pk' : (capabilitiesOf(index, cls).lookup ?? 'pk');
+  const own = nested.prefix.replace(/^\/+|\/+$/g, '');
+  return `${above}${own === '' ? '' : `/${own}`}/<${nested.lookup === undefined ? '' : `${nested.lookup}_`}${lookup}>`;
 }
 
 /** `router` in `include(router.urls)`, `urlpatterns = router.urls`, `urlpatterns += router.urls`. */
@@ -640,13 +709,28 @@ export function expandRouter(
   const slash = router.trailingSlash ? '/' : '';
   const siblingViews = [path.posix.join(path.posix.dirname(routerFile), 'views.py')];
 
+  const above = nestedBase(index, routerFile, router);
+  if (above === undefined) {
+    return {
+      routes,
+      gaps: [{
+        extractor: 'endpoints',
+        kind: 'drf-nested-router-unresolved',
+        message: 'This router is nested in another one, but docgen could not find the parent router or the ViewSet registered on it, so the URLs below it are not documented.',
+        source: { file: routerFile, line: router.nestedIn?.line ?? 1 },
+      }],
+    };
+  }
+
   if (router.customClass !== undefined && router.registrations.length > 0) {
     gaps.push({
       extractor: 'endpoints',
       kind: 'drf-custom-router',
       message:
         `${router.customClass.name} (${router.customClass.file}:${router.customClass.line}) extends DRF's ` +
-        'router. The standard ViewSet routes are listed; any routes it adds or changes in its own code are not.',
+        (router.customClass.mappings.length === 0
+          ? 'router. The standard ViewSet routes are listed; any routes it adds or changes in its own code are not.'
+          : 'router. The standard ViewSet routes and the methods it maps onto them are listed; anything else it changes in its own code is not.'),
       source: { file: routerFile, line: router.registrations[0]?.line ?? 1 },
     });
   }
@@ -696,7 +780,8 @@ export function expandRouter(
       });
     }
 
-    const base = `/${registration.prefix.replace(/^\/+|\/+$/g, '')}`;
+    const own = registration.prefix.replace(/^\/+|\/+$/g, '');
+    const base = own === '' && above !== '' ? above : `${above}/${own}`;
     const detailBase = `${base}/<${facts.lookup ?? 'pk'}>`;
     const handler = { file: cls.file, line: cls.line };
     const classPermissions = [...(facts.permissions ?? []), ...facts.accessControls];
@@ -712,6 +797,11 @@ export function expandRouter(
         handler,
         middleware: classPermissions,
       });
+    }
+
+    for (const mapping of router.customClass?.mappings ?? []) {
+      if (!facts.methods.has(mapping.action) || !verbAllowed(facts, mapping.method)) continue;
+      routes.push({ method: mapping.method, path: `${mapping.detail ? detailBase : base}${slash}`, source, handler, middleware: classPermissions });
     }
 
     for (const extra of facts.extraActions) {

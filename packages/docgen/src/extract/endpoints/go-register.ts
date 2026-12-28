@@ -84,6 +84,27 @@ export function pathValue(graph: RouteGraph, frame: Frame, call: CallExpr, arg: 
   return { value: resolved.value, viaHelper: resolved.helpers.length > 0 };
 }
 
+/**
+ * The part of a path that is known when only its beginning is computed:
+ * `cfg.BaseURL + "/api/v1"` ends in `/api/v1` whatever the configuration says.
+ * Undefined unless what is left starts a segment of its own.
+ */
+function knownEnd(graph: RouteGraph, frame: Frame, call: CallExpr, arg: GoExpr): { value: string; start: string } | undefined {
+  if (arg.kind !== 'binary' || arg.operator !== '+') return undefined;
+  const right = pathValue(graph, frame, call, arg.right)?.value;
+  if (right === undefined) return undefined;
+  const left = knownEnd(graph, frame, call, arg.left);
+  if (left !== undefined) return { value: `${left.value}${right}`, start: left.start };
+  return right.startsWith('/') ? { value: right, start: arg.left.text.trim() } : undefined;
+}
+
+/** What to say about a prefix that could not be read in full. */
+function prefixGap(label: string, known: { start: string } | undefined, what: string): string {
+  return known === undefined
+    ? `The prefix of ${label} is computed, so ${what} are documented without it.`
+    : `The prefix of ${label} begins with ${known.start}, which is computed, so ${what} are documented without that part.`;
+}
+
 /** A call on a value proven to be a router. Returns the router or route it produces, if any. */
 export function routerCall(graph: RouteGraph, frame: Frame, call: CallExpr, state: RouterState, name: string): Value | undefined {
   if (state.wrapper !== undefined) return wrapperCall(graph, frame, call, state, name);
@@ -91,7 +112,8 @@ export function routerCall(graph: RouteGraph, frame: Frame, call: CallExpr, stat
   switch (name) {
     case 'Use':
       useCall(graph, frame, call, state);
-      return undefined;
+      // Gin and Fiber return the router: `g.Group("/user").Use(mw).POST("", h)`.
+      return state;
     case 'Pre':
       if (framework === 'echo') {
         useCall(graph, frame, call, state);
@@ -188,15 +210,16 @@ function groupCall(graph: RouteGraph, frame: Frame, call: CallExpr, base: Router
   let resolved = base.resolved;
   if (firstIsPath) {
     const literal = pathValue(graph, frame, call, first);
+    const known = literal === undefined ? knownEnd(graph, frame, call, first) : undefined;
     if (literal === undefined) {
       graph.gap(
         'go-route-path-unresolved',
-        `The prefix of ${labelOf(call)}(${first.text}) is computed, so the routes below it are documented without it.`,
+        prefixGap(`${labelOf(call)}(${first.text})`, known, 'the routes below it'),
         frame.analysis.file,
         call.line,
       );
     }
-    prefix = `${base.prefix}/${literal?.value ?? ''}`;
+    prefix = `${base.prefix}/${literal?.value ?? known?.value ?? ''}`;
     resolved = base.resolved && literal !== undefined;
   }
   const functions: Extract<Value, { kind: 'func' }>[] = [];
@@ -267,11 +290,11 @@ export function mountRouter(
   prefixOverride?: string,
 ): void {
   const literal = prefixOverride ?? (prefixArg === undefined ? undefined : pathValue(graph, frame, call, prefixArg)?.value);
+  const known = literal === undefined && prefixArg !== undefined ? knownEnd(graph, frame, call, prefixArg) : undefined;
   if (literal === undefined) {
     graph.gap(
       'go-route-path-unresolved',
-      `The prefix of ${labelOf(call)}(${prefixArg === undefined ? '' : prefixArg.text}, ...) is computed, ` +
-        'so the routes of the router it mounts are documented without it.',
+      prefixGap(`${labelOf(call)}(${prefixArg === undefined ? '' : prefixArg.text}, ...)`, known, 'the routes of the router it mounts'),
       frame.analysis.file,
       call.line,
     );
@@ -280,7 +303,7 @@ export function mountRouter(
   if (target === graph.find(parent.root)) return;
   target.mounts.push({
     parent: parent.root,
-    prefix: `${parent.prefix}/${literal ?? ''}`,
+    prefix: `${parent.prefix}/${literal ?? known?.value ?? ''}`,
     middleware: [...parent.middleware],
     resolved: parent.resolved && literal !== undefined,
   });

@@ -477,8 +477,22 @@ function shortText(node: SyntaxNode): string {
   return text.length <= MAX_TEXT ? text : `${text.slice(0, MAX_TEXT)}…`;
 }
 
+/** Expressions nested deeper than this are kept as text: generated code joins thousands of strings with `+`. */
+const MAX_NESTING = 200;
+let nesting = 0;
+
 /** Convert one expression node. */
 export function expression(node: SyntaxNode): GoExpr {
+  if (nesting >= MAX_NESTING) return { line: lineOf(node), column: columnOf(node), kind: 'other', text: shortText(node), parts: [] };
+  nesting += 1;
+  try {
+    return convertExpression(node);
+  } finally {
+    nesting -= 1;
+  }
+}
+
+function convertExpression(node: SyntaxNode): GoExpr {
   const pos = { line: lineOf(node), column: columnOf(node) };
   switch (node.type) {
     case 'identifier':

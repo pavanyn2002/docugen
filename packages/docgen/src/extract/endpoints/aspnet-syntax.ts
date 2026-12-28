@@ -468,7 +468,7 @@ function invocation(node: SyntaxNode): CsExpr {
   };
 }
 
-function argumentsOf(list: SyntaxNode | undefined): CsArg[] {
+export function argumentsOf(list: SyntaxNode | undefined): CsArg[] {
   if (list === undefined) return [];
   return namedChildren(list)
     .filter((child) => child.type === 'argument')

@@ -1,0 +1,183 @@
+{
+  "about": "Repositories docgen was not developed against. Their first results are recorded in docs/engineering/BENCHMARKS.md. There are no minimums, so nothing here is tuned to pass.",
+  "repositories": [
+    {
+      "name": "gotify",
+      "url": "https://github.com/gotify/server.git",
+      "commit": "7a747e80e8a82144920aa732bd947f799b39b17f",
+      "stack": "Go, Gin",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/spec.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "answer",
+      "url": "https://github.com/apache/answer.git",
+      "commit": "dc6589fbe1517b69c7624faa92dfa13555aaee41",
+      "stack": "Go, Gin",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "coder",
+      "url": "https://github.com/coder/coder.git",
+      "commit": "e5eba9b7ee0225007268f9edb56eef2bf0e03b6a",
+      "stack": "Go, chi",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "coderd/apidoc/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "radarr",
+      "url": "https://github.com/Radarr/Radarr.git",
+      "commit": "214e453efb4a88e269bf61332b511b98c760efba",
+      "stack": "ASP.NET Core controllers with custom route attributes",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "src/Radarr.Api.V3/openapi.json"
+          ],
+          "endpointPaths": "/api/v3",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {},
+          "ignoreCase": true
+        }
+      ]
+    },
+    {
+      "name": "coolify",
+      "url": "https://github.com/coollabsio/coolify.git",
+      "commit": "20e98d6d72dd94a107757539ae1afdb0adf996d2",
+      "stack": "Laravel",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "openapi.json",
+            "/api/v1"
+          ],
+          "endpointPaths": "/api/v1",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "flagsmith",
+      "url": "https://github.com/Flagsmith/flagsmith.git",
+      "commit": "657d37af1bd51993290e442e677bf0aa7edffab9",
+      "stack": "Django REST Framework",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_yaml_operations.py",
+            "openapi.yaml"
+          ],
+          "endpointPaths": "/api/",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "superset",
+      "url": "https://github.com/apache/superset.git",
+      "commit": "93bfde11c86aef3f7b1e7d677218d260b72242e9",
+      "stack": "Flask-AppBuilder",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/static/resources/openapi.json"
+          ],
+          "endpointPaths": "/api/v1",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "chatwoot",
+      "url": "https://github.com/chatwoot/chatwoot.git",
+      "commit": "c9204f1e8481c1b4268f26751048e1e8c897b675",
+      "stack": "Rails",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "swagger/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    },
+    {
+      "name": "netbox",
+      "url": "https://github.com/netbox-community/netbox.git",
+      "commit": "04bdbf464c380d2b4d1dc8d4f9c96fcc26f04981",
+      "stack": "Django REST Framework",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "contrib/openapi.json"
+          ],
+          "endpointPaths": "/api",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ]
+    }
+  ]
+}
