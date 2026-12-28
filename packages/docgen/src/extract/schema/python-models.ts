@@ -1,10 +1,10 @@
 import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaReference } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { PYTHON_TEST_GLOBS } from '../test-sources.js';
 import {
@@ -13,9 +13,13 @@ import {
   readSqlAlchemyField,
   readSqlModelField,
   scanCoreTables,
+  scanMappedAliases,
   scanPythonClasses,
 } from './python-model-scan.js';
+import { readTableConstraints } from './python-relations.js';
+import type { NameRef, RelationshipLinks } from './python-relations.js';
 import type { FieldReading, RawAttribute, RawClass, RawCoreTable } from './python-model-scan.js';
+import { readPythonImports, stripPythonComments } from '../endpoints/python.js';
 import { readRepoText } from '../../util/repo-files.js';
 
 /**
@@ -54,6 +58,7 @@ export const pythonModelsProvider: SchemaProvider = {
     const scanned: RawClass[] = [];
     const coreTables: RawCoreTable[] = [];
     const sqlalchemyFiles = new Set<string>();
+    const mappedAliases = new Map<string, string[]>();
     for (const relative of files) {
       let contents: string;
       try {
@@ -61,6 +66,7 @@ export const pythonModelsProvider: SchemaProvider = {
       } catch {
         continue;
       }
+      for (const alias of scanMappedAliases(contents)) mappedAliases.set(alias, [...(mappedAliases.get(alias) ?? []), relative]);
       if (!MODEL_FILE_HINT.test(contents)) continue;
       // An Alembic revision declares frozen stand-in models for its data
       // migration (Mealie: `class Category(SqlAlchemyBase): __tablename__ =
@@ -73,7 +79,7 @@ export const pythonModelsProvider: SchemaProvider = {
       coreTables.push(...scanCoreTables(relative, contents));
     }
 
-    const built = buildPythonModels(scanned, coreTables, sqlalchemyFiles);
+    const built = buildPythonModels(scanned, coreTables, sqlalchemyFiles, await mappedAliasLookup(context.root, files, mappedAliases));
     const gaps: Gap[] = [...built.gaps];
     const classes = built.classes;
     const entries = built.entries;
@@ -121,6 +127,47 @@ export const pythonModelsProvider: SchemaProvider = {
 const ALEMBIC_REVISION = /^revision\s*(?::[^=\n]+)?=/m;
 const ALEMBIC_DOWN_REVISION = /^down_revision\s*(?::[^=\n]+)?=/m;
 
+type MappedAliasLookup = (file: string, name: string) => boolean;
+
+/**
+ * Follows a name from the file that uses it to the `Tracked = Mapped` that
+ * defines it, through the modules that re-export it.
+ */
+async function mappedAliasLookup(
+  root: string,
+  files: readonly string[],
+  /** Alias name to the files that assign it. */
+  aliases: ReadonlyMap<string, readonly string[]>,
+): Promise<MappedAliasLookup> {
+  if (aliases.size === 0) return () => false;
+  const importsOf = new Map<string, ReadonlyMap<string, string>>();
+  for (const file of files) {
+    try {
+      const contents = await readRepoText(path.join(root, file));
+      if ([...aliases.keys()].some((name) => contents.includes(name))) importsOf.set(file, readPythonImports(stripPythonComments(contents)));
+    } catch {
+      continue;
+    }
+  }
+  const reaches = (file: string, name: string, seen: ReadonlySet<string>): boolean => {
+    const declaring = aliases.get(name) ?? [];
+    if (declaring.includes(file)) return true;
+    const module = importedModule({ file, imports: importsOf.get(file) }, name);
+    if (module === undefined || seen.has(file)) return false;
+    if (declaring.some((candidate) => moduleCouldDefine(module, candidate))) return true;
+    const next = new Set([...seen, file]);
+    return [...importsOf.keys()].some((candidate) => !next.has(candidate) && definesModule(module, candidate) && reaches(candidate, name, next));
+  };
+  const known = new Map<string, boolean>();
+  return (file, name) => {
+    if (!aliases.has(name)) return false;
+    const key = `${file}\u0000${name}`;
+    const found = known.get(key) ?? reaches(file, name, new Set());
+    known.set(key, found);
+    return found;
+  };
+}
+
 /** Cheap pre-filter so files that cannot hold a model are never scanned. */
 const MODEL_FILE_HINT =
   /models\.[A-Z]|declarative_base|DeclarativeBase|__tablename__|\bColumn\s*\(|mapped_column\s*\(|\bSQLModel\b|\.Model\b/;
@@ -163,6 +210,24 @@ export function parsePythonModels(file: string, contents: string): PythonModelPa
   return buildPythonModels(scanPythonClasses(file, contents), scanCoreTables(file, contents));
 }
 
+/** An attribute with the class that declares it, whose imports its names resolve through. */
+interface OwnedAttribute extends RawAttribute {
+  readonly declaredIn: RawClass;
+}
+
+/** A model's relations while the classes and tables they name are still being read. */
+interface PendingEntry {
+  readonly entry: SchemaEntry;
+  readonly raw?: RawClass;
+  readonly file: string;
+  readonly relations: readonly { readonly relation: KeyedRelation; readonly links?: RelationshipLinks }[];
+  /** Keys declared in `__table_args__` or beside the columns of a Core table. */
+  readonly tableKeys: readonly SchemaReference[];
+  readonly uniqueKeys: readonly (readonly string[])[];
+  /** Attribute name to the column it is stored in. */
+  readonly columnOf: ReadonlyMap<string, string>;
+}
+
 interface Classification {
   readonly orm: PythonOrm;
   /** Flask-SQLAlchemy names a table after the class when none is declared. */
@@ -175,6 +240,8 @@ export function buildPythonModels(
   coreTables: readonly RawCoreTable[] = [],
   /** Files that mention SQLAlchemy; when given, only their classes may lean on the `Base` convention. */
   sqlalchemyFiles?: ReadonlySet<string>,
+  /** Whether a name means SQLAlchemy's `Mapped` in a file. */
+  isMappedAlias: MappedAliasLookup = () => false,
 ): PythonModelParse {
   const byName = new Map<string, RawClass[]>();
   for (const raw of scanned) byName.set(raw.className, [...(byName.get(raw.className) ?? []), raw]);
@@ -246,8 +313,8 @@ export function buildPythonModels(
     });
 
   /** Attributes a class ends up with: inherited from non-table bases, then its own. */
-  const collectAttributes = (raw: RawClass, visiting: ReadonlySet<RawClass>): readonly RawAttribute[] => {
-    const merged = new Map<string, RawAttribute>();
+  const collectAttributes = (raw: RawClass, visiting: ReadonlySet<RawClass>): readonly OwnedAttribute[] => {
+    const merged = new Map<string, OwnedAttribute>();
     for (const base of [...raw.bases].reverse()) {
       const parent = resolveBase(raw, base);
       if (parent === undefined || visiting.has(parent) || isTable(parent)) continue;
@@ -255,7 +322,7 @@ export function buildPythonModels(
         merged.set(attribute.name, attribute);
       }
     }
-    for (const attribute of raw.attributes) merged.set(attribute.name, attribute);
+    for (const attribute of raw.attributes) merged.set(attribute.name, { ...attribute, declaredIn: raw });
     return [...merged.values()];
   };
 
@@ -267,9 +334,10 @@ export function buildPythonModels(
     }
   }
 
-  const entries: SchemaEntry[] = [];
+  const pendingEntries: PendingEntry[] = [];
   const gaps: Gap[] = [];
   const classes: PythonModelClass[] = [];
+  const nullableThroughWrapper: string[] = [];
   const flaskDerived: string[] = [];
 
   for (const raw of scanned) {
@@ -307,14 +375,25 @@ export function buildPythonModels(
     }
 
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: PendingEntry['relations'][number][] = [];
+    const columnOf = new Map<string, string>();
+    const wrapped: string[] = [];
     const foreignKeyTargets: string[] = [];
     const pendingRelations: { field: string; targetClass: string }[] = [];
 
     for (const attribute of collectAttributes(raw, new Set())) {
-      const reading = readAttribute(kind.orm, attribute);
-      if (reading.field !== undefined) fields.push(reading.field);
-      if (reading.relation !== undefined) relations.push(reading.relation);
+      const reading = readAttribute(kind.orm, attribute, (name) => isMappedAlias(attribute.declaredIn.file, name));
+      if (reading.field !== undefined) {
+        fields.push(reading.field);
+        columnOf.set(attribute.name, reading.field.name);
+      }
+      if (reading.relation !== undefined) {
+        const { relation, links } = reading;
+        // Django's `'self'` is the model it is written on.
+        const own = relation.key?.target === 'self' ? { ...relation, key: { ...relation.key, target: raw.className } } : relation;
+        relations.push({ relation: own, ...(links === undefined ? {} : { links }) });
+      }
+      if (reading.nullableNotFromField === true) wrapped.push(attribute.name);
       if (reading.foreignKeyTarget !== undefined) foreignKeyTargets.push(reading.foreignKeyTarget);
       if (reading.pendingTargetClass !== undefined) {
         pendingRelations.push({ field: attribute.name, targetClass: reading.pendingTargetClass });
@@ -349,17 +428,25 @@ export function buildPythonModels(
     const resolved = raw.tableName ?? djangoDerived ?? conventional ?? raw.className;
     if (kind.flask && raw.tableName === undefined) flaskDerived.push(resolved);
 
-    entries.push({
-      id: `schema:table:${resolved}`,
-      source: { file: raw.file, line: raw.startLine },
-      extractionMethod: 'regex',
-      certainty: 'low',
-      name: resolved,
-      kind: 'table',
-      ...(resolved === raw.className ? {} : { modelName: raw.className }),
-      fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
-      indexes: [],
-      relations: [...relations].sort((a, b) => compareStrings(a.field, b.field)),
+    nullableThroughWrapper.push(...wrapped.map((name) => `${resolved}.${columnOf.get(name) ?? name}`));
+    pendingEntries.push({
+      raw,
+      file: raw.file,
+      relations,
+      columnOf,
+      ...tableConstraints(raw.tableArgs, columnOf, { file: raw.file, line: raw.startLine }),
+      entry: {
+        id: `schema:table:${resolved}`,
+        source: { file: raw.file, line: raw.startLine },
+        extractionMethod: 'regex',
+        certainty: 'low',
+        name: resolved,
+        kind: 'table',
+        ...(resolved === raw.className ? {} : { modelName: raw.className }),
+        fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
+        indexes: [],
+        relations: [],
+      },
     });
 
     classes.push({
@@ -378,18 +465,23 @@ export function buildPythonModels(
     const readings = core.columns.map((column) => readSqlAlchemyField(column));
     const fields = readings.flatMap((reading) => (reading.field === undefined ? [] : [reading.field]));
     if (fields.length === 0) continue;
-    entries.push({
-      id: `schema:table:${core.tableName}`,
-      source: { file: core.file, line: core.startLine },
-      extractionMethod: 'regex',
-      certainty: 'low',
-      name: core.tableName,
-      kind: 'table',
-      fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
-      indexes: [],
-      relations: readings
-        .flatMap((reading) => (reading.relation === undefined ? [] : [reading.relation]))
-        .sort((a, b) => compareStrings(a.field, b.field)),
+    const columnOf = new Map(fields.map((field) => [field.name, field.name]));
+    pendingEntries.push({
+      file: core.file,
+      relations: readings.flatMap((reading) => (reading.relation === undefined ? [] : [{ relation: reading.relation }])),
+      columnOf,
+      ...tableConstraints(core.body, columnOf, { file: core.file, line: core.startLine }),
+      entry: {
+        id: `schema:table:${core.tableName}`,
+        source: { file: core.file, line: core.startLine },
+        extractionMethod: 'regex',
+        certainty: 'low',
+        name: core.tableName,
+        kind: 'table',
+        fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
+        indexes: [],
+        relations: [],
+      },
     });
   }
 
@@ -404,7 +496,138 @@ export function buildPythonModels(
     });
   }
 
-  return { entries: resolveRelationshipCardinality(entries, classes), gaps, classes };
+  if (nullableThroughWrapper.length > 0) {
+    gaps.push({
+      extractor: 'schema',
+      kind: 'sqlalchemy-nullability-through-wrapper',
+      message:
+        `${nullableThroughWrapper.length} foreign-key column(s) are annotated with a wrapper type rather than SQLAlchemy's ` +
+        "own Mapped[...]. Their row in the column table shows SQLAlchemy's default for a column with no annotation " +
+        '(nullable); their relationship shows what the wrapper says where it was found to be an alias of Mapped, and ' +
+        'unknown where it was not.',
+      certainty: 'low',
+      affects: [...nullableThroughWrapper].sort(compareStrings),
+    });
+  }
+
+  return { entries: resolveRelationshipCardinality(linkRelations(pendingEntries, coreTables), classes), gaps, classes };
+}
+
+/** Constraints written beside the columns, with attribute names turned into column names. */
+function tableConstraints(
+  text: string | undefined,
+  columnOf: ReadonlyMap<string, string>,
+  source: { readonly file: string; readonly line: number },
+): Pick<PendingEntry, 'tableKeys' | 'uniqueKeys'> {
+  if (text === undefined) return { tableKeys: [], uniqueKeys: [] };
+  const constraints = readTableConstraints(text);
+  const named = (columns: readonly string[]): string[] => columns.map((column) => columnOf.get(column) ?? column);
+  const primaryKey = new Set(named(constraints.primaryKey));
+  return {
+    uniqueKeys: constraints.uniqueKeys.map(named),
+    tableKeys: constraints.foreignKeys.map((key) => {
+      const columns = named(key.columns);
+      return {
+        field: columns.join(', '),
+        target: key.table,
+        kind: 'foreign-key' as const,
+        columns,
+        ...(key.targetColumns.length === 0 ? {} : { targetColumns: key.targetColumns }),
+        ...(columns.every((column) => primaryKey.has(column)) ? { nullable: false } : {}),
+        ...(key.name === undefined ? {} : { constraint: key.name }),
+        source,
+      };
+    }),
+  };
+}
+
+/** Resolve the classes, tables and columns that relationships name, now that all are read. */
+function linkRelations(pending: readonly PendingEntry[], coreTables: readonly RawCoreTable[]): readonly SchemaEntry[] {
+  const byClass = new Map<string, PendingEntry[]>();
+  for (const item of pending) {
+    if (item.raw !== undefined) byClass.set(item.raw.className, [...(byClass.get(item.raw.className) ?? []), item]);
+  }
+  const byVariable = new Map<string, RawCoreTable[]>();
+  for (const core of coreTables) {
+    if (core.variable !== undefined) byVariable.set(core.variable, [...(byVariable.get(core.variable) ?? []), core]);
+  }
+  /** The one candidate, preferring the file that names it; a name shared by several others is not guessed at. */
+  const pick = <T extends { readonly file: string }>(candidates: readonly T[] | undefined, file: string): T | undefined => {
+    const local = candidates?.filter((candidate) => candidate.file === file) ?? [];
+    return local.length === 1 ? local[0] : candidates?.length === 1 ? candidates[0] : undefined;
+  };
+
+  /** `secondary=user_groups`, `secondary="user_groups"`, `secondary=UserGroup.__table__`, `link_model=UserGroup`. */
+  const throughTable = (text: string, file: string): string | undefined => {
+    const literal = /^["']([\w.]+)["']$/.exec(text)?.[1];
+    if (literal !== undefined) {
+      const name = literal.split('.').pop() as string;
+      return pick(byVariable.get(name), file)?.tableName ?? name;
+    }
+    const segments = /^[A-Za-z_][\w.]*$/.test(text) ? text.split('.').filter((segment) => !segment.startsWith('__')) : [];
+    const name = segments.pop();
+    if (name === undefined) return undefined;
+    return pick(byVariable.get(name), file)?.tableName ?? pick(byClass.get(name), file)?.entry.name;
+  };
+
+  const keyColumns = (item: PendingEntry): ReadonlySet<string> =>
+    new Set([...item.relations.map(({ relation }) => relation.key), ...item.tableKeys]
+      .flatMap((key) => (key?.kind === 'foreign-key' ? (key.columns ?? []) : [])));
+
+  const link = (item: PendingEntry, relation: KeyedRelation, links: RelationshipLinks | undefined): KeyedRelation => {
+    if (links === undefined || relation.key === undefined) return relation;
+    if (links.secondary !== undefined) {
+      const through = throughTable(links.secondary, item.file);
+      return { ...relation, key: { ...relation.key, keySide: 'join-table', ...(through === undefined ? {} : { through }) } };
+    }
+
+    const target = pick(byClass.get(relation.targetModel), item.file);
+    /** The columns the references name on one model, when every one of them is on it. */
+    const columnsOn = (refs: readonly NameRef[], side: PendingEntry | undefined): readonly string[] | undefined => {
+      if (side === undefined || refs.length === 0) return undefined;
+      const columns = refs.map((ref) => {
+        const named = ref.owner === undefined ? side === item : ref.owner === side.raw?.className || ref.owner === side.entry.name;
+        return named ? side.columnOf.get(ref.name) : undefined;
+      });
+      return columns.every((column) => column !== undefined) ? (columns as string[]) : undefined;
+    };
+    const bind = (columns: readonly string[], keySide: 'source' | 'target'): KeyedRelation => ({
+      ...relation,
+      key: {
+        ...(relation.key as NonNullable<KeyedRelation['key']>),
+        columns,
+        // Both ends of a self-reference are this table; which end this is follows from what it holds.
+        keySide: item === target ? (relation.key?.collection === false ? 'source' : 'target') : keySide,
+      },
+    });
+    const own = columnsOn(links.foreignKeys, item);
+    if (own !== undefined) return bind(own, 'source');
+    const theirs = columnsOn(links.foreignKeys, target);
+    if (theirs !== undefined) return bind(theirs, 'target');
+
+    // `primaryjoin="User.id == Order.created_by"` names the key column when
+    // exactly one of the columns it compares is a foreign key.
+    const joined = ([[item, 'source'], [target, 'target']] as const).flatMap(([side, keySide]) => {
+      if (side === undefined || (keySide === 'target' && side === item)) return [];
+      const keys = keyColumns(side);
+      return links.primaryJoin.flatMap((ref) => {
+        const column = columnsOn([ref], side)?.[0];
+        return column !== undefined && keys.has(column) ? [{ column, keySide }] : [];
+      });
+    });
+    return joined.length === 1 ? bind([(joined[0] as { column: string }).column], (joined[0] as { keySide: 'source' | 'target' }).keySide) : relation;
+  };
+
+  return pending.map((item) => {
+    const linked = relationsOf(item.relations.map(({ relation, links }) => link(item, relation, links)));
+    const references = [...(linked.references ?? []), ...item.tableKeys];
+    return {
+      ...item.entry,
+      relations: linked.relations,
+      ...(references.length === 0 ? {} : { references }),
+      ...(item.uniqueKeys.length === 0 ? {} : { uniqueKeys: item.uniqueKeys }),
+    };
+  });
 }
 
 /** A base that settles the ORM on its own, without looking at other classes. */
@@ -423,10 +646,10 @@ function classifyRootBase(base: string, raw: RawClass): Classification | null {
   return null;
 }
 
-function readAttribute(orm: PythonOrm, attribute: RawAttribute): FieldReading {
+function readAttribute(orm: PythonOrm, attribute: RawAttribute, isMappedAlias: (name: string) => boolean): FieldReading {
   if (orm === 'django') return readDjangoField(attribute);
   if (orm === 'sqlmodel') return readSqlModelField(attribute);
-  return readSqlAlchemyField(attribute);
+  return readSqlAlchemyField(attribute, isMappedAlias);
 }
 
 /** What Django inheritance leaves undocumented on a concrete model. */
@@ -474,7 +697,7 @@ function djangoInheritanceGaps(
  * The module path (`users/api/serializers_/mixins`) a base is imported from in
  * its class's file, or undefined when the file does not import it.
  */
-function importedModule(from: RawClass, base: string): string | undefined {
+function importedModule(from: { readonly file: string; readonly imports?: ReadonlyMap<string, string> | undefined }, base: string): string | undefined {
   const [head, ...rest] = base.split('.');
   const specifier = head === undefined ? undefined : from.imports?.get(head);
   if (specifier === undefined) return undefined;
@@ -504,6 +727,12 @@ function moduleCouldDefine(module: string, file: string): boolean {
   }
   if (module === '') return true;
   return own.endsWith(`/${module}`) || own.includes(`/${module}/`);
+}
+
+/** Whether `file` is the module itself, not one inside its package. */
+function definesModule(module: string, file: string): boolean {
+  const own = `/${file.replace(/(?:\/__init__)?\.py$/, '')}`;
+  return module.startsWith('/') ? own === module : module !== '' && own.endsWith(`/${module}`);
 }
 
 function lastSegment(dotted: string): string {

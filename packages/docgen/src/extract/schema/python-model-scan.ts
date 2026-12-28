@@ -1,5 +1,9 @@
-import type { SchemaField, SchemaRelation } from '../../types/entries.js';
+import type { SourceRef } from '../../types/core.js';
+import type { SchemaField } from '../../types/entries.js';
 import { readPythonImports, stripPythonComments } from '../endpoints/python.js';
+import { foreignKeyTarget, keywordArgument, readRelationshipArguments, splitArguments, stringLiteral } from './python-relations.js';
+import type { RelationshipLinks } from './python-relations.js';
+import type { KeyedRelation } from './types.js';
 
 /**
  * The first of two passes over Python model files.
@@ -17,6 +21,7 @@ export interface RawAttribute {
   readonly annotation?: string;
   /** Text after the equals sign, joined across lines. */
   readonly expression?: string;
+  readonly source?: SourceRef;
 }
 
 export interface RawClass {
@@ -33,6 +38,8 @@ export interface RawClass {
   readonly appLabel?: string;
   /** Django `abstract = True` / `proxy = True`, or SQLAlchemy `__abstract__ = True`. */
   readonly createsNoTable: boolean;
+  /** The value of `__table_args__`, where composite keys and constraints are declared. */
+  readonly tableArgs?: string;
   /** The file's imports, name to module: which `OwnerMixin` a base means. */
   readonly imports?: ReadonlyMap<string, string>;
 }
@@ -86,6 +93,7 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
     const attributes: RawAttribute[] = [];
     let tableName: string | undefined;
     let appLabel: string | undefined;
+    let tableArgs: string | undefined;
     let createsNoTable = false;
     let bodyIndent: number | undefined;
 
@@ -130,6 +138,7 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
       // A declaration can span lines; gather until brackets balance.
       let statement = line;
       let cursor = index;
+      const source = { file, line: index + 1 };
       while (unbalanced(statement) && cursor + 1 < lines.length) {
         cursor += 1;
         statement += ` ${(lines[cursor] as string).trim()}`;
@@ -141,6 +150,7 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
       const name = match[1] as string;
       const annotation = match[2]?.trim();
       const expression = match[3]?.trim();
+      if (name === '__table_args__') tableArgs = expression;
       if (name.startsWith('__')) continue;
       if (annotation === undefined && expression === undefined) continue;
 
@@ -148,6 +158,7 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
         name,
         ...(annotation === undefined || annotation === '' ? {} : { annotation }),
         ...(expression === undefined ? {} : { expression }),
+        source,
       });
     }
 
@@ -163,6 +174,7 @@ export function scanPythonClasses(file: string, rawContents: string): readonly R
       attributes,
       ...(tableName === undefined ? {} : { tableName }),
       ...(appLabel === undefined ? {} : { appLabel }),
+      ...(tableArgs === undefined ? {} : { tableArgs }),
       createsNoTable,
       ...(imports.size === 0 ? {} : { imports }),
     });
@@ -234,7 +246,14 @@ function unbalanced(expression: string): boolean {
 /** What reading one attribute contributes to a model. */
 export interface FieldReading {
   readonly field?: SchemaField;
-  readonly relation?: SchemaRelation;
+  readonly relation?: KeyedRelation;
+  /** What a `relationship()` names that only other classes can resolve. */
+  readonly links?: RelationshipLinks;
+  /**
+   * The column's nullability is known through an alias of `Mapped`, or not at
+   * all, while `field.nullable` holds SQLAlchemy's default.
+   */
+  readonly nullableNotFromField?: boolean;
   /** Table or class name this attribute holds a foreign key to. */
   readonly foreignKeyTarget?: string;
   /** A `relationship()` whose direction needs the other class to decide. */
@@ -272,6 +291,18 @@ export function readDjangoField(attribute: RawAttribute): FieldReading {
     return { field };
   }
   const target = /^\s*["']?([A-Za-z_][A-Za-z0-9_.]*)["']?/.exec(args)?.[1];
+  const parts = splitArguments(args);
+  const written = keywordArgument(parts, 'to') ?? parts[0];
+  // `'shop.Order'` names the app; the model is the last part.
+  const model = /^["']?(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)["']?$/.exec(written ?? '')?.[1];
+  const relatedName = stringLiteral(keywordArgument(parts, 'related_name'));
+  const through = /([A-Za-z_]\w*)["']?$/.exec(keywordArgument(parts, 'through') ?? '')?.[1];
+  const shared = {
+    ...(model === undefined ? {} : { target: model }),
+    // `+` asks for no inverse; `%(class)s` is a different name on every subclass.
+    ...(relatedName !== undefined && /^\w+$/.test(relatedName) ? { impliedInverse: relatedName } : {}),
+    ...(attribute.source === undefined ? {} : { source: attribute.source }),
+  };
   return {
     // A many-to-many lives in a join table; the model's own table has no such column.
     ...(type === 'ManyToManyField' ? {} : { field }),
@@ -284,6 +315,10 @@ export function readDjangoField(attribute: RawAttribute): FieldReading {
           : type === 'OneToOneField'
             ? 'one-to-one'
             : 'many-to-one',
+      key:
+        type === 'ManyToManyField'
+          ? { ...shared, kind: 'navigation', collection: true, keySide: 'join-table', ...(through === undefined ? {} : { through }) }
+          : { ...shared, kind: 'foreign-key', columns: [attribute.name], ...(type === 'OneToOneField' ? { unique: true } : {}) },
     },
   };
 }
@@ -302,8 +337,16 @@ const SQLALCHEMY_RELATIONSHIP =
   /^(?:[A-Za-z_]\w*\.)*relationship\s*\(\s*(?:["']([A-Za-z_][A-Za-z0-9_]*)["']|(?!lambda\b)([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_]|\s*=))?([\s\S]*)$/;
 const MAPPED = /^(?:[A-Za-z_]\w*\.)*(Mapped|WriteOnlyMapped|DynamicMapped)\[([\s\S]*)\]$/;
 const FOREIGN_KEY = /ForeignKey\s*\(\s*(?:["']([^"'.]+)|([A-Za-z_]\w*)\.)/;
+/** The whole reference: `ForeignKey("auth.users.id")`, `ForeignKey(User.id)`. */
+const FOREIGN_KEY_REFERENCE = /ForeignKey\s*\(\s*["']?([A-Za-z_][\w.]*)/;
+/** An annotation such as `FilterableColumn[UUID | None]`. */
+const WRAPPED = /^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)\[([\s\S]*)\]$/;
 
-export function readSqlAlchemyField(attribute: RawAttribute): FieldReading {
+export function readSqlAlchemyField(
+  attribute: RawAttribute,
+  /** Whether a name in this attribute's file is another name for `Mapped`. */
+  isMappedAlias: (name: string) => boolean = () => false,
+): FieldReading {
   const expression = attribute.expression ?? '';
   const mapped = MAPPED.exec(attribute.annotation ?? '');
   const annotated = mapped === null ? undefined : describeAnnotation(mapped[2] as string);
@@ -324,10 +367,22 @@ export function readSqlAlchemyField(attribute: RawAttribute): FieldReading {
 
     // `full = Column('full_name', String)`: the string is the column's real name.
     const explicitName = /^\s*["']([A-Za-z_]\w*)["']/.exec(args)?.[1];
+    const columnName = explicitName ?? attribute.name;
+
+    // `created: Tracked[datetime] = mapped_column(...)`: what `Tracked` is
+    // decides whether the annotation makes the column NOT NULL.
+    const wrapped = mapped !== null || isPrimaryKey || /\bnullable\s*=/.test(args) ? null : WRAPPED.exec(attribute.annotation ?? '');
+    const keyNullable =
+      wrapped === null
+        ? undefined
+        : isMappedAlias(wrapped[1] as string)
+          ? describeAnnotation(wrapped[2] as string).optional
+          : ('unknown' as const);
+    const reference = foreignKeyTarget(FOREIGN_KEY_REFERENCE.exec(args)?.[1] ?? '');
 
     return {
       field: {
-        name: explicitName ?? attribute.name,
+        name: columnName,
         type: positionalColumnType(args) ?? annotated?.type ?? 'unknown',
         nullable,
         ...(isPrimaryKey ? { isPrimaryKey: true } : {}),
@@ -336,7 +391,20 @@ export function readSqlAlchemyField(attribute: RawAttribute): FieldReading {
       ...(target === undefined
         ? {}
         : {
-            relation: { field: attribute.name, targetModel: target, cardinality: 'many-to-one' as const },
+            relation: {
+              field: attribute.name,
+              targetModel: target,
+              cardinality: 'many-to-one' as const,
+              key: {
+                kind: 'foreign-key',
+                columns: [columnName],
+                ...(reference === undefined || reference.table === target ? {} : { target: reference.table }),
+                ...(reference?.column === undefined ? {} : { targetColumns: [reference.column] }),
+                ...(keyNullable === undefined || keyNullable === nullable ? {} : { nullable: keyNullable }),
+                ...(attribute.source === undefined ? {} : { source: attribute.source }),
+              },
+            },
+            ...(keyNullable === undefined || keyNullable === nullable ? {} : { nullableNotFromField: true }),
             foreignKeyTarget: target,
           }),
     };
@@ -348,30 +416,35 @@ export function readSqlAlchemyField(attribute: RawAttribute): FieldReading {
   const targetClass = relationship[1] ?? relationship[2] ?? annotated?.identifier;
   if (targetClass === undefined) return NOTHING;
   const args = relationship[3] ?? '';
+  const stated = readRelationshipArguments(args);
+  const collection =
+    stated.uselist ?? (mapped === null ? (stated.key.keySide === undefined ? undefined : false) : mapped[1] !== 'Mapped' || annotated?.collection === true);
+  const reading = (cardinality: KeyedRelation['cardinality']): Pick<FieldReading, 'relation' | 'links'> => ({
+    relation: {
+      field: attribute.name,
+      targetModel: targetClass,
+      ...(cardinality === undefined ? {} : { cardinality }),
+      key: {
+        kind: 'navigation',
+        ...stated.key,
+        ...(collection === undefined ? {} : { collection }),
+        // Only a typed scalar says whether the related row can be missing.
+        ...(mapped === null || collection !== false ? {} : { optional: describeAnnotation((mapped[2] as string).replace(/["']/g, '')).optional }),
+        ...(attribute.source === undefined ? {} : { source: attribute.source }),
+      },
+    },
+    links: stated.links,
+  });
 
   // An association table and an explicit scalar are stated outright.
-  if (/\bsecondary\s*=/.test(args)) {
-    return { relation: { field: attribute.name, targetModel: targetClass, cardinality: 'many-to-many' } };
-  }
-  if (/\buselist\s*=\s*False\b/.test(args)) {
-    return { relation: { field: attribute.name, targetModel: targetClass, cardinality: 'one-to-one' } };
-  }
+  if (/\bsecondary\s*=/.test(args)) return reading('many-to-many');
+  if (/\buselist\s*=\s*False\b/.test(args)) return reading('one-to-one');
   // A typed annotation states the direction: a collection is the one side.
   if (mapped !== null && annotated !== undefined) {
-    const many = mapped[1] !== 'Mapped' || annotated.collection;
-    return {
-      relation: {
-        field: attribute.name,
-        targetModel: targetClass,
-        cardinality: many ? 'one-to-many' : 'many-to-one',
-      },
-    };
+    return reading(mapped[1] !== 'Mapped' || annotated.collection ? 'one-to-many' : 'many-to-one');
   }
   // Anything else needs the other class, so it is left for the cross-file pass.
-  return {
-    relation: { field: attribute.name, targetModel: targetClass },
-    pendingTargetClass: targetClass,
-  };
+  return { ...reading(undefined), pendingTargetClass: targetClass };
 }
 
 /** The column type when it is passed positionally: `Column("name", sa.String(64))`. */
@@ -383,7 +456,7 @@ function positionalColumnType(args: string): string | undefined {
   return name === 'ForeignKey' ? undefined : name;
 }
 
-const SQLMODEL_RELATIONSHIP = /^(?:[A-Za-z_]\w*\.)*Relationship\s*\(/;
+const SQLMODEL_RELATIONSHIP = /^(?:[A-Za-z_]\w*\.)*Relationship\s*\(([\s\S]*)$/;
 const SQLMODEL_FIELD = /^(?:[A-Za-z_]\w*\.)*Field\s*\(([\s\S]*)$/;
 
 /**
@@ -397,13 +470,24 @@ export function readSqlModelField(attribute: RawAttribute): FieldReading {
   const annotated = describeAnnotation(attribute.annotation);
   const expression = attribute.expression ?? '';
 
-  if (SQLMODEL_RELATIONSHIP.test(expression)) {
+  const relationship = SQLMODEL_RELATIONSHIP.exec(expression);
+  if (relationship !== null) {
     if (annotated.identifier === undefined) return NOTHING;
+    const stated = readRelationshipArguments(relationship[1] as string);
+    const collection = stated.uselist ?? annotated.collection;
     return {
+      links: stated.links,
       relation: {
         field: attribute.name,
         targetModel: annotated.identifier,
         cardinality: annotated.collection ? 'one-to-many' : 'many-to-one',
+        key: {
+          kind: 'navigation',
+          ...stated.key,
+          collection,
+          ...(collection ? {} : { optional: describeAnnotation(attribute.annotation.replace(/["']/g, '')).optional }),
+          ...(attribute.source === undefined ? {} : { source: attribute.source }),
+        },
       },
     };
   }
@@ -411,6 +495,7 @@ export function readSqlModelField(attribute: RawAttribute): FieldReading {
   const args = SQLMODEL_FIELD.exec(expression)?.[1] ?? '';
   const isPrimaryKey = /\bprimary_key\s*=\s*True\b/.test(args);
   const foreignKey = /\bforeign_key\s*=\s*["']([^"'.]+)/.exec(args)?.[1];
+  const reference = foreignKeyTarget(/\bforeign_key\s*=\s*["']([^"']+)/.exec(args)?.[1] ?? '');
   const nullable = /\bnullable\s*=\s*False\b/.test(args) || isPrimaryKey
     ? false
     : /\bnullable\s*=\s*True\b/.test(args) || annotated.optional;
@@ -426,7 +511,18 @@ export function readSqlModelField(attribute: RawAttribute): FieldReading {
     ...(foreignKey === undefined
       ? {}
       : {
-          relation: { field: attribute.name, targetModel: foreignKey, cardinality: 'many-to-one' as const },
+          relation: {
+            field: attribute.name,
+            targetModel: foreignKey,
+            cardinality: 'many-to-one' as const,
+            key: {
+              kind: 'foreign-key',
+              columns: [attribute.name],
+              ...(reference === undefined || reference.table === foreignKey ? {} : { target: reference.table }),
+              ...(reference?.column === undefined ? {} : { targetColumns: [reference.column] }),
+              ...(attribute.source === undefined ? {} : { source: attribute.source }),
+            },
+          },
           foreignKeyTarget: foreignKey,
         }),
   };
@@ -470,6 +566,16 @@ function describeAnnotation(raw: string): AnnotationShape {
   };
 }
 
+/** `Tracked = Mapped`, at any indentation: usually under `if TYPE_CHECKING:`. */
+const MAPPED_ALIAS = /^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(?:[A-Za-z_]\w*\.)*Mapped[ \t]*$/gm;
+
+/** Names a file declares to mean SQLAlchemy's `Mapped`. */
+export function scanMappedAliases(rawContents: string): readonly string[] {
+  if (!rawContents.includes('Mapped')) return [];
+  const contents = stripPythonComments(rawContents.replace(/\r\n/g, '\n'));
+  return [...contents.matchAll(MAPPED_ALIAS)].map((match) => match[1] as string);
+}
+
 // ── SQLAlchemy Core tables ───────────────────────────────────────────────────
 
 export interface RawCoreTable {
@@ -478,9 +584,13 @@ export interface RawCoreTable {
   readonly startLine: number;
   /** One attribute per `Column('name', ...)`, shaped so the ORM column reader applies. */
   readonly columns: readonly RawAttribute[];
+  /** The variable it is assigned to, which `secondary=` usually names. */
+  readonly variable?: string;
+  /** Everything passed to `Table(...)`, for the constraints among it. */
+  readonly body?: string;
 }
 
-const CORE_TABLE = /^[ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*(?:[A-Za-z_]\w*\.)*Table[ \t]*\(\s*["']([A-Za-z_]\w*)["']/gm;
+const CORE_TABLE = /^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(?:[A-Za-z_]\w*\.)*Table[ \t]*\(\s*["']([A-Za-z_]\w*)["']/gm;
 const CORE_COLUMN = /(?:[A-Za-z_]\w*\.)*Column\s*\(\s*["']([A-Za-z_]\w*)["']\s*,?/g;
 
 /**
@@ -501,6 +611,8 @@ export function scanCoreTables(file: string, rawContents: string): readonly RawC
     const body = balancedBody(contents, open);
     if (body === undefined) continue;
 
+    const startLine = contents.slice(0, match.index).split('\n').length;
+    const bodyLine = startLine + contents.slice(match.index, open).split('\n').length - 1;
     const columns: RawAttribute[] = [];
     CORE_COLUMN.lastIndex = 0;
     let column: RegExpExecArray | null;
@@ -510,13 +622,16 @@ export function scanCoreTables(file: string, rawContents: string): readonly RawC
       const call = balancedBody(body, callOpen);
       if (call === undefined) continue;
       const rest = body.slice(argsStart, callOpen + 1 + call.length);
-      columns.push({ name: column[1] as string, expression: `Column(${rest})` });
+      const line = bodyLine + body.slice(0, column.index).split('\n').length - 1;
+      columns.push({ name: column[1] as string, expression: `Column(${rest})`, source: { file, line } });
     }
 
     tables.push({
       file,
-      tableName: match[1] as string,
-      startLine: contents.slice(0, match.index).split('\n').length,
+      variable: match[1] as string,
+      body,
+      tableName: match[2] as string,
+      startLine,
       columns,
     });
   }
