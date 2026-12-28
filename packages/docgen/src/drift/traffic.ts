@@ -104,21 +104,73 @@ export function normaliseObservedPath(raw: string): string {
   return redactSecrets(joined, { mode: 'prose' }).text;
 }
 
-/** A declared route as a matcher: `:id`, `{id}`, `<int:pk>` and `*` match any one segment; a catch-all matches the rest. */
+/**
+ * A declared route as a matcher: `:id`, `{id}`, `<int:pk>` and `*` match any
+ * one segment; a catch-all matches the rest. `{ref...}` takes slashes too but
+ * may be followed by more of the path (`/commits/{ref...}/status`), so what is
+ * tracked is every number of observed segments the route so far can cover.
+ */
 function matcher(routePath: string): (path: string) => boolean {
-  const segments = routePath.split('/').filter((segment) => segment !== '');
+  const segments = routeSegments(routePath);
   return (path: string) => {
     const parts = path.split('/').filter((part) => part !== '');
+    let covered: ReadonlySet<number> = new Set([0]);
     for (let index = 0; index < segments.length; index += 1) {
       const pattern = segments[index] as string;
-      if (/^\*|^\[\.\.\.|^:\w+\*$|\{\w+:path\}|<path:\w+>|\*\w*$/.test(pattern)) return parts.length >= index;
-      const part = parts[index];
-      if (part === undefined) return /^:\w+\?$/.test(pattern) && index === segments.length - 1;
-      if (/^:\w+\??$|^\{[^}]+\}$|^<[^>]+>$|^\[[^\]]+\]$/.test(pattern)) continue;
-      if (pattern !== part) return false;
+      if (/^\*|^\[\.\.\.|^:\w+\*$|\{\w+:path\}|<path:\w+>|\*\w*$/.test(pattern)) return covered.size > 0;
+      if (/^:\w+\?$/.test(pattern) && index === segments.length - 1 && covered.has(parts.length)) return true;
+      const next = new Set<number>();
+      const spanning = spanOf(pattern);
+      if (spanning !== undefined) {
+        const from = Math.min(...covered);
+        for (let end = from; end <= parts.length; end += 1) {
+          if (spanning.after === '' ? end >= from + spanning.least : end > from && (parts[end - 1] as string).endsWith(spanning.after)) next.add(end);
+        }
+      } else {
+        for (const at of covered) if (at < parts.length && segmentMatches(pattern, parts[at] as string)) next.add(at + 1);
+      }
+      if (next.size === 0) return false;
+      covered = next;
     }
-    return parts.length === segments.length;
+    return covered.has(parts.length);
   };
+}
+
+/** The segments of a declared path; a slash inside `{name:expr}` belongs to the expression. */
+function routeSegments(routePath: string): string[] {
+  const segments: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of routePath) {
+    if (char === '{') depth += 1;
+    else if (char === '}' && depth > 0) depth -= 1;
+    if (char === '/' && depth === 0) {
+      segments.push(current);
+      current = '';
+    } else current += char;
+  }
+  return [...segments, current].filter((segment) => segment !== '');
+}
+
+/** A parameter that may cover several segments: `{ref...}` (none or more, with what follows it in the segment) or `{id:(@x/)?y}` (one or more). */
+function spanOf(segment: string): { readonly after: string; readonly least: number } | undefined {
+  const rest = /^\{\w[\w-]*\.\.\.\}([^{}]*)$/.exec(segment);
+  if (rest !== null) return { after: rest[1] as string, least: 0 };
+  return /^\{\w[\w-]*:/.test(segment) && segment.endsWith('}') && segment.includes('/') ? { after: '', least: 1 } : undefined;
+}
+
+function segmentMatches(pattern: string, part: string): boolean {
+  if (pattern === part || /^:\w+\??$|^\{[^}]+\}$|^<[^>]+>$|^\[[^\]]+\]$/.test(pattern)) return true;
+  // `{version}.zip`, `{name}_{version}.deb`: the text around the parameters, in order.
+  const text = pattern.split(/\{\w[^{}]*\}/);
+  if (text.length < 2 || text.some((piece) => /[{}]/.test(piece))) return false;
+  let at = 0;
+  for (const [index, piece] of text.entries()) {
+    const found = index === 0 ? (part.startsWith(piece) ? 0 : -1) : index === text.length - 1 ? (part.endsWith(piece) && part.length - piece.length > at ? part.length - piece.length : -1) : part.indexOf(piece, at + 1);
+    if (found < 0) return false;
+    at = found + piece.length;
+  }
+  return true;
 }
 
 /**
@@ -150,7 +202,7 @@ function requestMethodMatches(declared: string, observed: string): boolean {
  * segments of its pattern, where `*` is one segment and `**` the rest.
  */
 function expandTemplate(routePath: string): string {
-  return routePath.replace(/\{([^}=]+)=([^}]*)\}/g, (_match, _name: string, pattern: string) =>
+  return routePath.replace(/\{([^}=:]+)=([^}]*)\}/g, (_match, _name: string, pattern: string) =>
     pattern.split('/').map((segment) => (segment === '**' ? '*' : segment === '*' ? '{_}' : segment)).join('/'));
 }
 
