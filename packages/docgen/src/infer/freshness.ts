@@ -104,6 +104,28 @@ export function entriesBySurface(run: RunResult, surfaces: readonly Pick<Surface
   ]));
 }
 
+/** Where the functions and constants an endpoint or job uses are written, nearest first. */
+export async function codeUsedBy(logic: RunLogic, keys: readonly string[]): Promise<readonly { readonly file: string; readonly startLine: number; readonly endLine: number }[]> {
+  const { evidence, project } = logic;
+  const shared = sharedUnits(evidence);
+  const seen = new Set<UnitKey>();
+  let frontier: readonly UnitKey[] = [...new Set(keys.flatMap((key) => evidence.entries[key] ?? []))].sort(compareStrings);
+  const found: { file: string; startLine: number; endLine: number }[] = [];
+  for (let depth = 0; depth <= 3 && frontier.length > 0; depth += 1) {
+    const next = new Set<UnitKey>();
+    for (const key of frontier) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const unit = await project.unit(key);
+      // A class is reached through the members that are used.
+      if (unit !== undefined && unit.unit.kind !== 'class') found.push({ file: unit.file, startLine: unit.unit.startLine, endLine: unit.unit.endLine });
+      for (const dep of evidence.units[key]?.deps ?? []) if (!seen.has(dep) && (depth === 0 || !shared.has(dep))) next.add(dep);
+    }
+    frontier = [...next].sort(compareStrings);
+  }
+  return found;
+}
+
 /** One digest per entry over the units that serve it and what they call directly. */
 export function entryDigests(evidence: BehaviourEvidence, keys: readonly string[]): Readonly<Record<string, string>> {
   const shared = sharedUnits(evidence);

@@ -245,13 +245,15 @@ export async function findDrift(
   return drift.sort((a, b) => compareStrings(a.file, b.file) || compareStrings(a.kind, b.kind));
 }
 
-/** A page without the line numbers of its source links, and without the fingerprint that covers them. */
+/** A page without the line numbers of its source references, and without the fingerprint that covers them. */
 function withoutLines(contents: string): string {
   return normalise(contents)
     .replace(/^evidence_fingerprint: .*$/m, '')
     .replace(/#L\d+\)/g, '#L)')
     .replace(/:\d+(?=\]\([^)\s]*#L\))/g, ':')
-    .replace(/\[L\d+\](?=\([^)\s]*#L\))/g, '[L]');
+    .replace(/\[L\d+\](?=\([^)\s]*#L\))/g, '[L]')
+    // Written out in a sentence: "it answers 403 (auth.py:12)".
+    .replace(/(\.(?:py|[cm]?[jt]sx?|java|kts?|go|rb|php|cs|prisma|sql|graphqls?|proto|ya?ml)):\d+\b/g, '$1:');
 }
 
 /** Only explicitly marked generated files are eligible for orphan deletion. */

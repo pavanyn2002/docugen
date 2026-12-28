@@ -29,6 +29,7 @@ export function renderSchemaPage(args: {
     ['mikro-orm', 'drizzle', 'knex', 'gorm', 'medusa'].includes(id),
   );
 
+  const anchorOf = anchorsOf(result.entries);
   if (result.entries.some((entry) => entry.certainty === 'low')) {
     body += note([
       'Entries marked `~heuristic` were read with pattern matching rather than a real parser.',
@@ -40,7 +41,7 @@ export function renderSchemaPage(args: {
     `Tables and collections (${result.entries.length})`,
     table(
       [
-        { header: 'Name', render: (entry: SchemaEntry) => `[${entry.name}](#${anchorFor(entry)})` },
+        { header: 'Name', render: (entry: SchemaEntry) => `[${entry.name}](#${anchorOf(entry)})` },
         ...(result.entries.some((entry) => entry.workspace !== undefined)
           ? [{ header: 'Workspace', render: (entry: SchemaEntry) => code(workspaceLabel(entry.workspace ?? '')) }]
           : []),
@@ -116,12 +117,29 @@ export function renderSchemaPage(args: {
       )}`;
     }
 
-    body += `<a id="${anchorFor(entry)}"></a>\n\n`;
+    body += `<a id="${anchorOf(entry)}"></a>\n\n`;
     body += section(entry.name, detail, 3);
   }
 
   body += renderGaps(result.gaps, outDir);
   return body;
+}
+
+/**
+ * Anchors for a page. They do not contain the line, so a link to a table keeps
+ * working when code above it changes; tables that share a file and a name are
+ * numbered in page order.
+ */
+function anchorsOf(entries: readonly SchemaEntry[]): (entry: SchemaEntry) => string {
+  const seen = new Map<string, number>();
+  const anchors = new Map<SchemaEntry, string>();
+  for (const entry of entries) {
+    const anchor = anchorFor(entry);
+    const count = (seen.get(anchor) ?? 0) + 1;
+    seen.set(anchor, count);
+    anchors.set(entry, count === 1 ? anchor : `${anchor}-${count}`);
+  }
+  return (entry) => anchors.get(entry) ?? anchorFor(entry);
 }
 
 /** GitHub's heading anchor rules, for the in-page links above. */
@@ -132,7 +150,7 @@ export function anchorFor(entry: SchemaEntry): string {
     .trim()
     .replace(/\s+/g, '-');
   const discriminator = createHash('sha256')
-    .update(`${entry.workspace ?? ''}\u0000${entry.source.file}\u0000${entry.source.line ?? 0}\u0000${entry.name}`)
+    .update(`${entry.workspace ?? ''}\u0000${entry.source.file}\u0000${entry.name}`)
     .digest('hex')
     .slice(0, 10);
   return `schema-${slug || 'entry'}-${discriminator}`;

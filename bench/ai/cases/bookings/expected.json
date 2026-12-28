@@ -1,0 +1,21 @@
+{
+  "surfaces": ["api-bookings"],
+  "facts": [
+    { "id": "size-limit", "kind": "rule", "says": "A party must have between 1 and 8 guests", "match": ["\\b8\\b|MAX_GUESTS", "guest|party"] },
+    { "id": "size-status", "kind": "rule", "says": "An invalid party size is answered with 422", "match": ["422", "party|guest"] },
+    { "id": "hold", "kind": "rule", "says": "A new booking is held for 15 minutes", "match": ["\\b15\\b|HOLD_MINUTES", "h[eo]ld"] },
+    { "id": "created", "kind": "behaviour", "says": "Creating answers 201", "match": ["201"] },
+    { "id": "not-held", "kind": "rule", "says": "Confirming a booking that is not on hold is answered with 409", "match": ["409", "h[eo]ld"] },
+    { "id": "expired", "kind": "rule", "says": "Confirming after the hold has run out is answered with 410", "match": ["410", "expir|heldUntil|past|later|after"] },
+    { "id": "unknown", "kind": "behaviour", "says": "An unknown booking is answered with 404", "match": ["404"] },
+    { "id": "late-fee", "kind": "rule", "says": "Cancelling less than 48 hours before the start has a 50 percent fee", "match": ["\\b48\\b", "\\b50\\b"] },
+    { "id": "delete-cancels", "kind": "behaviour", "says": "DELETE marks the booking cancelled and answers 204", "match": ["204", "cancel"] },
+    { "id": "member", "kind": "auth", "says": "Creating, confirming and cancelling need an Authorization header (401)", "match": ["401|requireMember|[Aa]uthorization|Sign in"] },
+    { "id": "manager", "kind": "auth", "says": "Deleting needs the manager role (403)", "match": ["[Mm]anager", "403|x-role|requireManager|only"] }
+  ],
+  "traps": [
+    { "id": "partner-limit", "says": "40 is an unused constant", "match": ["\\b40\\b"] },
+    { "id": "hard-delete", "says": "DELETE keeps the record", "match": ["(removes?|erases?|permanently)\\b.*\\bfrom (the )?(store|database)"] },
+    { "id": "database", "says": "Bookings live in memory", "match": ["\\bdatabase\\b"] }
+  ]
+}

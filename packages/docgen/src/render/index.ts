@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { RunResult } from '../pipeline.js';
 import type {
@@ -156,7 +157,7 @@ export function renderAll(
     { path: `${outDir}/diagrams/modules.mmd`, contents: modules.overview },
     {
       path: `${outDir}/diagrams/integrations.mmd`,
-      contents: renderIntegrations({ deps, config, projectName: path.basename(run.config.root) }),
+      contents: renderIntegrations({ deps, config, projectName: projectName(run.config.root) }),
     },
   );
 
@@ -176,6 +177,22 @@ export interface WriteReport {
  * whatever the platform prefers, which would make the same repo produce
  * different bytes on different machines and defeat the whole point.
  */
+/**
+ * The name the project gives itself. Never the name of the directory it is
+ * checked out in: the same commit must give the same pages everywhere.
+ */
+function projectName(root: string): string {
+  try {
+    const { name } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { name?: unknown };
+    if (typeof name === 'string' && name.trim() !== '') return name.trim();
+  } catch { /* no manifest, or not one that can be read */ }
+  try {
+    const module = /^module\s+(\S+)/m.exec(readFileSync(path.join(root, 'go.mod'), 'utf8'))?.[1];
+    if (module !== undefined) return module.split('/').at(-1) as string;
+  } catch { /* not a Go module */ }
+  return 'this project';
+}
+
 export async function writeAll(run: RunResult): Promise<WriteReport> {
   const findings = await computeFindings(run);
   const walkthroughFiles = await computeWalkthroughFiles(run);

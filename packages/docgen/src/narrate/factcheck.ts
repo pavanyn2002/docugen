@@ -106,6 +106,8 @@ export function factCheckClaims(
   endpoints: EndpointFacts,
   /** The endpoint the section is about, when it is about one. */
   subject?: EndpointRef,
+  /** `access: false` checks only that named endpoints exist. */
+  options: { readonly access?: boolean } = {},
 ): FactCheckResult {
   const kept: GuideClaim[] = [];
   const removed: Omit<RemovedClaim, 'sectionId'>[] = [];
@@ -134,7 +136,7 @@ export function factCheckClaims(
       continue;
     }
 
-    const assertion = classify(claim.text);
+    const assertion = options.access === false ? 'none' : classify(claim.text);
     if (assertion !== 'none') {
       const verdict = checkAccess(assertion, claim.text, mentions, endpoints, subject);
       if (verdict !== undefined) {
@@ -228,11 +230,20 @@ function clauseAround(text: string, index: number): { text: string; offset: numb
   return { text: text.slice(start, end), offset: index - start, startsSentence };
 }
 
+/** A caller without credentials is refused. */
+const TURNED_AWAY =
+  /\bwithout\s+(?:any\s+|a\s+|an\s+|the\s+)?(?:valid\s+)?(?:auth\w*|tokens?|credentials?|log[- ]?in|login|session|api[- ]?key|signing\s+in|logging\s+in)\b[^.]*?\b(?:40[13]|reject\w*|refus\w*|denied|turned\s+away|unauthori[sz]ed|forbidden|fails?)\b|\b(?:40[13]|reject\w*|refus\w*|den(?:y|ies|ied)|turned\s+away)\b[^.]*?\bwithout\s+(?:any\s+|a\s+|an\s+|the\s+)?(?:valid\s+)?(?:auth\w*|tokens?|credentials?|log[- ]?in|login|session|api[- ]?key)\b/i;
+
 /** What a claim says about access, sentence by sentence. */
-function classify(text: string): Assertion {
+export function classify(text: string): Assertion {
   let isPublic = false;
   let isProtected = false;
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    // "Without a token it answers 401" says the opposite of "works without a token".
+    if (TURNED_AWAY.test(sentence)) {
+      isProtected = true;
+      continue;
+    }
     let rest = sentence;
     for (const pattern of ASSERTS_PUBLIC) {
       if (pattern.test(rest)) {

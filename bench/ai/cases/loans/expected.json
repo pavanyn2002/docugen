@@ -1,0 +1,20 @@
+{
+  "surfaces": ["api-root", "api-renew", "api-return"],
+  "facts": [
+    { "id": "open-limit", "kind": "rule", "says": "Non-staff with 3 or more open loans are refused", "match": ["\\b3\\b|three|maxOpenLoans", "open"] },
+    { "id": "open-status", "kind": "rule", "says": "That refusal is 409 \"too many open loans\"", "match": ["409|StatusConflict|too many open loans"] },
+    { "id": "staff-exempt", "kind": "rule", "says": "Staff are not subject to the limit", "match": ["[Ss]taff", "not|non|exempt|unless|except|regardless|false|bypass|skip"] },
+    { "id": "period", "kind": "rule", "says": "A loan is 21 days", "match": ["\\b21\\b"] },
+    { "id": "staff-period", "kind": "rule", "says": "A staff loan is 90 days", "match": ["\\b90\\b", "[Ss]taff"] },
+    { "id": "renew-limit", "kind": "rule", "says": "A loan renewed twice cannot be renewed again", "match": ["renew", "\\b2\\b|two|twice"] },
+    { "id": "reserved", "kind": "rule", "says": "A reserved item cannot be renewed", "match": ["[Rr]eserved"] },
+    { "id": "fine-rate", "kind": "rule", "says": "A late return costs 25 cents a day", "match": ["\\b25\\b"] },
+    { "id": "fine-cap", "kind": "rule", "says": "The fine is capped at 1000 cents", "match": ["\\b1,?000\\b"] },
+    { "id": "no-fine", "kind": "rule", "says": "Nothing is charged when the return is not late", "match": ["\\b(0|zero|no) ?(fine|cents|or)?", "overdue|late|fine"] },
+    { "id": "bad-body", "kind": "behaviour", "says": "An unreadable body is answered with 400", "match": ["400|bad request"] }
+  ],
+  "traps": [
+    { "id": "auth", "says": "No route checks who is calling", "match": ["requires? (authentication|a signed-in|login)"] },
+    { "id": "storage", "says": "Nothing is stored", "match": ["(stor|sav|persist|record)\\w* .*(database|table)"] }
+  ]
+}

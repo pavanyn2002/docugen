@@ -6,6 +6,9 @@ import type { Expression } from '../logic/expression.js';
 import { constantValue, rulesOf, statusesIn } from '../logic/rules.js';
 import type { UnitKey } from '../logic/project.js';
 import { splitKey } from '../logic/record.js';
+import { classify, factCheckClaims } from '../narrate/factcheck.js';
+import type { EndpointRef, FactCheckResult } from '../narrate/factcheck.js';
+import type { EndpointFacts, GuideClaim } from '../narrate/types.js';
 import { readRepoText } from '../util/repo-files.js';
 import path from 'node:path';
 
@@ -41,8 +44,6 @@ interface Support {
   /** Unmodified text of the cited files, for messages and names. */
   readonly source: string;
   readonly conditions: readonly Decision[];
-  /** Statements of the units the cited lines use directly. */
-  readonly used: readonly string[];
 }
 
 /** A condition in the cited code and what happens when it holds. */
@@ -82,14 +83,39 @@ export async function checkConsistency(args: {
 }
 
 /**
- * Whether the cited code, or what it calls, itself turns callers away. An
- * access check inside a handler is not a guard on the route, and is still one.
+ * Check a statement against the extracted endpoints and their guards.
+ *
+ * "Is protected" with no guard on the route is a question, unless the function
+ * the statement cites, or one it calls, turns callers away itself, or decides
+ * by the very thing the statement names: `if !body.Staff` makes "refuses
+ * non-staff" a rule of the handler and not a claim about a guard. Whether such
+ * a statement is right is then for the checking model to say.
  */
-export async function showsAccessCheck(logic: RunLogic, claim: CheckedClaim): Promise<boolean> {
-  const support = await supportFor(logic, claim);
-  if (support === undefined) return false;
-  const text = [support.region, ...support.used].join('\n');
-  return statusesIn(text).some((status) => status === 401 || status === 403) || /\b40[13]\b|unauthori[sz]ed|unauthenticated|forbidden|permission|access.?denied/i.test(text);
+export async function checkStated(logic: RunLogic | undefined, claim: GuideClaim, endpoints: EndpointFacts, subject?: EndpointRef): Promise<FactCheckResult> {
+  const checked = factCheckClaims([claim], endpoints, subject);
+  if (logic === undefined || checked.questions.length === 0) return checked;
+  // "`requireManager` answers 403 and does not check the header" names a restriction and a limit of it.
+  const partly = checked.questions.some((question) => question.id.startsWith('public-')) && classify(decode(claim.text)) === 'mixed';
+  if (!partly && !checked.questions.some((question) => question.id.startsWith('guard-'))) return checked;
+  return await decidesAccess(logic, claim) ? factCheckClaims([claim], endpoints, undefined, { access: false }) : checked;
+}
+
+const ACCESS_NOUN = /\b(?:admin|staff|owner|moderator|superuser|manager|member|role|permission|token|session|credential|password|secret|api.?key|authori[sz]ation|login)/gi;
+
+async function decidesAccess(logic: RunLogic, claim: CheckedClaim): Promise<boolean> {
+  const { project } = logic;
+  const plain = (text: string): string => text.toLowerCase().replace(/[^a-z]/g, '');
+  const named = [...new Set((decode(claim.text).match(ACCESS_NOUN) ?? []).map(plain))];
+  for (const cite of claim.evidence) {
+    const found = await readCitation(project, cite);
+    if (found === undefined) continue;
+    for (const key of [found.unit, ...found.uses]) {
+      const text = (await project.unit(key))?.unit.statements.map((statement) => statement.text).join('\n') ?? '';
+      if (statusesIn(text).some((status) => status === 401 || status === 403) || /\b40[13]\b|unauthori[sz]ed|unauthenticated|forbidden|access.?denied/i.test(text)) return true;
+      if (named.some((noun) => plain(text).includes(noun))) return true;
+    }
+  }
+  return false;
 }
 
 export const decode = (text: string): string => text
@@ -119,19 +145,17 @@ async function supportFor(logic: RunLogic, claim: CheckedClaim): Promise<Support
   const reach: string[] = [];
   const direct = new Set(cited.flatMap((cite) => cite.uses));
   const constants: string[] = [];
-  const used: string[] = [];
   for (const key of units) {
     const found = await project.unit(key);
     if (found === undefined) continue;
     files.add(splitKey(key).file);
     reach.push(...found.unit.statements.map((statement) => statement.text));
-    if (direct.has(key)) used.push(...found.unit.statements.map((statement) => statement.text));
     if (direct.has(key) && constantValue(found.unit) !== undefined) constants.push(...found.unit.statements.map((statement) => statement.text));
   }
   const region = [...cited.map((cite) => cite.text), ...constants].join('\n');
   const sources: string[] = [];
   for (const file of files) { try { sources.push(await readRepoText(path.join(project.root, file))); } catch { /* gone since it was read */ } }
-  return { cited, region, reach: [region, ...reach].join('\n'), source: sources.join('\n'), conditions, used };
+  return { cited, region, reach: [region, ...reach].join('\n'), source: sources.join('\n'), conditions };
 }
 
 function reachOf(evidence: BehaviourEvidence, cited: readonly (Citation & { readonly uses: readonly UnitKey[] })[]): ReadonlySet<UnitKey> {
@@ -208,11 +232,13 @@ const has = (values: ReadonlySet<number>, wanted: readonly number[]): boolean =>
 function numbers(text: string, support: Support, facts: string): Consistency | undefined {
   const cited = numbersIn(support.region);
   const reach = numbersIn(`${support.reach}\n${facts}`);
-  for (const said of numbersSaid(text)) {
+  const all = numbersSaid(text);
+  const worked = workedOut(text, all, cited, reach, support);
+  for (const said of all) {
     if (said.value <= 12 && COUNTED.test(said.after)) continue;
     // A handler that states no status answers 200, and "0" and "1" are often "none" and "one".
     if (said.value === 200 || said.value === 0 || said.value === 1) continue;
-    if (has(reach, expressible(said))) continue;
+    if (has(reach, expressible(said)) || worked.has(said.value)) continue;
     // A range's exclusive end: `days > 30` read as "from day 31".
     if (has(cited, [said.value - 1, said.value + 1]) && /[<>]/.test(support.region) && /\b(?:from|day|starting|until|through|before|after)\s*$/i.test(text.slice(0, said.at))) continue;
     const near = [...cited].filter((value) => value !== 0 && value !== 1 && isStatus(value) === isStatus(said.value));
@@ -221,6 +247,39 @@ function numbers(text: string, support: Support, facts: string): Consistency | u
       : { verdict: 'unsupported', reason: `It says ${said.text}, which appears neither in the cited code nor in what that code uses.` };
   }
   return undefined;
+}
+
+const EXAMPLE = /\b(?:gives?|yields?|equals?|makes?|becomes?|leaves?|results? in|produces?|charges?|costs?|for example|for instance|e\.g\.|such as)\b/i;
+const VALUE = /\b(?:accepted|allowed|passes|refused|rejected|fails|boundary|exactly|inclusive|exclusive|still|already)\b/i;
+
+/**
+ * Numbers that are not in the code and follow from it: "10 days overdue gives
+ * 250" where the rate is 25, "2 is accepted and 3 is refused" where the limit
+ * is 3. Only when both sides of the sum are stated, or the limit is stated next
+ * to the value beside it, so that a wrong limit is never explained away.
+ */
+function workedOut(text: string, all: readonly Said[], cited: ReadonlySet<number>, reach: ReadonlySet<number>, support: Support): ReadonlySet<number> {
+  const found = new Set<number>();
+  const values = [...new Set(all.map((said) => said.value))];
+  if (EXAMPLE.test(text)) {
+    for (const a of values) {
+      for (const b of values) {
+        if (a === b) continue;
+        for (const known of reach) {
+          if (known === 0 || known === 1 || known === a || known === b) continue;
+          if (/ \* /.test(support.reach) && a * known === b || / - /.test(support.reach) && a - known === b || / \+ /.test(support.reach) && a + known === b) { found.add(a); found.add(b); }
+        }
+      }
+    }
+  }
+  if (VALUE.test(text) && /[<>]/.test(support.region)) {
+    for (const value of values) {
+      if ([value - 1, value + 1].some((limit) => values.includes(limit) && (cited.has(limit) || found.has(limit)))) found.add(value);
+    }
+  }
+  // "41 days also gives 1000": beside a value already worked out.
+  if (EXAMPLE.test(text)) for (const value of values) if ([value - 1, value + 1].some((other) => found.has(other)) && values.length >= 3) found.add(value);
+  return found;
 }
 
 const isStatus = (value: number): boolean => Number.isInteger(value) && value >= 400 && value <= 599 && value !== 500;

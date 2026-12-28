@@ -202,3 +202,26 @@ describe('bootstrap --only', () => {
     await expect(runBootstrapCommand({ cwd: root, only: ['nowhere'], logger: quiet })).rejects.toMatchObject({ code: 'unknown-surface' });
   });
 });
+
+describe('what the writer is shown', () => {
+  const SPLIT = path.join(import.meta.dirname, 'fixtures/refund-fastapi-split');
+  it('includes the constants and helpers an endpoint uses from other modules, and nothing unrelated', async () => {
+    const split = await runExtraction({ config: await loadConfig({ root: SPLIT }), logger: quiet, includeSymbols: true });
+    const plan = buildPlanContext(split);
+    const surfaces = plan.surfaces.filter((surface) => surface.slug === 'api-refund');
+    const fake = backend(card([at('Premium customers have a 60-day refund window.', 14), at('A caller without a token is answered with 401 "Sign in".', 6, 'auth.py')], at('Submits a refund.', 16)));
+    const options = {
+      root: SPLIT, surfaces, bundle: plan.bundle, graph: split.graph, answers: new Map(), backend: fake, verify: false, timeoutMs: 1000, logger: quiet,
+      limits: { maxFiles: 12, maxBytesPerFile: 24_000, maxTotalBytes: 120_000 },
+    };
+    const result = await inferCards({ ...options, evidence: { logic: await logicOf(split), entries: entriesBySurface(split, plan.surfaces), endpoints: endpointFacts(plan) } });
+    const [prompt = ''] = fake.prompts;
+    for (const shown of ['STANDARD_WINDOW_DAYS = 30', 'PREMIUM_WINDOW_DAYS = 60', 'STANDARD_FEE_CENTS = 500', 'raise HTTPException(401, "Sign in")']) expect(prompt).toContain(shown);
+    expect(prompt).not.toContain('UNRELATED_LIMIT');
+    expect(texts(result)).toHaveLength(3);
+
+    // The cache key does not depend on it, so an upgrade does not make every card a paid one.
+    const [before] = (await inferCards({ ...options, backend: backend(card([], at('Submits a refund.', 16))) })).cards;
+    expect(result.cards[0]?.inputHash).toBe(before?.inputHash);
+  });
+});

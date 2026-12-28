@@ -43,7 +43,7 @@ export async function runDiffCommand(options: DiffCommandOptions): Promise<void>
     throw new DocgenError({
       code: 'diff-fail-on-invalid',
       message: `Unknown --fail-on value(s): ${(error as Error).message}.`,
-      remedy: 'Use a comma list of breaking, security, additive, info, or any / none.',
+      remedy: 'Use a comma list of breaking, security, behaviour, additive, info, or any / none.',
     });
   }
   if (options.to !== undefined && options.from === undefined) {

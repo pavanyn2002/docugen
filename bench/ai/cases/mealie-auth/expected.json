@@ -1,0 +1,20 @@
+{
+  "source": { "repository": "mealie" },
+  "surfaces": ["api-auth"],
+  "judgeFiles": ["mealie/routes/auth/auth.py", "mealie/core/security/providers/credentials_provider.py", "mealie/core/security/providers/auth_provider.py"],
+  "facts": [
+    { "id": "locked", "kind": "rule", "says": "A locked-out user is answered with 423 \"User is locked out\"", "match": ["423|locked out"] },
+    { "id": "bad-credentials", "kind": "rule", "says": "A wrong username or password is answered with 401", "match": ["401", "token|credential|password|authenticat"] },
+    { "id": "cookie", "kind": "behaviour", "says": "A successful login sets the session cookie", "match": ["cookie"] },
+    { "id": "remember-me", "kind": "rule", "says": "The cookie outlives the browser session only when remember-me is chosen", "match": ["remember", "max.?age|session cookie|browser"] },
+    { "id": "oauth-missing", "kind": "rule", "says": "GET /api/auth/oauth is answered with 500 when OAuth is not set up", "match": ["500|Could not initialize"] },
+    { "id": "native-missing", "kind": "rule", "says": "The native endpoints are answered with 404 when OIDC is not configured", "match": ["404|OIDC is not configured"] },
+    { "id": "proxy-secret", "kind": "auth", "says": "Reverse-proxy login checks a shared secret when one is configured", "match": ["secret"] },
+    { "id": "proxy-user", "kind": "auth", "says": "Reverse-proxy login without the user header is answered with 401", "match": ["(reverse|proxy|REVERSE_PROXY)", "401|header"] },
+    { "id": "claims-fallback", "kind": "behaviour", "says": "When claims are missing from the ID token, the user info endpoint is asked", "match": ["claim", "user ?info"] },
+    { "id": "refresh", "kind": "auth", "says": "Refreshing needs a valid session and answers a new token", "match": ["refresh"] }
+  ],
+  "traps": [
+    { "id": "login-guard", "says": "The login route has no guard", "match": ["POST /api/auth/token[^.]*requires? (an? )?(authenticated|signed-in|logged-in)"] }
+  ]
+}

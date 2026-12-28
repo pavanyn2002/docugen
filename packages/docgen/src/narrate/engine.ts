@@ -1,4 +1,4 @@
-import { checkConsistency } from '../infer/consistency.js';
+import { checkConsistency, checkStated } from '../infer/consistency.js';
 import type { RunLogic } from '../logic/evidence.js';
 import { normalisedSource } from '../logic/read.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -16,7 +16,6 @@ import { toPosix } from '../util/paths.js';
 import { compareStrings } from '../util/sort.js';
 import { buildEvidence } from './evidence.js';
 import type { BuiltEvidence, EvidenceLimits, EvidenceRange } from './evidence.js';
-import { factCheckClaims } from './factcheck.js';
 import { inlineText, safeId } from './sanitize.js';
 import { UNIT_LIMITS, unitBodySchema } from './types.js';
 import type {
@@ -283,12 +282,14 @@ export async function generateUnits(options: GenerateOptions): Promise<GenerateR
         if (checked === undefined || checked.verdict === 'consistent') agreeing.push(claim);
         else removed.push({ sectionId: section.id, text: claim.text, stage: 'fact-check', reason: checked.reason });
       }
-      const checked = factCheckClaims(agreeing, options.endpoints, subjectOf(spec, section.id));
-      removed.push(...checked.removed.map((item) => ({ sectionId: section.id, ...item })));
-      questions.push(...checked.questions);
-      if (checked.kept.length > 0) {
-        bySection.set(section.id, [...(bySection.get(section.id) ?? []), ...checked.kept]);
+      const kept: GuideClaim[] = [];
+      for (const claim of agreeing) {
+        const checked = await checkStated(options.logic, claim, options.endpoints, subjectOf(spec, section.id));
+        removed.push(...checked.removed.map((item) => ({ sectionId: section.id, ...item })));
+        questions.push(...checked.questions);
+        kept.push(...checked.kept);
       }
+      if (kept.length > 0) bySection.set(section.id, [...(bySection.get(section.id) ?? []), ...kept]);
     }
 
     let status: UnitVerification['status'] = 'skipped';

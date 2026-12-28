@@ -846,6 +846,14 @@ describe('access claims are checked in both directions', () => {
     expect(check('Only administrators can call it.', guarded).kept).toHaveLength(1);
   });
 
+  it.each(['Without a token it answers 401.', 'Requests without a valid token are rejected.', 'It returns 403 to a caller without credentials.'])(
+    'reads "%s" as a restriction, not as open access',
+    (text) => {
+      expect(check(text, guarded).kept).toHaveLength(1);
+      expect(check(text, { method: 'GET', path: '/health' }).kept).toHaveLength(0);
+    },
+  );
+
   it.each(['Every endpoint requires a valid JWT.', 'All routes are protected by authentication middleware.'])(
     'questions the universal claim "%s" when some routes declare no guard',
     (text) => {

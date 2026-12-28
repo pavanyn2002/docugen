@@ -43,3 +43,22 @@ it('a comment above the code moves links without making the documentation out of
   await fs.writeFile(rules, (await fs.readFile(rules, 'utf8')).replace('responds with 422', 'responds with 423'));
   expect(await report()).toMatchObject({ ok: false, drift: [{ file: 'docs/generated/rules.md', kind: 'changed' }] });
 });
+
+it('the same code gives the same pages in a directory with another name', async () => {
+  const pages = async (prefix: string): Promise<Record<string, string>> => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+    roots.push(root);
+    await fs.mkdir(path.join(root, 'src'), { recursive: true });
+    await fs.writeFile(path.join(root, 'src/pay.ts'), "import Stripe from 'stripe';\nexport const pay = new Stripe(process.env.STRIPE_KEY ?? '');\n");
+    await fs.writeFile(path.join(root, 'requirements.txt'), 'stripe==1.0\n');
+    await runSyncCommand({ cwd: root, logger: capture().logger });
+    const found: Record<string, string> = {};
+    for (const file of await fs.readdir(path.join(root, 'docs/generated'), { recursive: true })) {
+      if (/\.\w+$/.test(file)) found[file] = await fs.readFile(path.join(root, 'docs/generated', file), 'utf8');
+    }
+    return found;
+  };
+  const [first, second] = [await pages('docgen-one-'), await pages('docgen-another-')];
+  expect(first['diagrams/integrations.mmd'] ?? '').toContain('Stripe');
+  expect(second).toEqual(first);
+});

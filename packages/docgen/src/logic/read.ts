@@ -12,9 +12,10 @@ import { parseSourceFile, ts } from '../util/ts-ast.js';
  * "Normalised" means the token sequence of the syntax tree. Whitespace, line
  * breaks, ordinary comments, optional semicolons, trailing commas and quote
  * style are not in it, so reformatting or moving code leaves it unchanged.
- * Literals, operators, names, decorators, attributes and docstrings are in it,
- * because each can change what the program does or publishes. Compiler
- * directives and annotations written as comments are kept for the same reason.
+ * Literals, operators, names, decorators and attributes are in it, because each
+ * can change what the program does or publishes. Compiler directives and
+ * annotations written as comments are kept for the same reason. A Python
+ * docstring is prose about the code and is left out like a comment.
  *
  * Everything here is plain data; no syntax node outlives the read.
  */
@@ -268,7 +269,7 @@ function assignsOf(tokens: readonly Token[]): readonly string[] {
   return [];
 }
 
-function readStatements(node: Node, language: LogicLanguage, skip: ReadonlySet<Node> = new Set()): readonly LogicStatement[] {
+function readStatements(node: Node, language: LogicLanguage, skip: ReadonlySet<Node> = new Set(), prose = false): readonly LogicStatement[] {
   const statements: LogicStatement[] = [];
   let tokens: Token[] = [];
 
@@ -359,6 +360,7 @@ function readStatements(node: Node, language: LogicLanguage, skip: ReadonlySet<N
       body(current, depth);
       return;
     }
+    if (!prose && language === 'python' && current.t === 'expression_statement' && current.c.length === 1 && STRING_NODES.has((current.c[0] as Node).t)) return;
     if (!current.named && current.x !== undefined && /^[{}():;,]$|^(?:do|then|end)$/.test(current.x)) return;
     emit(current, depth, parent === undefined ? undefined : isStatementNode(current.t) ? undefined : parent, false);
     flush(depth);
@@ -453,9 +455,11 @@ class UnitCollector {
 
   constructor(private readonly language: LogicLanguage) {}
 
-  add(name: string, kind: LogicUnitKind, node: Node, owner?: string, skip?: ReadonlySet<Node>, lead: readonly Node[] = []): void {
-    const statements = [...lead.flatMap((node) => readStatements(node, this.language)), ...readStatements(node, this.language, skip)];
-    if (statements.length === 0) return;
+  add(name: string, kind: LogicUnitKind, node: Node, owner?: string, skip?: ReadonlySet<Node>, lead: readonly Node[] = [], keyword?: string): void {
+    const read = [...lead.flatMap((node) => readStatements(node, this.language)), ...readStatements(node, this.language, skip)];
+    if (read.length === 0) return;
+    // A member of `const ( … )` reads like one declared by itself.
+    const statements = keyword === undefined ? read : read.map((statement, index) => (index === 0 ? { ...statement, text: `${keyword} ${statement.text}` } : statement));
     const label = name === '' ? `@${registrationLabel(statements[0]?.text ?? '')}` : name;
     const count = (this.used.get(label) ?? 0) + 1;
     this.used.set(label, count);
@@ -504,7 +508,7 @@ class UnitCollector {
     const specs = node.c.filter((candidate) => /^(?:const|var)_spec$/.test(candidate.t));
     if (specs.length > 1) {
       // Go groups: each constant is its own unit, so changing one does not touch its neighbours.
-      for (const spec of specs) for (const name of declaredNames(spec)) this.add(name, 'constant', spec);
+      for (const spec of specs) for (const name of declaredNames(spec)) this.add(name, 'constant', spec, undefined, undefined, [], spec.t === 'const_spec' ? 'const' : 'var');
       return;
     }
     const names = declaredNames(node);
@@ -676,7 +680,7 @@ export async function readFileLogic(file: string, text: string): Promise<FileLog
 export async function normalisedSource(file: string, text: string): Promise<string | undefined> {
   const language = logicLanguageOf(file);
   if (language === undefined) return undefined;
-  const lines = (root: Node): string => root.c.flatMap((node) => readStatements(node, language))
+  const lines = (root: Node): string => root.c.flatMap((node) => readStatements(node, language, undefined, true))
     .map((statement) => `${statement.depth} ${statement.text}`).join('\n');
   if (language === 'typescript') return lines(fromTypeScript(parseSourceFile(file, text)));
   return withTree(language, text, (node) => node.hasError ? undefined : lines(fromTreeSitter(node)));

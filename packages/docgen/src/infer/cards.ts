@@ -11,10 +11,9 @@ import { buildSurfaceContext } from './context.js';
 import type { ContextLimits } from './context.js';
 import type { ExtractionBundleLike } from './facts.js';
 import { featureCardSchema } from './types.js';
-import { checkConsistency, consistencyFacts, showsAccessCheck } from './consistency.js';
-import { factCheckClaims } from '../narrate/factcheck.js';
+import { checkConsistency, checkStated, consistencyFacts } from './consistency.js';
 import type { EndpointFacts, GuideClaim } from '../narrate/types.js';
-import { answersDigest, cardFreshness, claimsOf, recordCardEvidence, relocateCitations } from './freshness.js';
+import { answersDigest, cardFreshness, claimsOf, codeUsedBy, recordCardEvidence, relocateCitations } from './freshness.js';
 import type { RunLogic } from '../logic/evidence.js';
 import type { CardFailure, Claim, FeatureCard, InferenceResult, RejectedClaim, Unknown } from './types.js';
 import { renderAnswersForPrompt } from '../questions/store.js';
@@ -85,6 +84,7 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       ...(options.graph === undefined ? {} : { graph: options.graph }),
       limits: options.limits,
       redact: options.redactSecrets !== false,
+      ...(options.evidence === undefined ? {} : { used: await codeUsedBy(options.evidence.logic, options.evidence.entries.get(surface.id) ?? []) }),
     });
 
     const inputHash = hashInputs(context.contentHash, surfaceAnswers.map((a) => a.questionId + a.answer));
@@ -332,8 +332,7 @@ async function checkFacts(body: FeatureCardBody, surfaceId: string, answers: rea
   const rejected: { claim: Claim; reason: string }[] = [];
   const questions: Unknown[] = [];
   for (const [, claim] of claimsOf(body)) {
-    const named = factCheckClaims([claim as GuideClaim], endpoints);
-    const stated = named.removed.length === 0 && subject !== undefined && !(await showsAccessCheck(options.evidence.logic, claim)) ? factCheckClaims([claim as GuideClaim], endpoints, subject) : named;
+    const stated = await checkStated(options.evidence.logic, claim as GuideClaim, endpoints, subject);
     const [removed] = stated.removed;
     if (removed !== undefined) {
       rejected.push({ claim, reason: removed.reason });
