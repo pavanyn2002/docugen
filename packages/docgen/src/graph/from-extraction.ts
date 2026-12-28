@@ -311,6 +311,8 @@ function addSchema(builder: EvidenceGraphBuilder, result: SchemaResult, seed?: E
   const declarationKey = (workspace: string | undefined, table: string, field: string, file: string): string =>
     JSON.stringify([workspace ?? '', table, field, file]);
   for (const relationship of relationshipsOf(result)) {
+    // Without its target the association is not identified, only this declaration of it.
+    if (!relationship.from.resolved || !relationship.to.resolved) continue;
     for (const { workspace, table, field, source } of relationship.declarations) {
       relationshipOf.set(declarationKey(workspace, table, field, source.file), relationship);
     }

@@ -149,14 +149,15 @@ async function mappedAliasLookup(
       continue;
     }
   }
-  const reaches = (file: string, name: string, seen: ReadonlySet<string>): boolean => {
+  const reaches = (file: string, name: string, seen: Set<string>): boolean => {
     const declaring = aliases.get(name) ?? [];
     if (declaring.includes(file)) return true;
     const module = importedModule({ file, imports: importsOf.get(file) }, name);
     if (module === undefined || seen.has(file)) return false;
     if (declaring.some((candidate) => moduleCouldDefine(module, candidate))) return true;
-    const next = new Set([...seen, file]);
-    return [...importsOf.keys()].some((candidate) => !next.has(candidate) && definesModule(module, candidate) && reaches(candidate, name, next));
+    // Shared by the whole search: a file that led nowhere once does so by any path.
+    seen.add(file);
+    return [...importsOf.keys()].some((candidate) => !seen.has(candidate) && definesModule(module, candidate) && reaches(candidate, name, seen));
   };
   const known = new Map<string, boolean>();
   return (file, name) => {

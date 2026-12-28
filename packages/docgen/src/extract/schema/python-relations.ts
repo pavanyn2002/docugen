@@ -28,11 +28,15 @@ export interface RelationshipLinks {
  * closes the call when the text runs past it.
  */
 export function splitArguments(text: string): readonly string[] {
+  return scanArguments(text, 0).args;
+}
+
+function scanArguments(text: string, from: number): { readonly args: readonly string[]; readonly end: number } {
   const parts: string[] = [];
   let depth = 0;
   let quote: string | undefined;
-  let start = 0;
-  let index = 0;
+  let start = from;
+  let index = from;
   for (; index < text.length; index += 1) {
     const char = text[index] as string;
     if (quote !== undefined) {
@@ -49,7 +53,7 @@ export function splitArguments(text: string): readonly string[] {
     }
   }
   parts.push(text.slice(start, index).trim());
-  return parts.filter((part) => part.length > 0);
+  return { args: parts.filter((part) => part.length > 0), end: index };
 }
 
 export function keywordArgument(args: readonly string[], name: string): string | undefined {
@@ -149,8 +153,12 @@ export function readTableConstraints(text: string): TableConstraints {
   const listOf = (part: string | undefined): readonly string[] =>
     part === undefined || !/^[[(]/.test(part) ? [] : splitArguments(part.slice(1));
 
+  let read = 0;
   for (const match of text.matchAll(CONSTRAINT)) {
-    const args = splitArguments(text.slice((match.index ?? 0) + match[0].length));
+    // Constraints do not nest, and rereading an unclosed one from every point inside it is quadratic.
+    if (match.index < read) continue;
+    const { args, end } = scanArguments(text, match.index + match[0].length);
+    read = end;
     const positional = args.filter((arg) => !/^[A-Za-z_]\w*\s*=(?!=)/.test(arg));
     if (match[1] === 'ForeignKeyConstraint') {
       const columns = columnsOf(listOf(positional[0] ?? keywordArgument(args, 'columns')));
