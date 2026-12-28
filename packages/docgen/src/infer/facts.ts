@@ -5,6 +5,7 @@ import type {
   RoutesResult,
   SchemaResult,
 } from '../types/entries.js';
+import { openAccess } from '../analysis/access.js';
 import type { Surface } from '../surface/types.js';
 
 /**
@@ -40,7 +41,7 @@ export function renderFacts(surface: Surface, bundle: ExtractionBundleLike): str
   const endpointIds = new Set(surface.endpoints);
   for (const endpoint of (bundle.endpoints?.entries ?? []).filter((entry) => endpointIds.has(entry.id))) {
     const middleware =
-      endpoint.middleware.length === 0 ? 'no middleware' : `middleware: ${endpoint.middleware.join(', ')}`;
+      endpoint.middleware.length === 0 ? openAccess(endpoint) ?? 'no middleware' : `middleware: ${endpoint.middleware.join(', ')}`;
     const shape = endpoint.requestShape === undefined ? '' : `, validates against ${endpoint.requestShape.name}`;
     lines.push(
       `- \`${endpoint.method} ${endpoint.path}\` — ${middleware}${shape} — ${endpoint.source.file}`,

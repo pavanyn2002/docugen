@@ -200,4 +200,4 @@ export interface UnitFailure {
 }
 
 /** The endpoint facts the deterministic check compares claims against. */
-export type EndpointFacts = readonly Pick<EndpointEntry, 'method' | 'path' | 'middleware'>[];
+export type EndpointFacts = readonly Pick<EndpointEntry, 'method' | 'path' | 'middleware' | 'access'>[];

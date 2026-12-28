@@ -42,7 +42,8 @@ describe('FastAPI route forms that are not a single verb decorator', () => {
       'POST /api/items/multi []',
       'PUT /api/items/added [get_current_user]',
     ]);
-    expect(result.gaps).toEqual([]);
+    // Every route is read; what is left open is `get_current_user`, which the fixture never defines.
+    expect(result.gaps).toEqual([expect.objectContaining({ kind: 'fastapi-dependency-unresolved', affects: ['PUT /api/items/added'] })]);
   });
 
   it('reports methods it cannot evaluate instead of guessing them', async () => {

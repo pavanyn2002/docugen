@@ -1,3 +1,4 @@
+import { openAccess } from '../analysis/access.js';
 import type { EndpointFacts, GuideClaim, GuideUnknown, RemovedClaim } from './types.js';
 
 /**
@@ -318,16 +319,19 @@ function checkAccess(
         : undefined;
   if (claimedProtected !== undefined) {
     const { method, path } = claimedProtected;
+    const open = candidates(endpoints, claimedProtected).map((endpoint) => openAccess(endpoint)).find((text) => text !== undefined);
     // No guard on the route does not prove there is none: it may be applied
     // globally. So this is neither published nor denied. It is asked.
     return {
-      reason: `It says ${method} ${path} is protected, but no guard is declared on that route. Raised as a question instead.`,
+      reason: `It says ${method} ${path} is protected, but ${open ?? 'no guard is declared on that route'}. Raised as a question instead.`,
       question: {
         id: `guard-${slugify(`${method}-${path}`)}`,
         question: `Is ${method} ${path} protected by authentication or authorisation?`,
         why:
-          'The generated description said it is, but static analysis found no guard declared on ' +
-          'the route itself. A guard applied globally would not be visible there.',
+          open !== undefined
+            ? `The generated description said it is, but static analysis could not confirm it: ${open}.`
+            : 'The generated description said it is, but static analysis found no guard declared on ' +
+              'the route itself. A guard applied globally would not be visible there.',
         options: ['Yes, a global guard covers it', 'No, it is public', 'Neither of these'],
       },
     };
@@ -355,6 +359,22 @@ function checkAccess(
           `The generated description said it is, but the route declares ${guards.length === 1 ? 'the guard' : 'the guards'} ` +
           `${guards.slice(0, 5).join(', ')}.`,
         options: ['No, the guard restricts it', 'Yes, that guard does not restrict access', 'Neither of these'],
+      },
+    };
+  }
+
+  // Nothing contradicts the claim, but something nobody could read runs before the handler.
+  const unread = assertion === 'public' ? targets.find((target) => candidates(endpoints, target).some((endpoint) => endpoint.access?.status === 'unresolved')) : undefined;
+  if (unread !== undefined) {
+    const { method, path } = unread;
+    const open = candidates(endpoints, unread).map((endpoint) => openAccess(endpoint)).find((text) => text !== undefined);
+    return {
+      reason: `It says ${method} ${path} needs no authentication, but static analysis left that open: ${open ?? 'authentication status unresolved'}. Raised as a question instead.`,
+      question: {
+        id: `public-${slugify(`${method}-${path}`)}`,
+        question: `Is ${method} ${path} really open without authentication?`,
+        why: `The generated description said it is, but static analysis could not establish what runs before it: ${open ?? 'authentication status unresolved'}.`,
+        options: ['No, it needs authentication', 'Yes, it is public', 'Neither of these'],
       },
     };
   }

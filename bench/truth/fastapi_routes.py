@@ -10,7 +10,18 @@ Router subclasses that add guards in their constructor
 the syntax tree as well, following subclass chains, so nothing about the
 target project is hard-coded.
 
-usage: python3 -I fastapi_routes.py <repo> <package> <app-module> > truth.json
+`guards` of a route are the dependencies FastAPI runs for their effect
+(`dependencies=[...]` on the app, router, include or decorator, as written) and
+those handler parameters (`user=Depends(f)`, `Security(f)`, `Annotated[T,
+Depends(f)]` or a module-level alias of one) whose callable is seen to answer
+401 or 403: in its own body, in a repository function it calls, or in a
+dependency of its own. A raise that an enclosing `except Exception` turns into
+a value does not count. Every other parameter dependency is counted under
+`parameter_dependencies` with the verdict, so the split can be checked by eye;
+one whose definition is not found is `unclassified`.
+
+usage: python3 -I fastapi_routes.py <repo> <package> <app-module> [source-root] > truth.json
+  source-root: directory the package is imported from, when it is not the repository root (e.g. "backend")
 """
 import ast
 import json
@@ -20,6 +31,9 @@ from pathlib import Path
 repo = Path(sys.argv[1])
 package = sys.argv[2]           # e.g. "mealie"
 app_module = sys.argv[3]        # e.g. "mealie.app"
+checkout = repo
+if len(sys.argv) > 4:
+    repo = repo / sys.argv[4]
 
 VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 
@@ -135,6 +149,15 @@ class Module:
                             self.routers[target.id] = {"prefix": prefix, "routes": [], "includes": [], "kind": cname,
                                                        "guards": set(CLASS_GUARDS.get(cname, set())) | deps_list(node.value)}
 
+        self.definitions: dict[str, ast.AST] = {}  # module-level functions, classes and assigned values
+        for node in self.tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.definitions[node.name] = node
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self.definitions[target.id] = node.value
+
         # Route decorators anywhere (functions and methods of class-based controllers).
         for node in ast.walk(self.tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -152,14 +175,14 @@ class Module:
                     if path is None:
                         continue
                     if verb in VERBS:
-                        self.routers[owner.id]["routes"].append((verb.upper(), path, node.lineno, deps_list(dec)))
+                        self.routers[owner.id]["routes"].append((verb.upper(), path, node.lineno, deps_list(dec), node))
                     elif verb == "api_route":
                         methods = ["GET"]
                         for kw in dec.keywords:
                             if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
                                 methods = [e.value.upper() for e in kw.value.elts if isinstance(e, ast.Constant)]
                         for m in methods:
-                            self.routers[owner.id]["routes"].append((m, path, node.lineno, deps_list(dec)))
+                            self.routers[owner.id]["routes"].append((m, path, node.lineno, deps_list(dec), node))
             # router.include_router(child, prefix=...) / router.add_api_route(path, fn, methods=[...])
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
                 owner = node.func.value.id
@@ -177,7 +200,7 @@ class Module:
                         if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
                             methods = [e.value.upper() for e in kw.value.elts if isinstance(e, ast.Constant)]
                     for m in methods:
-                        self.routers[owner]["routes"].append((m, node.args[0], node.lineno, deps_list(node)))
+                        self.routers[owner]["routes"].append((m, node.args[0], node.lineno, deps_list(node), self.definitions.get(ast.unparse(node.args[1])) if len(node.args) > 1 else None))
 
 
 modules: dict[str, Module] = {}
@@ -274,6 +297,143 @@ def resolve_router(m: Module, expr: ast.expr) -> tuple[Module, str] | None:
     return None
 
 
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def find_definition(m: Module, expr, depth=0):
+    """(module, node) of the function, class or value a name refers to."""
+    if depth > 10 or m.tree is None:
+        return None
+    if isinstance(expr, ast.Name):
+        if expr.id in m.definitions:
+            node = m.definitions[expr.id]
+            return find_definition(m, node, depth + 1) if isinstance(node, (ast.Name, ast.Attribute)) else (m, node)
+        if expr.id in m.imports:
+            src, attr = m.imports[expr.id]
+            return None if attr is None or not src else find_definition(load(src), ast.Name(id=attr), depth + 1)
+        for node in m.tree.body:  # from .guards import *
+            if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
+                src = resolve_relative(m.mod, m.is_pkg, node.level, node.module) if node.level else node.module
+                definition = find_definition(load(src), expr, depth + 1)
+                if definition is not None:
+                    return definition
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in m.imports:
+        src, attr = m.imports[expr.value.id]
+        return find_definition(load(src if attr is None else f"{src}.{attr}"), ast.Name(id=expr.attr), depth + 1)
+    return None
+
+
+def depends_target(node):
+    """The callable in `Depends(f)` / `Security(f)`; None for anything else."""
+    if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("Depends", "Security"):
+        return next((k.value for k in node.keywords if k.arg == "dependency"), node.args[0] if node.args else None)
+    return None
+
+
+def annotated_target(m: Module, annotation, depth=0):
+    """(module, callable) from `Annotated[T, Depends(f)]`, written out or behind a name."""
+    if annotation is None or depth > 10:
+        return None
+    if isinstance(annotation, ast.Subscript) and ast.unparse(annotation.value).split(".")[-1] == "Annotated":
+        for item in getattr(annotation.slice, "elts", []):
+            target = depends_target(item)
+            if target is not None:
+                return m, target
+    if isinstance(annotation, (ast.Name, ast.Attribute)):
+        definition = find_definition(m, annotation)
+        if definition is not None and isinstance(definition[1], ast.Subscript):
+            return annotated_target(definition[0], definition[1], depth + 1)
+    return None
+
+
+def parameter_dependencies(m: Module, fn):
+    if not isinstance(fn, FUNCTIONS):
+        return []
+    a = fn.args
+    positional = a.posonlyargs + a.args
+    pairs = list(zip(positional, [None] * (len(positional) - len(a.defaults)) + a.defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+    out = []
+    for arg, default in pairs:
+        target = depends_target(default)
+        hit = (m, target) if target is not None else annotated_target(m, arg.annotation)
+        if hit is not None:
+            out.append(hit)
+    return out
+
+
+def denies(m: Module, node, depth=0) -> bool:
+    """Whether an expression builds an exception answering 401 or 403."""
+    if isinstance(node, ast.Name) and depth < 5:
+        definition = find_definition(m, node)
+        return definition is not None and not isinstance(definition[1], FUNCTIONS + (ast.ClassDef,)) and denies(*definition, depth + 1)
+    if not (isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "HTTPException"):
+        return False
+    status = next((k.value for k in node.keywords if k.arg == "status_code"), node.args[0] if node.args else None)
+    text = "" if status is None else ast.unparse(status)
+    return text in ("401", "403") or "HTTP_401_" in text or "HTTP_403_" in text
+
+
+def swallows(handler: ast.ExceptHandler) -> bool:
+    kinds = [None] if handler.type is None else getattr(handler.type, "elts", [handler.type])
+    broad = any(k is None or ast.unparse(k).split(".")[-1] in ("Exception", "BaseException", "HTTPException") for k in kinds)
+    return broad and not any(isinstance(n, ast.Raise) for n in ast.walk(handler))
+
+
+def rejects(m: Module, fn, stack=()) -> bool:
+    """Whether running the function can answer 401 or 403."""
+    if not isinstance(fn, FUNCTIONS) or fn in stack or len(stack) > 12:
+        return False
+    for target_module, target in parameter_dependencies(m, fn):
+        definition = find_definition(target_module, target)
+        # Only when injected: a direct call passes its own arguments.
+        if not stack and definition is not None and rejects_injected(*definition, (fn,)):
+            return True
+
+    def visit(node) -> bool:
+        if isinstance(node, FUNCTIONS + (ast.Lambda, ast.ClassDef)):
+            return False
+        if isinstance(node, ast.Try) and any(swallows(h) for h in node.handlers):
+            return any(visit(n) for h in node.handlers for n in h.body) or any(visit(n) for n in node.orelse + node.finalbody)
+        if isinstance(node, ast.Raise) and node.exc is not None and denies(m, node.exc):
+            return True
+        if isinstance(node, ast.Call):
+            definition = find_definition(m, node.func)
+            if definition is not None and rejects(*definition, stack + (fn,)):
+                return True
+        return any(visit(child) for child in ast.iter_child_nodes(node))
+
+    return any(visit(statement) for statement in fn.body)
+
+
+def rejects_injected(m: Module, fn, seen=()) -> bool:
+    if not isinstance(fn, FUNCTIONS) or fn in seen or len(seen) > 12:
+        return False
+    if rejects(m, fn):
+        return True
+    for target_module, target in parameter_dependencies(m, fn):
+        definition = find_definition(target_module, target)
+        if definition is not None and rejects_injected(*definition, seen + (fn,)):
+            return True
+    return False
+
+
+parameter_counts: dict[str, dict] = {}
+
+
+def parameter_guards(m: Module, fn) -> set[str]:
+    guards = set()
+    for target_module, target in parameter_dependencies(m, fn):
+        name = ast.unparse(target)
+        definition = find_definition(target_module, target)
+        guard = definition is not None and rejects_injected(*definition)
+        verdict = "guard" if guard else "unclassified" if definition is None else "no 401 or 403"
+        entry = parameter_counts.setdefault(name, {"verdict": verdict, "operations": 0})
+        entry["operations"] += 1
+        if guard:
+            guards.add(name)
+    return guards
+
+
 found: list[dict] = []
 unresolved: list[str] = []
 
@@ -285,9 +445,10 @@ def walk(m: Module, name: str, prefix: str, stack: tuple, inherited=frozenset())
     r = m.routers[name]
     base = prefix + string_or_note(m, r["prefix"], f"{name} prefix")
     guards = set(inherited) | r["guards"]
-    for method, path, line, route_guards in r["routes"]:
+    for method, path, line, route_guards, handler in r["routes"]:
         found.append({"method": method, "path": base + string_or_note(m, path, f"route path line {line}"),
-                      "file": str(m.file.relative_to(repo)), "line": line, "guards": sorted(guards | route_guards)})
+                      "file": str(m.file.relative_to(checkout)), "line": line,
+                      "guards": sorted(guards | route_guards | parameter_guards(m, handler))})
     for expr, inc_prefix_expr, inc_guards in r["includes"]:
         inc_prefix = string_or_note(m, inc_prefix_expr, f"include_router({ast.unparse(expr)}) prefix")
         target = resolve_router(m, expr)
@@ -304,4 +465,5 @@ for app in apps:
 
 print(json.dumps({"apps": apps, "routes": found, "unresolved": unresolved,
                   "unresolved_strings": sorted(set(unresolved_strings)),
+                  "parameter_dependencies": dict(sorted(parameter_counts.items())),
                   "modules_read": len(modules)}, indent=1))

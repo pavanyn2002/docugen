@@ -1,3 +1,4 @@
+import { openAccess } from '../../analysis/access.js';
 import type { EndpointEntry } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
@@ -204,7 +205,7 @@ function guardTable(context: PlanContext, endpoints: readonly EndpointEntry[]): 
     ...shown.map(
       (row) =>
         `| ${row.group} | \`${row.entry.method} ${row.entry.path}\` | ${
-          row.entry.middleware.length === 0 ? 'none declared' : row.entry.middleware.map((name) => `\`${name}\``).join(', ')
+          row.entry.middleware.length === 0 ? openAccess(row.entry) ?? 'none declared' : row.entry.middleware.map((name) => `\`${name}\``).join(', ')
         } |`,
     ),
   ];
@@ -212,7 +213,7 @@ function guardTable(context: PlanContext, endpoints: readonly EndpointEntry[]): 
   lines.push(
     '',
     `A guard is declared on ${rows.length - unguarded.length} of ${rows.length} endpoint(s); ` +
-      `${unguarded.length} declare none. A guard applied globally, outside the route declaration, ` +
+      `${unguarded.length} ${unguarded.some((row) => openAccess(row.entry) !== undefined) ? 'have none established (the table says where that is unresolved or optional)' : 'declare none'}. A guard applied globally, outside the route declaration, ` +
       'would not appear in this table.',
   );
 
@@ -220,9 +221,12 @@ function guardTable(context: PlanContext, endpoints: readonly EndpointEntry[]): 
     const listed = unguarded.slice(0, MAX_TABLE_ROWS);
     lines.push(
       '',
-      '**Endpoints with no guard declared on the route**',
+      unguarded.some((row) => openAccess(row.entry) !== undefined) ? '**Endpoints with no guard established on the route**' : '**Endpoints with no guard declared on the route**',
       '',
-      ...listed.map((row) => `- \`${row.entry.method} ${row.entry.path}\``),
+      ...listed.map((row) => {
+        const open = openAccess(row.entry);
+        return `- \`${row.entry.method} ${row.entry.path}\`${open === undefined ? '' : `: ${open}`}`;
+      }),
     );
     if (unguarded.length > listed.length) lines.push(`- … and ${unguarded.length - listed.length} more`);
   }

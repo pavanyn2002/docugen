@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openAccess } from '../analysis/access.js';
 import type { AgentBackend } from '../agents/types.js';
 import { extractJsonObject } from '../infer/cards.js';
 import { redactSecrets } from '../privacy/redact.js';
@@ -78,7 +79,7 @@ export interface PreparedUnit {
  */
 export function cacheSalt(endpoints: EndpointFacts, model: string | undefined): string {
   const facts = endpoints
-    .map((endpoint) => `${endpoint.method} ${endpoint.path} ${[...endpoint.middleware].sort(compareStrings).join(',')}`)
+    .map((endpoint) => `${endpoint.method} ${endpoint.path} ${[...endpoint.middleware].sort(compareStrings).join(',')}${openAccess(endpoint) ?? ''}`)
     .sort(compareStrings)
     .join('\n');
   return createHash('sha256').update(`${model ?? ''}\u0000${facts}`).digest('hex').slice(0, 16);

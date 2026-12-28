@@ -1,3 +1,4 @@
+import { openAccess } from '../../analysis/access.js';
 import { selectGraphNeighborhood } from '../../infer/graph-context.js';
 import type { Surface } from '../../surface/types.js';
 import type { EndpointEntry } from '../../types/entries.js';
@@ -85,7 +86,7 @@ function flowFacts(surface: Surface, endpoints: readonly EndpointEntry[]): strin
   const rows = [...endpoints]
     .sort((a, b) => compareStrings(a.path, b.path) || compareStrings(a.method, b.method))
     .map((entry) => {
-      const guards = entry.middleware.length === 0 ? 'none declared on the route' : entry.middleware.join(', ');
+      const guards = entry.middleware.length === 0 ? openAccess(entry) ?? 'none declared on the route' : entry.middleware.join(', ');
       const where = `${toPosix(entry.source.file)}${entry.source.line === undefined ? '' : `:${entry.source.line}`}`;
       return `- \`${entry.method} ${entry.path}\` — declared at ${where}; guards: ${guards}`;
     });

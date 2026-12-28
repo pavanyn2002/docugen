@@ -7,6 +7,7 @@ import type { Surface } from '../../surface/types.js';
 import { workspaceLabel } from '../../detect/ownership.js';
 import { isProtocolEntry, renderGrpcServices, renderRealtime } from './api-protocols.js';
 import { shapeLinks } from './api-shapes.js';
+import { accessNote, guardLabels, renderAccess } from './api-access.js';
 
 /** api.md — every endpoint the service serves, grouped by resource. */
 export function renderApiPage(args: {
@@ -86,7 +87,8 @@ export function renderApiPage(args: {
     {
       header: 'Middleware',
       render: (entry: EndpointEntry) => {
-        const own = ownMiddleware(entry).map((name) => `\`${name}\``);
+        const note = accessNote(entry);
+        const own = [...guardLabels(entry, ownMiddleware(entry)), ...(note === undefined ? [] : [note])];
         if ((shared.get(entry.application ?? '')?.length ?? 0) === 0) return own.length === 0 ? '—' : own.join(', ');
         return own.length === 0 ? '_shared only_' : ['_shared_', ...own].join(', ');
       },
@@ -130,6 +132,7 @@ export function renderApiPage(args: {
     ].join('\n'));
   }
   body += renderGatewayPolicies(result, outDir);
+  body += renderAccess(result.entries, outDir);
   // A repository that serves only gRPC or realtime endpoints has no HTTP table.
   if (httpEntries.length > 0 || protocolEntries.length === 0) body += section(`Endpoints (${httpEntries.length})`, '');
   for (const surface of endpointSurfaces) {
