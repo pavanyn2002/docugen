@@ -1,3 +1,4 @@
+import { extractionCoverage } from '../analysis/coverage.js';
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { runExtraction } from '../pipeline.js';
@@ -90,6 +91,10 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
           ...(moved.length === 0 ? {} : { moved }),
           ...(semantic === undefined ? {} : { semantic: semanticJson(semantic) }),
           behaviour: freshnessJson(freshness),
+          extractionCoverage: await extractionCoverage(run, {
+            files: expected, cards, freshness: freshness.cards,
+            answered: [...answers.values()].reduce((total, surface) => total + surface.answers.length, 0),
+          }),
           openQuestions,
           untriagedAnswers: untriaged,
           checkedFiles: expected.length,

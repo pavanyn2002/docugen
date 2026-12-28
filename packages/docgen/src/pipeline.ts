@@ -46,6 +46,8 @@ export interface RunResult {
    * build files. Optional so a run assembled by hand still renders.
    */
   readonly inventory?: Inventory;
+  /** How many files there are, and how many the readers opened (unknown when results came from the cache). */
+  readonly files?: { readonly discovered: number; readonly read?: number };
   /** Results keyed by extractor id, for extractors that ran. */
   readonly results: ReadonlyMap<ExtractorId, ExtractResult>;
   /** Portable graph projection of the static facts. Not yet used by renderers. */
@@ -237,6 +239,7 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
     config,
     stack,
     inventory,
+    ...(files.universe() === undefined ? {} : { files: { discovered: (files.universe() as readonly string[]).length, ...(cache === undefined ? { read: files.readCount() } : {}) } }),
     results,
     graph,
     symbolAdapters: symbolRun.adapters,

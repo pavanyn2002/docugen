@@ -1,4 +1,5 @@
 import { colors } from '../util/colors.js';
+import { COVERAGE_NOTE, coverageLines } from '../analysis/coverage.js';
 import { collectStatus } from '../status/collect.js';
 import type { Logger } from '../util/logger.js';
 
@@ -52,6 +53,12 @@ export async function runStatusCommand(options: StatusCommandOptions): Promise<v
       status.driftingFiles === 0 ? colors().green('up to date') : `${status.driftingFiles} file(s) stale`
     }`,
   );
+
+  if (status.extractionCoverage !== undefined) {
+    options.logger.heading('What was read');
+    for (const line of coverageLines(status.extractionCoverage)) options.logger.info(`  ${line}`);
+    options.logger.info(`  ${colors().dim(COVERAGE_NOTE)}`);
+  }
 
   if (status.unsupportedTechnologies.length > 0) {
     options.logger.warn(

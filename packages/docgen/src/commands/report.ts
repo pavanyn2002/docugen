@@ -1,7 +1,12 @@
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { runExtraction } from '../pipeline.js';
+import { COVERAGE_NOTE, coverageLines, extractionCoverage } from '../analysis/coverage.js';
 import { computeFindings, sortItems } from '../analysis/findings.js';
+import { loadAnswers } from '../questions/store.js';
+import { activeCards } from '../infer/active.js';
+import { loadCards } from '../infer/store.js';
+import { computeExpected } from '../verify/expected.js';
 import { EXTRACTOR_IDS } from '../types/core.js';
 import type { Logger } from '../util/logger.js';
 
@@ -32,6 +37,14 @@ export async function runReportCommand(options: ReportCommandOptions): Promise<v
 
   const result = await runExtraction({ config, logger: options.logger });
   const findings = await computeFindings(result);
+  const { files, freshness } = await computeExpected(result);
+  const answers = await loadAnswers(config.root);
+  const coverage = await extractionCoverage(result, {
+    files,
+    cards: activeCards([...(await loadCards(config.root)).values()], result.graph),
+    freshness: freshness.cards,
+    answered: [...answers.values()].reduce((total, surface) => total + surface.answers.length, 0),
+  });
 
   if (options.json) {
     options.logger.output(
@@ -49,6 +62,7 @@ export async function runReportCommand(options: ReportCommandOptions): Promise<v
               detected: [...(extractor?.detected ?? [])],
             };
           }),
+          extractionCoverage: coverage,
           unsupported: result.stack.unsupported.map((tech) => ({
             id: tech.id,
             name: tech.name,
@@ -76,6 +90,9 @@ export async function runReportCommand(options: ReportCommandOptions): Promise<v
   }
 
   renderCoverage(result, options.logger);
+  options.logger.heading('What was read');
+  for (const line of coverageLines(coverage)) options.logger.info(`  ${line}`);
+  options.logger.info(`  ${colors().dim(COVERAGE_NOTE)}`);
   renderFindings(findings, options.full === true, options.logger);
 }
 

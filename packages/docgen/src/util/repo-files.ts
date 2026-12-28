@@ -131,6 +131,11 @@ export class RepoFiles {
     return this.hashes.get(path.resolve(absolute));
   }
 
+  /** How many different files this run opened. */
+  readCount(): number {
+    return this.hashes.size;
+  }
+
   stats(): RepoFilesStats {
     return { ...this.counters, keptChars: this.keptChars };
   }

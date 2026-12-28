@@ -11,7 +11,9 @@ import { buildPending } from '../requirements/pending.js';
 import { countByKind } from '../requirements/render.js';
 import { scanTestReferences } from '../trace/scan.js';
 import { buildMatrix } from '../trace/matrix.js';
-import { computeExpectedFiles, findDrift } from '../verify/expected.js';
+import { extractionCoverage } from '../analysis/coverage.js';
+import type { ExtractionCoverage } from '../analysis/coverage.js';
+import { computeExpected, findDrift } from '../verify/expected.js';
 import { ENGINE_VERSION } from '../util/version.js';
 import { loadFeatureRecords } from '../features/store.js';
 import { toPosix } from '../util/paths.js';
@@ -50,6 +52,8 @@ export interface RepoStatus {
   readonly driftingFiles: number;
   /** Technologies detected but not parseable, so coverage is known-incomplete. */
   readonly unsupportedTechnologies: readonly string[];
+  /** What was read and what could not be. Counts, not accuracy. */
+  readonly extractionCoverage?: ExtractionCoverage;
   /** The same evidence graph used by impact, governance, and generated pages. */
   readonly graph: {
     readonly nodes: number;
@@ -102,10 +106,12 @@ export async function collectStatus(args: {
   });
   const matrix = buildMatrix({ requirements, cards, references, answers });
 
+  const { files, freshness } = await computeExpected(run);
+  const answered = [...answers.values()].reduce((total, surface) => total + surface.answers.length, 0);
   const drift = (await findDrift(
     config.root,
     toPosix(config.outDir),
-    await computeExpectedFiles(run),
+    files,
   )).filter((item) => item.kind !== 'moved');
 
   return {
@@ -115,7 +121,7 @@ export async function collectStatus(args: {
     surfaces: surfaceSet.surfaces.length,
     described: cards.length,
     openQuestions: buildQueue({ cards, answers }).questions.length,
-    answered: [...answers.values()].reduce((total, surface) => total + surface.answers.length, 0),
+    answered,
     untriaged: buildPending({ cards, answers, requirements }).length,
     requirements: countByKind(requirements),
     testable: matrix.testableCount,
@@ -125,6 +131,7 @@ export async function collectStatus(args: {
     untracedSurfaces: matrix.untracedSurfaces.length,
     driftingFiles: drift.length,
     unsupportedTechnologies: run.stack.unsupported.map((tech) => tech.name),
+    extractionCoverage: await extractionCoverage(run, { files, cards, freshness: freshness.cards, answered }),
     graph: {
       nodes: run.graph.nodes.length,
       edges: run.graph.edges.length,
