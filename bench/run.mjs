@@ -3,7 +3,7 @@
  * Accuracy suite: run docgen on pinned public repositories and compare what it
  * extracted with independent ground truth.
  *
- *   node bench/run.mjs [--only mealie] [--manifest <file>] [--cache <dir>] [--cli <path to dist/cli.js>] [--json]
+ *   node bench/run.mjs [--only mealie,gitea] [--manifest <file>] [--cache <dir>] [--cli <path to dist/cli.js>] [--json]
  *
  * Needs network (to clone), git and python3. Safety:
  * - Targets are cloned into the cache directory and never built, installed or run.
@@ -26,13 +26,19 @@ const option = (name, fallback) => {
   const index = args.indexOf(name);
   return index === -1 ? fallback : args[index + 1];
 };
-const only = option('--only');
+const only = option('--only')?.split(',').map((name) => name.trim()).filter((name) => name !== '');
 const cache = path.resolve(option('--cache', path.join(os.tmpdir(), 'docugen-bench')));
 const cli = path.resolve(option('--cli', path.join(here, '..', 'packages', 'docgen', 'dist', 'cli.js')));
 const asJson = args.includes('--json');
 const OUT_DIR = 'docs/docugen-bench';
 
 const manifest = JSON.parse(fs.readFileSync(path.resolve(option('--manifest', path.join(here, 'manifest.json'))), 'utf8'));
+// A name that matches nothing would otherwise run no check and exit 0.
+const unknown = (only ?? []).filter((name) => !manifest.repositories.some((repo) => repo.name === name));
+if (unknown.length > 0 || only?.length === 0) {
+  process.stderr.write(`No repository named ${unknown.join(', ') || '(empty)'} in the manifest. Known: ${manifest.repositories.map((repo) => repo.name).join(', ')}\n`);
+  process.exit(2);
+}
 const log = (message) => { if (!asJson) process.stderr.write(`${message}\n`); };
 const run = (command, argv, cwd) => execFileSync(command, argv, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -213,7 +219,7 @@ function measureColumns(snapshot, expected, check) {
 const report = [];
 let failed = false;
 for (const repo of manifest.repositories) {
-  if (only !== undefined && repo.name !== only) continue;
+  if (only !== undefined && !only.includes(repo.name)) continue;
   log(`${repo.name} (${repo.stack})`);
   const dir = checkout(repo);
   const { snapshot, seconds } = extract(dir);

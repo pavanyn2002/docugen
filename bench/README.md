@@ -8,7 +8,7 @@ code that nobody wrote for docgen.
 ```bash
 npm run build
 node bench/run.mjs                 # every repository in manifest.json
-node bench/run.mjs --only mealie   # one repository
+node bench/run.mjs --only mealie,gitea   # some repositories
 node bench/run.mjs --json          # machine-readable report on stdout
 ```
 
