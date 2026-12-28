@@ -75,7 +75,8 @@ interface ExtraAction {
   readonly name: string;
   readonly detail: boolean | undefined;
   readonly methods: readonly HttpMethod[];
-  readonly urlPath: string;
+  /** Undefined when `url_path` is not a pattern that can be written as a path. */
+  readonly urlPath: string | undefined;
   readonly permissions?: readonly string[];
 }
 
@@ -341,11 +342,21 @@ function readExtraActions(body: string): readonly ExtraAction[] {
       name,
       detail: detail === undefined ? undefined : detail === 'True',
       methods: verbs.filter((verb) => HTTP_VERBS.has(verb)).map((verb) => verb.toUpperCase() as HttpMethod),
-      urlPath: /\burl_path\s*=\s*(["'])([^"']*)\1/.exec(args)?.[2] ?? name,
+      urlPath: actionPath(args, name),
       ...(permissions === undefined ? {} : { permissions: identifierNames(permissions) }),
     });
   }
   return actions;
+}
+
+/** `url_path=r"by-uuid/(?P<uuid>[0-9a-f-]+)"` as `by-uuid/<uuid>`; the method's name when there is none. */
+function actionPath(args: string, name: string): string | undefined {
+  const value = splitArguments(args).find((arg) => /^url_path\s*=/.test(arg))?.replace(/^url_path\s*=\s*/, '');
+  if (value === undefined) return name;
+  const literal = /^[rRuU]?(["'])((?:(?!\1)[\s\S])*)\1$/.exec(value)?.[2];
+  if (literal === undefined) return undefined;
+  const written = literal.replace(/^\^|\$$/g, '').replace(/\(\?P<(\w+)>(?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\)/g, '<$1>');
+  return /[()[\]\\*+?|]/.test(written) ? undefined : written;
 }
 
 /** Text of a call's arguments, from just after its opening paren to the matching close. */
@@ -554,6 +565,17 @@ function drfRouterClass(
   };
   return extendsDrf(custom) ? { drf: true, custom } : { drf: false };
 }
+
+/** The mappings of a router class and of the classes it extends. */
+function routeMappingsOf(index: PythonIndex, cls: PyClass, depth = 0): readonly RouteMapping[] {
+  if (depth > 6) return [];
+  const parents = cls.bases.flatMap((base) => {
+    const parent = index.resolveClass(cls.file, base);
+    return parent === undefined || parent === cls ? [] : routeMappingsOf(index, parent, depth + 1);
+  });
+  return [...parents, ...(cls.routeMappings ?? [])];
+}
+
 const REGISTER = /^[ \t]*(\w+)\.register[ \t]*\(/gm;
 
 /** Routers declared in a file, with what is registered on each. */
@@ -582,7 +604,7 @@ export function routersOf(index: PythonIndex, file: string): ReadonlyMap<string,
       registrations: registrations.get(match[1] as string) ?? [],
       ...(kind.custom === undefined
         ? {}
-        : { customClass: { name: kind.custom.name, file: kind.custom.file, line: kind.custom.line, mappings: kind.custom.routeMappings ?? [] } }),
+        : { customClass: { name: kind.custom.name, file: kind.custom.file, line: kind.custom.line, mappings: routeMappingsOf(index, kind.custom) } }),
       ...(NESTED_ROUTERS.has(match[3] as string) ? { nestedIn: nestedArguments(match[4] as string, lineOf(source, match.index)) } : {}),
     });
   }
@@ -805,6 +827,15 @@ export function expandRouter(
     }
 
     for (const extra of facts.extraActions) {
+      if (extra.urlPath === undefined) {
+        gaps.push({
+          extractor: 'endpoints',
+          kind: 'drf-action-unresolved',
+          message: `@action on ${cls.name}.${extra.name} has a url_path that could not be read as a path, so its URL is not documented.`,
+          source: handler,
+        });
+        continue;
+      }
       if (extra.detail === undefined) {
         gaps.push({
           extractor: 'endpoints',

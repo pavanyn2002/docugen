@@ -70,7 +70,6 @@
             "openapi_operations.py",
             "src/Radarr.Api.V3/openapi.json"
           ],
-          "endpointPaths": "/api/v3",
           "measure": [
             "endpoints"
           ],

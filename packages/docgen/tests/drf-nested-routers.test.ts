@@ -70,11 +70,22 @@ urlpatterns = [path('', include(router.urls)), path('', include(lines.urls)), pa
 it('adds the methods a router class maps onto DRF routes, only for ViewSets that have them', async () => {
   const result = await django({
     ...BASE,
-    'shop/routers.py': "from rest_framework.routers import DefaultRouter\nclass BulkRouter(DefaultRouter):\n    def __init__(self, *args, **kwargs):\n        super().__init__(*args, **kwargs)\n        self.routes[0].mapping.update({\n            'put': 'bulk_update',\n            'delete': 'bulk_destroy',\n        })\n",
+    'shop/routers.py': "from rest_framework.routers import DefaultRouter\nclass BulkRouter(DefaultRouter):\n    def __init__(self, *args, **kwargs):\n        super().__init__(*args, **kwargs)\n        self.routes[0].mapping.update({\n            'put': 'bulk_update',\n            'delete': 'bulk_destroy',\n        })\nclass ShopRouter(BulkRouter):\n    pass\n",
     'shop/views.py': "from rest_framework import mixins, viewsets\nclass BulkMixin:\n    def bulk_destroy(self, request): ...\nclass OrderViewSet(BulkMixin, mixins.ListModelMixin, viewsets.GenericViewSet):\n    pass\nclass LineViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):\n    pass\n",
-    'shop/urls.py': "from .routers import BulkRouter\nfrom . import views\nrouter = BulkRouter()\nrouter.register('orders', views.OrderViewSet)\nrouter.register('lines', views.LineViewSet)\nurlpatterns = router.urls\n",
+    'shop/urls.py': "from .routers import ShopRouter\nfrom . import views\nrouter = ShopRouter()\nrouter.register('orders', views.OrderViewSet)\nrouter.register('lines', views.LineViewSet)\nurlpatterns = router.urls\n",
   });
   expect(routes(result)).toEqual(['DELETE /api/orders', 'GET /api/lines', 'GET /api/orders']);
+});
+
+it('reads url_path patterns, and never falls back to the method name when there is one', async () => {
+  const action = (urlPath: string, name: string): string => `    @action(detail=False, url_path=${urlPath})\n    def ${name}(self, request): ...\n`;
+  const result = await django({
+    ...BASE,
+    'shop/views.py': `from rest_framework import viewsets\nfrom rest_framework.decorators import action\nclass OrderViewSet(viewsets.GenericViewSet):\n${action('r"by-uuid/(?P<uuid>[0-9a-f-]{8}(?:x)?)"', 'by_uuid')}${action("'plain'", 'named')}${action('r"v[12]/x"', 'odd')}${action('PATH', 'computed')}`,
+    'shop/urls.py': "from rest_framework.routers import DefaultRouter\nfrom . import views\nrouter = DefaultRouter()\nrouter.register('orders', views.OrderViewSet)\nurlpatterns = router.urls\n",
+  });
+  expect(routes(result)).toEqual(['GET /api/orders/by-uuid/<uuid>', 'GET /api/orders/plain']);
+  expect(result.gaps.map((gap) => gap.kind)).toEqual(['drf-action-unresolved', 'drf-action-unresolved']);
 });
 
 it('says when routes are declared with Flask-AppBuilder', async () => {
