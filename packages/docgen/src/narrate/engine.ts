@@ -1,3 +1,4 @@
+import { normalisedSource } from '../logic/read.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -363,21 +364,34 @@ export function compareUnits(a: Pick<DocUnit, 'page' | 'order' | 'id'>, b: Pick<
 
 /** Content hash of a source file, with line endings normalised so a checkout setting cannot change it. */
 export async function hashSource(root: string, file: string): Promise<string | undefined> {
+  const text = await readSource(root, file);
+  return text === undefined ? undefined : shortHash(text);
+}
+
+async function readSource(root: string, file: string): Promise<string | undefined> {
   try {
     const contents = await fs.readFile(path.join(root, file), 'utf8');
     // A byte-order mark is an editor setting too, not a change to the code.
-    const normalised = (contents.charCodeAt(0) === 0xfeff ? contents.slice(1) : contents).replace(/\r\n/g, '\n');
-    return createHash('sha256').update(normalised).digest('hex').slice(0, 16);
+    return (contents.charCodeAt(0) === 0xfeff ? contents.slice(1) : contents).replace(/\r\n/g, '\n');
   } catch {
     return undefined;
   }
 }
 
+const shortHash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+async function hashLogic(file: string, text: string): Promise<string | undefined> {
+  const normalised = await normalisedSource(file, text);
+  return normalised === undefined ? undefined : shortHash(normalised);
+}
+
 async function hashSources(root: string, files: readonly string[]): Promise<readonly UnitSource[]> {
   const sources: UnitSource[] = [];
   for (const file of [...files].sort(compareStrings)) {
-    const hash = await hashSource(root, file);
-    if (hash !== undefined) sources.push({ file, hash });
+    const text = await readSource(root, file);
+    if (text === undefined) continue;
+    const logic = await hashLogic(file, text);
+    sources.push({ file, hash: shortHash(text), ...(logic === undefined ? {} : { logic }) });
   }
   return sources;
 }
@@ -386,7 +400,11 @@ async function hashSources(root: string, files: readonly string[]): Promise<read
 export async function changedSources(root: string, unit: Pick<DocUnit, 'sources'>): Promise<readonly string[]> {
   const changed: string[] = [];
   for (const source of unit.sources) {
-    if ((await hashSource(root, source.file)) !== source.hash) changed.push(source.file);
+    const text = await readSource(root, source.file);
+    if (text !== undefined && shortHash(text) === source.hash) continue;
+    // Reformatted, or only its comments changed: it still says the same.
+    if (text !== undefined && source.logic !== undefined && await hashLogic(source.file, text) === source.logic) continue;
+    changed.push(source.file);
   }
   return changed;
 }

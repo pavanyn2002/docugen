@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CardEvidence } from './freshness.js';
 
 /**
  * What the LLM is allowed to return, and nothing else.
@@ -79,6 +80,8 @@ export interface FeatureCard {
   readonly promptVersion: string;
   /** Ids of unknowns that a recorded human answer has since resolved. */
   readonly answered: readonly string[];
+  /** The code each statement was written from. Absent on cards written before it was recorded. */
+  readonly evidence?: CardEvidence;
 }
 
 /** A surface the model was asked about but could not be described. */

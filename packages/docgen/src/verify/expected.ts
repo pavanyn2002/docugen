@@ -6,6 +6,10 @@ import type { RenderedFile } from '../render/index.js';
 import { BEHAVIOUR_DIR, renderBehaviourIndex, renderBehaviourPage } from '../infer/behaviour.js';
 import { loadCards } from '../infer/store.js';
 import { activeCards } from '../infer/active.js';
+import { freshnessOfCards, relocateCitations } from '../infer/freshness.js';
+import type { CardFreshness } from '../infer/freshness.js';
+import { logicOf } from '../logic/evidence.js';
+import { evidenceFile } from '../logic/record.js';
 import { loadAnswers } from '../questions/store.js';
 import { loadRequirements } from '../requirements/store.js';
 import { buildPending } from '../requirements/pending.js';
@@ -42,6 +46,18 @@ import type { WalkthroughRecord } from '../walkthrough/schema.js';
  * what exists, never invents what has not been inferred.
  */
 export async function computeExpectedFiles(run: RunResult, options: { readonly walkthroughRecords?: readonly WalkthroughRecord[] } = {}): Promise<readonly RenderedFile[]> {
+  return (await computeExpected(run, options)).files;
+}
+
+/** Stored descriptions whose code has moved on since they were written. */
+export interface DescriptionFreshness {
+  readonly cards: readonly CardFreshness[];
+  /** Guide units, with the source files that changed since. */
+  readonly guide: readonly { readonly id: string; readonly title: string; readonly changed: readonly string[] }[];
+}
+
+/** {@link computeExpectedFiles}, with how fresh each stored description is. */
+export async function computeExpected(run: RunResult, options: { readonly walkthroughRecords?: readonly WalkthroughRecord[] } = {}): Promise<{ readonly files: readonly RenderedFile[]; readonly freshness: DescriptionFreshness }> {
   const root = run.config.root;
   const outDir = toPosix(run.config.outDir);
 
@@ -60,12 +76,18 @@ export async function computeExpectedFiles(run: RunResult, options: { readonly w
   ];
   files.push(...(await computeGovernanceFiles(run)));
   files.push(...walkthroughFiles);
+  const evidence = await evidenceFile(run, outDir);
+  if (evidence !== undefined) files.push(evidence);
+
+  const freshness = cards.length === 0 ? new Map<string, CardFreshness>()
+    : await freshnessOfCards({ run, logic: await logicOf(run), surfaces: buildPlanContext(run).surfaces, cards, answers });
 
   for (const card of cards) {
     files.push({
       path: `${outDir}/${BEHAVIOUR_DIR}/${card.slug}.md`,
       contents: renderBehaviourPage({
-        card,
+        card: await relocateCitations(await logicOf(run), card),
+        freshness: freshness.get(card.surfaceId),
         answers: answers.get(card.surfaceId),
         context: run.context,
         outDir,
@@ -76,7 +98,7 @@ export async function computeExpectedFiles(run: RunResult, options: { readonly w
   if (cards.length > 0) {
     files.push({
       path: `${outDir}/${BEHAVIOUR_DIR}.md`,
-      contents: renderBehaviourIndex({ cards, answers, context: run.context, outDir }),
+      contents: renderBehaviourIndex({ cards, answers, freshness, context: run.context, outDir }),
     });
   }
 
@@ -159,7 +181,15 @@ export async function computeExpectedFiles(run: RunResult, options: { readonly w
 
   // Every producer above stamps the same front matter; scope its fingerprint
   // to each page here, once, so `check` and `sync` agree with `extract`.
-  return scopePageFingerprints(files).sort((a, b) => compareStrings(a.path, b.path));
+  return {
+    files: scopePageFingerprints(files).sort((a, b) => compareStrings(a.path, b.path)),
+    freshness: {
+      cards: [...freshness.values()].sort((a, b) => compareStrings(a.slug, b.slug)),
+      guide: guideUnits.filter((unit) => staleUnits.has(unit.id))
+        .map((unit) => ({ id: unit.id, title: unit.title, changed: staleUnits.get(unit.id) ?? [] }))
+        .sort((a, b) => compareStrings(a.id, b.id)),
+    },
+  };
 }
 
 export type DriftKind = 'missing' | 'changed' | 'orphaned';

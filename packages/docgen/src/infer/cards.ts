@@ -11,9 +11,11 @@ import { buildSurfaceContext } from './context.js';
 import type { ContextLimits } from './context.js';
 import type { ExtractionBundleLike } from './facts.js';
 import { featureCardSchema } from './types.js';
+import { answersDigest, cardFreshness, recordCardEvidence, relocateCitations } from './freshness.js';
+import type { RunLogic } from '../logic/evidence.js';
 import type { CardFailure, FeatureCard, InferenceResult } from './types.js';
 import { renderAnswersForPrompt } from '../questions/store.js';
-import type { SurfaceAnswers } from '../questions/store.js';
+import type { Answer, SurfaceAnswers } from '../questions/store.js';
 import { redactSecrets } from '../privacy/redact.js';
 import type { EvidenceExcerpt } from './context.js';
 import type { FeatureCardBody } from './types.js';
@@ -46,6 +48,12 @@ export interface InferOptions {
    * On by default; `bootstrap --no-verify` turns it off.
    */
   readonly verify?: boolean;
+  /**
+   * The code's logic and each surface's endpoints and jobs. With it, the code
+   * behind every statement is recorded on the card, and only surfaces whose
+   * code changed are written again. Without it, cards are reused by input hash.
+   */
+  readonly evidence?: { readonly logic: RunLogic; readonly entries: ReadonlyMap<string, readonly string[]> };
 }
 
 /**
@@ -82,15 +90,13 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
     // surface whose code and answers are unchanged produces the same card, so
     // there is nothing to gain from paying for it again.
     const previous = options.previous?.get(surface.id);
-    if (
-      options.force !== true &&
-      previous !== undefined &&
-      previous.inputHash === inputHash &&
-      previous.promptVersion === cardPromptVersion(options.verify !== false)
-    ) {
-      cards.push({ ...previous, answered: surfaceAnswers.map((answer) => answer.questionId) });
-      reused.push(surface.id);
-      continue;
+    if (options.force !== true && previous !== undefined && previous.promptVersion === cardPromptVersion(options.verify !== false)) {
+      const kept = await reusable(previous, inputHash, surfaceAnswers, options);
+      if (kept !== undefined) {
+        cards.push({ ...kept, inputHash, answered: surfaceAnswers.map((answer) => answer.questionId) });
+        reused.push(surface.id);
+        continue;
+      }
     }
 
     options.logger.info(
@@ -180,6 +186,7 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       inputHash,
       promptVersion: cardPromptVersion(options.verify !== false),
       answered: surfaceAnswers.map((answer) => answer.questionId),
+      ...(await evidenceField(body, surface.id, surfaceAnswers, options)),
     });
   }
 
@@ -189,6 +196,41 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
     reused,
     backendId: options.backend.id,
   };
+}
+
+async function evidenceField(body: FeatureCardBody, surfaceId: string, answers: readonly Answer[], options: InferOptions): Promise<Pick<FeatureCard, 'evidence'>> {
+  if (options.evidence === undefined) return {};
+  return {
+    evidence: await recordCardEvidence({
+      logic: options.evidence.logic,
+      body,
+      entries: options.evidence.entries.get(surfaceId) ?? [],
+      answers,
+      ...(options.model === undefined ? {} : { model: options.model }),
+    }),
+  };
+}
+
+/**
+ * The stored card when it still stands, or undefined when it has to be written
+ * again.
+ *
+ * Three cases keep it. Its recorded evidence is unchanged, even if other code
+ * in the same files is not. Or its inputs are identical and it is older than
+ * evidence recording, in which case the evidence is added now: the same input
+ * means the same code. An unchanged input is not enough on its own, because a
+ * helper the excerpts did not show may have changed.
+ */
+async function reusable(previous: FeatureCard, inputHash: string, answers: readonly Answer[], options: InferOptions): Promise<FeatureCard | undefined> {
+  const sameInput = previous.inputHash === inputHash;
+  if (options.evidence === undefined) return sameInput ? previous : undefined;
+  if (previous.evidence === undefined) return sameInput ? { ...previous, ...(await evidenceField(previous.body, previous.surfaceId, answers, options)) } : undefined;
+  const entries = options.evidence.entries.get(previous.surfaceId) ?? [];
+  const { state } = await cardFreshness({ logic: options.evidence.logic, card: previous, entries, answers: [] });
+  if (state !== 'current') return undefined;
+  if (!sameInput && (entries.length === 0 || previous.evidence.answers !== answersDigest(answers))) return undefined;
+  // Statements that only moved keep working line links.
+  return sameInput ? previous : relocateCitations(options.evidence.logic, previous);
 }
 
 /**

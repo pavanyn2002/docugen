@@ -4,6 +4,8 @@ import { runExtraction } from '../pipeline.js';
 import { chunkSurfaces } from '../surface/chunk.js';
 import { resolveBackend } from '../agents/registry.js';
 import { assertInferenceAllowed, assertSomethingWasProduced, reportBackends } from './inference-policy.js';
+import { entriesBySurface } from '../infer/freshness.js';
+import { logicOf } from '../logic/evidence.js';
 import { inferCards } from '../infer/cards.js';
 import { loadCards, saveCards } from '../infer/store.js';
 import { syncGenerated } from '../verify/write.js';
@@ -133,6 +135,7 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     ...(options.force === undefined ? {} : { force: options.force }),
     ...(options.limit === undefined ? {} : { maxSurfaces: options.limit }),
     verify: options.noVerify !== true,
+    evidence: { logic: await logicOf(run), entries: entriesBySurface(run, surfaceSet.surfaces) },
     logger: options.logger,
   });
 

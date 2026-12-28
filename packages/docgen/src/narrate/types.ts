@@ -183,6 +183,8 @@ export interface DocUnit {
 export interface UnitSource {
   readonly file: string;
   readonly hash: string;
+  /** Digest without formatting and comments, so reformatting a file does not make its sections stale. */
+  readonly logic?: string;
 }
 
 export interface UnitFailure {

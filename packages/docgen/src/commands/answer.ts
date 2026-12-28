@@ -2,6 +2,10 @@ import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { loadQuestionCards } from '../narrate/questions.js';
 import { BEHAVIOR_CONFIRMATION } from '../infer/verification.js';
+import { entriesBySurface, entryDigests } from '../infer/freshness.js';
+import { logicOf } from '../logic/evidence.js';
+import { buildPlanContext } from '../narrate/plan.js';
+import { runExtraction } from '../pipeline.js';
 import { syncGenerated } from '../verify/write.js';
 import { toPosix } from '../util/paths.js';
 import { loadAnswers, recordAnswer } from '../questions/store.js';
@@ -75,6 +79,12 @@ export async function runAnswerCommand(options: AnswerCommandOptions): Promise<v
   const existing = (await loadAnswers(config.root)).get(card.surfaceId);
   const previous = existing?.answers.find((answer) => answer.questionId === options.questionId);
 
+  // The code the answer was given about, so a later change can ask for it to be
+  // confirmed again. The answer itself is never altered by that.
+  const run = await runExtraction({ config, logger: options.logger });
+  const entries = entriesBySurface(run, buildPlanContext(run).surfaces).get(card.surfaceId) ?? [];
+  const evidence = entries.length === 0 ? undefined : { entries: entryDigests((await logicOf(run)).evidence, entries) };
+
   await recordAnswer({
     root: config.root,
     surfaceId: card.surfaceId,
@@ -86,6 +96,7 @@ export async function runAnswerCommand(options: AnswerCommandOptions): Promise<v
       answeredBy: (await currentGitEmail(config.root)) ?? 'unknown',
       answeredAt: new Date().toISOString(),
       ...(options.note === undefined ? {} : { note: options.note }),
+      ...(evidence === undefined ? {} : { evidence }),
     },
   });
 

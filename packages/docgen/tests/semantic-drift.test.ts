@@ -170,7 +170,7 @@ describe('docgen diff on deliberate code changes', () => {
       'additive endpoint added POST /orders',
       'info config changed PORT .default',
     ]);
-    expect(result.counts).toEqual({ breaking: 4, security: 1, additive: 2, info: 1 });
+    expect(result.counts).toEqual({ breaking: 4, security: 1, behaviour: 0, additive: 2, info: 1 });
     const guard = result.changes.find((change: SemanticChange) => change.impact === 'security');
     expect(guard.message).toBe('DELETE /orders/:orderId lost `auth` and now has no guard or middleware.');
   });
@@ -317,7 +317,7 @@ describe('diff rules', () => {
   it('parses --fail-on', () => {
     expect(parseFailOn(undefined)).toEqual([]);
     expect(parseFailOn('none')).toEqual([]);
-    expect(parseFailOn('any')).toEqual(['breaking', 'security', 'additive', 'info']);
+    expect(parseFailOn('any')).toEqual(['breaking', 'security', 'behaviour', 'additive', 'info']);
     expect(parseFailOn('breaking, security')).toEqual(['breaking', 'security']);
     expect(() => parseFailOn('breaking,oops')).toThrow(/oops/);
   });

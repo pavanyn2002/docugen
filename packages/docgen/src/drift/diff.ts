@@ -1,5 +1,6 @@
 import { compareStrings } from '../util/sort.js';
 import { compareShapes } from './shape-diff.js';
+import type { EvidenceComparison, LogicEdit } from '../logic/record.js';
 import type {
   ColumnFacts,
   ConfigFacts,
@@ -16,6 +17,8 @@ import type {
  *   breaking  an existing caller or deployment can stop working
  *             (endpoint or column removed, parameter or type changed)
  *   security  access control became weaker (a guard was removed)
+ *   behaviour the logic behind an endpoint or job changed; whether that matters is
+ *             for a reviewer, because the tool only knows that the code differs
  *   additive  something new exists; nothing existing changed
  *   info      worth knowing, not a contract change (file moved, default changed,
  *             extraction coverage changed)
@@ -24,10 +27,10 @@ import type {
  * a guard renamed from `auth` to `requireAuth` is reported as one removed and
  * one added, because the extractor cannot prove the two are equivalent.
  */
-export type ChangeImpact = 'breaking' | 'security' | 'additive' | 'info';
-export const CHANGE_IMPACTS: readonly ChangeImpact[] = ['breaking', 'security', 'additive', 'info'];
+export type ChangeImpact = 'breaking' | 'security' | 'behaviour' | 'additive' | 'info';
+export const CHANGE_IMPACTS: readonly ChangeImpact[] = ['breaking', 'security', 'behaviour', 'additive', 'info'];
 
-export type ChangeCategory = 'endpoint' | 'shape' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage';
+export type ChangeCategory = 'endpoint' | 'shape' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage' | 'behaviour';
 
 export interface SemanticChange {
   readonly category: ChangeCategory;
@@ -47,6 +50,9 @@ export interface SemanticChange {
    * another shape, sorted. A change is reported once per shape, not per endpoint.
    */
   readonly endpoints?: readonly string[];
+  /** Behaviour changes only: the file the changed code is in, and what differs in its text. */
+  readonly evidence?: string;
+  readonly edits?: readonly LogicEdit[];
 }
 
 export interface SnapshotComparison {
@@ -60,7 +66,7 @@ export interface SnapshotComparison {
 }
 
 /** Compare two snapshots. Pure and deterministic. */
-export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotComparison {
+export function diffSnapshots(before: Snapshot, after: Snapshot, behaviour?: EvidenceComparison): SnapshotComparison {
   const changes: SemanticChange[] = [];
   const incomparable: string[] = [];
 
@@ -128,15 +134,42 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotCompar
       { field: 'unresolved', before: String(was), after: String(now) });
   }
 
+  // A guard edited on a route's own registration line is already reported as a
+  // guard change; the same line as behaviour would say it twice.
+  const guarded = new Set(changes.filter((change) => change.category === 'endpoint' && change.field === 'guards').map((change) => change.subject));
+  for (const change of behaviour?.changes ?? []) {
+    if (change.registration && change.entries.every((entry) => guarded.has(entry))) continue;
+    changes.push(behaviourChange(change));
+  }
+
   const sorted = changes.sort((x, y) =>
     CHANGE_IMPACTS.indexOf(x.impact) - CHANGE_IMPACTS.indexOf(y.impact) ||
     compareStrings(x.category, y.category) ||
     compareStrings(x.subject, y.subject) ||
     compareStrings(x.field ?? '', y.field ?? '') ||
     compareStrings(x.change, y.change));
-  const counts: Record<ChangeImpact, number> = { breaking: 0, security: 0, additive: 0, info: 0 };
+  const counts: Record<ChangeImpact, number> = { breaking: 0, security: 0, behaviour: 0, additive: 0, info: 0 };
   for (const change of sorted) counts[change.impact] += 1;
   return { changes: sorted, incomparable: incomparable.sort(compareStrings), counts };
+}
+
+function behaviourChange(change: EvidenceComparison['changes'][number]): SemanticChange {
+  const { entries } = change;
+  const reach = entries.length === 0 ? '' : ` Used by ${entries.slice(0, 3).join(', ')}${entries.length > 3 ? ` and ${entries.length - 3} more` : ''}.`;
+  const { edits } = change;
+  const what = edits.slice(0, 3).map((edit) => edit.message).join('; ') + (edits.length > 3 ? `; and ${edits.length - 3} more difference(s)` : '');
+  return {
+    category: 'behaviour',
+    change: 'changed',
+    subject: change.symbol,
+    impact: 'behaviour',
+    message: `Behavioural evidence changed in ${change.symbol} (${change.file}). ${what}.${reach} Review required.`,
+    evidence: change.file,
+    endpoints: entries,
+    edits,
+    ...(edits.length === 1 && edits[0]?.before !== undefined ? { before: edits[0].before } : {}),
+    ...(edits.length === 1 && edits[0]?.after !== undefined ? { after: edits[0].after } : {}),
+  };
 }
 
 function keyedDiff<T>(

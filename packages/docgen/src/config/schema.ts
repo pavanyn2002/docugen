@@ -193,6 +193,16 @@ export const docgenConfigSchema = z
       .strict()
       .prefault({}),
 
+    /**
+     * Behavioural evidence: a digest of the logic behind each endpoint and job,
+     * committed as `evidence.json`, so `check` reports a changed threshold or
+     * status code even when no route or column changed. Static, no model.
+     */
+    evidence: z
+      .object({ enabled: z.boolean().default(true) })
+      .strict()
+      .prefault({}),
+
     /** Append `docs/generated/** linguist-generated=true` to .gitattributes (SPEC 6.2). */
     gitattributes: z.boolean().default(true),
 

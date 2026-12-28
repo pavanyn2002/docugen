@@ -28,6 +28,7 @@ import { projectRenderResults } from './projection.js';
 import { scopePageFingerprints } from './markdown.js';
 import { assertGeneratedPath, assertGeneratedTargets, isGeneratedFile } from '../util/generated.js';
 import { computeWalkthroughFiles } from '../walkthrough/render.js';
+import { evidenceFile } from '../logic/record.js';
 import { buildSnapshot, serialiseSnapshot, SNAPSHOT_FILE } from '../drift/snapshot.js';
 
 /** A file to write: repo-relative POSIX path and its full contents. */
@@ -164,7 +165,9 @@ export interface WriteReport {
 export async function writeAll(run: RunResult): Promise<WriteReport> {
   const findings = await computeFindings(run);
   const walkthroughFiles = await computeWalkthroughFiles(run);
+  const evidence = await evidenceFile(run, run.config.outDir.split(path.sep).join('/').replace(/\/+$/, ''));
   const files = [
+    ...(evidence === undefined ? [] : [evidence]),
     ...renderAll(run, findings, {
       behaviour: run.graph.nodes.some((node) => node.kind === 'surface') &&
         await hasGeneratedPage(run.config.root, `${run.config.outDir}/behaviour.md`),
