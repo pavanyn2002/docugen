@@ -54,9 +54,11 @@ Read [Upgrading to 2.1](docs/upgrading-to-2-1.md): committed pages change once.
   repositories without a single arrow.
 - `impact` treated the files a changed file imports as changed.
 - `traffic` did not match a wildcard in the middle of a path.
-- Crashes on a very long method chain, on generic names in the graph, and on
-  committed bundles of several megabytes. Scripts over 5 MB are skipped and
-  reported as `source-file-too-large`.
+- Crashes on a generated file that joins thousands of strings (coder) and on a multi-line generic type
+  name in the graph (nocodb).
+- Committed bundles of several megabytes made a run take minutes. Scripts over
+  5 MB are skipped and reported as `source-file-too-large` (invoiceninja: 100 s to
+  18 s).
 
 ### Changed
 

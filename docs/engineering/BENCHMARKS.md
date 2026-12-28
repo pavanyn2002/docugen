@@ -4,6 +4,216 @@ Measured numbers only. Each table says what was run, on what and when. Do not
 compare numbers across environments. Re-measure on the same machine before and
 after a change that claims to make something faster.
 
+## 2.1 (unreleased), 2026-12-28
+
+Before is the published 2.0.0 package from npm. After is this branch. Both ran on
+the same container (4 vCPU, Node 22.23.5), with the same clones, truth and
+scorer. Precision and recall are exact matches. Raw commands are at the end of
+this section.
+
+### Manifest repositories
+
+These were used during development, so they show that defects are fixed and
+nothing else moved. They do not predict accuracy on other code.
+
+| Repository | Check | 2.0.0 | 2.1 |
+|---|---|---|---|
+| open-webui (FastAPI, 327 endpoints) | endpoints P / R | 1 / 1 | 1 / 1 |
+| | exact guard set | **0.061** | **1** (307 guarded) |
+| mealie (FastAPI, 292) | endpoints P / R | 1 / 1 | 1 / 1 |
+| | exact guard set | 0.997 | 1 (176 guarded) |
+| | foreign keys P / R, nullability, cardinality | not recorded | 1 / 1, 1, 1 (112) |
+| immich-baseurl (NestJS, 200) | endpoints P / R | **0.859 / 0.850** | **1 / 1** |
+| gitea (Go, 564) | endpoints P / R | 0.936 / 0.957 | 0.938 / 0.961 (22 more differ in notation only, 0 missing) |
+
+The other 13 entries (immich, firefly-iii, photoprism, portainer, eshop, klaw,
+forem, petclinic-rest, symfony-demo, mastodon, chatwoot, jellyfin,
+bitwarden-server) and grpc-gateway have the same values in both, listed in the
+2.0.0 tables below.
+
+What the remaining endpoint disagreements are, counted by `bench/reconcile.mjs`:
+
+| Repository | Exact | Other notation | Missing | Prefix missing | In the code, not in the spec | Unconfirmed |
+|---|---|---|---|---|---|---|
+| firefly-iii | 244 | 0 | 0 | 0 | 3 | 0 |
+| photoprism | 147 | 1 | 2 | 0 | 15 | 0 |
+| portainer | 248 | 23 | 19 | 8 | 21 | 1 |
+| gitea | 542 | 22 | 0 | 0 | 14 | 0 |
+| klaw | 167 | 0 | 0 | 0 | 74 | 1 |
+| forem | 151 | 12 | 0 | 0 | 39 | 0 |
+
+### Repositories docgen had not been developed against
+
+Each set was measured once before its failures were looked at. **That first
+measurement is the only evidence here about unseen code.** The last column is the
+same repositories after the fixes, and is a regression check. Recall is the share
+of the documented operations that docgen lists with exactly that method and path.
+
+| Set 1 | Stack | Truth | 2.0.0 | First measurement | After fixes |
+|---|---|---|---|---|---|
+| gotify | Go, Gin | 43 | 0.930 | 0.930 | 0.977 |
+| answer | Go, Gin | 205 | 0.020 | 0.020 | 0.956 |
+| coder | Go, chi | 519 | crashed | crashed | 0.740 |
+| radarr | ASP.NET Core | 241 | 0.050 | 0.050 | 1 |
+| coolify | Laravel | 334 | 0.997 | 0.997 | 0.997 |
+| chatwoot | Rails | 157 | 0.994 | 0.994 | 0.994 |
+| flagsmith | Django REST | 627 | 0.297 | 0.297 | 0.791 |
+| netbox | Django REST | 1,256 | 0.683 | 0.683 | 0.998 |
+| superset | Flask-AppBuilder | 387 | 0 | 0 | 0 (now reported as gaps) |
+
+| Set 2 | Stack | Truth | 2.0.0 | First measurement | After fixes |
+|---|---|---|---|---|---|
+| vikunja | Go, Echo | 172 | 0.884 | 0.884 | 0.890 |
+| prefect | FastAPI | 180 | 0 | 0 | 0.989 |
+| nocodb | NestJS | 166 | crashed | crashed | 0.886 |
+| invoiceninja | Laravel | 416 | 0.957 (100 s) | crashed (a defect of this branch) | 0.957 (18 s) |
+| solidus | Rails | 171 | 0.994 | 0.994 | 0.994 |
+| kavita | ASP.NET Core | 575 | 1 | 1 | 1 |
+| localai | Go, Echo | 748 | 0.527 | 0.527 | 0.971 |
+| formbricks | Next.js | 33 | 1 | 1 | 1 |
+
+Four first measurements were scored again, because the benchmark and not docgen
+was wrong: it compared `{id}` with a pattern literally (netbox 0.226, flagsmith
+0.086 as first printed), compared case where ASP.NET Core does not (radarr 0), and
+the kavita and formbricks entries had a wrong path filter or notation (0.950 and
+0.394). The rescored values are shown.
+
+**What this says about unseen code:** on first contact, 5 of 17 repositories were
+above 0.95, 4 were between 0.5 and 0.95, 5 were below 0.3 and 3 crashed. How a project registers its routes
+matters more than its framework.
+
+What is still wrong after the fixes:
+
+- **coder:** 108 routes are listed without the front of their path, because an
+  enterprise module registers them through a field of another package. 102 of
+  the 108 are marked unresolved; 6 are not.
+- **flagsmith, nocodb:** most misses are routes of packages or enterprise modules
+  that are not in the repository.
+- **superset:** Flask-AppBuilder is not read.
+- **vikunja:** 14 routes have a path computed by a method call; each is a gap.
+- **invoiceninja:** 14 of the misses are `POST` in the document and `PUT` in the code.
+- Precision against these documents is a lower bound, because most list part of
+  the API (chatwoot documents 157 of about 820). Extra routes were checked only by
+  whether their path is written in the file they are said to come from.
+
+### Module dependencies
+
+Compared with `truth/*_edges.py`, which parse imports on their own. mealie
+needs Python 3.14 to parse its own files and has two import roots; with an older
+interpreter the truth script skips ten files and precision reads 0.973:
+
+| Repository | Edges, 2.0.0 | Edges, 2.1 | P / R | Arrows in the overview, 2.0.0 → 2.1 |
+|---|---|---|---|---|
+| mealie (Python) | 251 (frontend only) | 3,497 | 1 / 0.999 | 0 → 99 |
+| klaw (Java) | 1,579 (frontend only) | 4,193 | 1 / 1, without 355 wildcard-import edges | 1 → 83 |
+| jellyfin (.NET projects) | 0 | 94 | 1 / 1 | 0 → 85 |
+| gitea (Go) | 694 (frontend only) | 4,483 | 1 / 0.9997 | 4 → 83 |
+
+### Diagrams
+
+Every diagram of the 34 different repositories above (18 manifest entries, 17
+holdouts, one in both), parsed with Mermaid's own parser: 398 diagrams, 0 invalid,
+0 over Mermaid's default size, 38 with nothing to draw. The parser checks syntax;
+it does not check that a picture is easy to read.
+
+### Changed logic (mutation suites)
+
+`tests/mutations-*.test.ts` change one thing in a small application and look at
+the report. Four applications (FastAPI, Express, Go, schema), 74 changes.
+
+| | Reported | Not reported |
+|---|---|---|
+| Real change (50) | 50 | 0 |
+| Harmless change (24) | 4 | 20 |
+
+The four are equivalent rewrites, such as an inverted condition with its branches
+swapped. The changes were written by the people who wrote the feature, so 50 of 50
+shows that the covered kinds work, not a detection rate for real commits.
+
+### Statements against the code they cite
+
+| Check | Result |
+|---|---|
+| True statements: every rule sentence docgen states itself, on five repositories (mealie, gitea, klaw, immich, forem) | 0 of 3,941 rejected |
+| The same sentences with one number changed | 352 of 353 rejected |
+
+### AI descriptions
+
+`node bench/ai/run.mjs`: four cases (Express, Go, FastAPI, and part of mealie),
+seven surfaces, facts and traps written by hand, statements judged by a second
+model call. Run on 2026-12-28 at commit `89890a7` with Claude Code 2.1.358 and its
+default model; prompts `feature-card.v4` and `doc-verify.v4`.
+
+| Measure | Result |
+|---|---|
+| Statements published | 97 |
+| Judged true | 96 (0.990); before checks 0.981 |
+| Contradicting the code | 0 |
+| Overstated / unsupported | 1 / 0 |
+| Citations that bear on the statement | all |
+| Expected facts found | 42 of 43 |
+| Business rules found | 28 of 29 |
+| Authorization facts found | 7 of 7 |
+| Traps stated | 0 |
+| Removed by the code checks / by the second pass | 1 / 8 (judged right to remove: 1 / 7) |
+| Tokens and cost, writing and checking | 449,076 in, 35,718 out, $2.62 |
+
+Three earlier runs of the same day, on earlier commits, published 0.984, 0.965 and
+0.979. The sample is small, three of the cases are synthetic, and the judge is a
+model, so these are not an error rate for other repositories.
+
+### Time, memory and size
+
+`docgen sync` on a copy with file times kept, one process at a time. "Edited" adds
+a blank line to one controller. Wall time, then peak RSS. One run each; RSS varies
+between runs by 100 MB or more.
+
+| Repository | Build | Cold | Nothing changed | `check` | `--no-cache` | Edited | Generated |
+|---|---|---|---|---|---|---|---|
+| mealie | 2.0.0 | 2.2 s, 249 MB | 1.2 s, 206 MB | 1.2 s | 2.1 s | 2.1 s | 0.59 MB |
+| | 2.1 | 5.0 s, 390 MB | 1.6 s, 244 MB | 1.6 s | 4.9 s | 5.2 s | 1.46 MB |
+| immich | 2.0.0 | 4.1 s, 409 MB | 1.7 s, 261 MB | 1.7 s | 3.9 s | 4.0 s | 0.73 MB |
+| | 2.1 | 6.3 s, 506 MB | 2.0 s, 265 MB | 2.1 s | 6.6 s | 6.4 s | 1.65 MB |
+| klaw | 2.0.0 | 2.9 s, 314 MB | 1.2 s, 205 MB | 1.2 s | 2.8 s | 2.2 s | 0.55 MB |
+| | 2.1 | 6.0 s, 441 MB | 1.5 s, 249 MB | 1.4 s | 5.8 s | 5.6 s | 1.87 MB |
+| gitea | 2.0.0 | 8.6 s, 407 MB | 1.8 s, 269 MB | 1.8 s | 8.4 s | 8.4 s | 1.41 MB |
+| | 2.1 | 21.6 s, 768 MB | 2.7 s, 392 MB | 2.7 s | 20.4 s | 20.9 s, 1,009 MB | 6.04 MB |
+
+The added time is reading the code behind every handler, and module imports of
+languages 2.0.0 did not read. An edit reads all handlers again, because the
+evidence is cached as a whole.
+
+getsentry/sentry (about 23,000 files), `--dry-run --no-cache`, one run each:
+
+| Command | Heap limit | 2.0.0 | 2.1 |
+|---|---|---|---|
+| `extract` | 1 GB | 47 s, 1,378 MB RSS | 58 s, 1,698 MB RSS |
+| `sync` | 4 GB | 42 s, 2,889 MB RSS | 59 s, 2,237 MB RSS |
+| `sync` | 1 GB | not run | completes, 68 s, 1,694 MB RSS |
+
+### Repeatability
+
+- Two complete passes over all 35 repositories gave the same measured values.
+- The packed package, installed from its tarball and run without network access,
+  wrote byte-identical files on Node 20.11.0, 22.23.5 and 24.0.0 for mealie, klaw and
+  immich, and `check` passed afterwards both with and without the cache. This was
+  on Linux only. Windows and macOS are covered by CI, which has not run on this
+  branch.
+
+### Commands
+
+```bash
+npm ci && npm run build
+node bench/run.mjs --cache <dir>                                        # manifest
+node bench/run.mjs --manifest bench/holdouts.json --cache <dir>         # the two sets
+node bench/run.mjs --cli <path to a 2.0.0 install>/dist/cli.js --cache <dir>   # before
+node bench/diagrams.mjs <dir>
+PYTHON=python3.14 node bench/module-edges.mjs <dir>/mealie python "" dev/code-generation
+node bench/module-edges.mjs <dir>/klaw java                              # also jellyfin csharp, gitea go
+(cd packages/docgen && DOCGEN_MUTATION_REPORT=out.jsonl npx vitest run tests/mutation)
+node bench/ai/run.mjs --cache <dir>                                     # calls a paid model
+```
+
 ## Environment for the 2026-11-30 baseline
 
 - Cloud container: 4 vCPU, 16 GB RAM, Linux 6.18, Node 22.23.5, npm 10.9.9.
@@ -365,4 +575,6 @@ detection, the evidence graph and rendering.
 - `check` and `sync` wall time separately from `extract` on large repositories.
 - `docgen index` (symbol graph) on sentry. The 1.4.0 index took 219 s, which
   has not been re-measured.
-- Drift-detection accuracy beyond the controlled fixtures in `tests/semantic-drift.test.ts`.
+- Drift-detection accuracy on real commit histories, beyond the controlled
+  fixtures in `tests/semantic-drift.test.ts` and `tests/mutations-*.test.ts`.
+- Guard accuracy outside FastAPI, against an independent truth.
