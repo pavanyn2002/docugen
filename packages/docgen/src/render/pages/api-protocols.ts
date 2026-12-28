@@ -1,5 +1,6 @@
 import type { EndpointEntry, ShapeRef } from '../../types/entries.js';
 import { compareStrings } from '../../util/sort.js';
+import { accessNote, guardLabels } from './api-access.js';
 import { certaintyBadge, code, section, sourceLink, table } from '../markdown.js';
 
 /**
@@ -16,8 +17,10 @@ export function isProtocolEntry(entry: EndpointEntry): boolean {
   return entry.method === 'RPC' || entry.method === 'WS' || entry.method === 'EVENT';
 }
 
-const guards = (entry: EndpointEntry): string =>
-  entry.middleware.length === 0 ? '—' : entry.middleware.map((name) => `\`${name}\``).join(', ');
+const guards = (entry: EndpointEntry): string => {
+  const note = accessNote(entry);
+  return [...guardLabels(entry, entry.middleware), ...(note === undefined ? [] : [note])].join(', ') || '—';
+};
 
 const where = (entry: EndpointEntry, outDir: string): string =>
   `${sourceLink(entry.handler ?? entry.source, outDir)}${certaintyBadge(entry.certainty)}`;

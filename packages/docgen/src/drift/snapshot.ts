@@ -47,6 +47,12 @@ export interface EndpointFacts {
   readonly params: readonly string[];
   /** Middleware in run order; auth guards appear here. */
   readonly guards: readonly string[];
+  /**
+   * What the code shows about who may call the endpoint, where a reader
+   * classifies dependencies (FastAPI). Absent for other frameworks and in
+   * snapshots written before it was recorded.
+   */
+  readonly access?: AccessFacts;
   readonly request?: string;
   readonly response?: string;
   /** Key of the request shape in the `shapes` section. */
@@ -59,6 +65,26 @@ export interface EndpointFacts {
   readonly specExcluded?: boolean;
   readonly certainty: string;
   readonly file: string;
+}
+
+export interface AccessFacts {
+  /** `guarded`, `optional`, `unresolved` or `none-found`; see `AccessStatus`. */
+  readonly status: string;
+  /** Sorted by name. Absent when there are none. */
+  readonly dependencies?: readonly DependencyFacts[];
+}
+
+export interface DependencyFacts {
+  readonly name: string;
+  /** `authentication`, `authorization`, `ordinary` or `unresolved`. */
+  readonly kind: string;
+  /** Where it is declared, when that is not a handler parameter: `dependencies` or `class`. */
+  readonly via?: string;
+  /** Authentication that lets a request without credentials through. */
+  readonly optional?: true;
+  /** What an authorization check looks at. */
+  readonly checks?: readonly string[];
+  readonly scopes?: readonly string[];
 }
 
 export interface RouteFacts {
@@ -189,6 +215,7 @@ export function buildSnapshot(results: ReadonlyMap<ExtractorId, ExtractResult>):
           ...(entry.application === undefined ? {} : { application: entry.application }),
           params: [...entry.params],
           guards: [...entry.middleware],
+          ...accessFacts(entry),
           ...(entry.requestShape === undefined ? {} : { request: entry.requestShape.name }),
           ...(entry.responseShape === undefined ? {} : { response: entry.responseShape.name }),
           ...shapeKeys(catalog, entry),
@@ -274,6 +301,20 @@ function protocolFacts(entry: EndpointsResult['entries'][number]): Pick<Endpoint
     ...(entry.protocol === undefined ? {} : { protocol: entry.protocol }),
     ...(entry.streaming === undefined ? {} : { streaming: entry.streaming }),
   };
+}
+
+/** `access`, only where the reader established it. Evidence stays in the pages: it has line numbers. */
+function accessFacts(entry: EndpointsResult['entries'][number]): Pick<EndpointFacts, 'access'> {
+  if (entry.access === undefined) return {};
+  const dependencies = entry.access.dependencies.map((item): DependencyFacts => ({
+    name: item.name,
+    kind: item.kind,
+    ...(item.via === 'parameter' ? {} : { via: item.via }),
+    ...(item.optional === true ? { optional: true as const } : {}),
+    ...(item.checks === undefined ? {} : { checks: [...item.checks] }),
+    ...(item.scopes === undefined ? {} : { scopes: [...item.scopes] }),
+  }));
+  return { access: { status: entry.access.status, ...(dependencies.length === 0 ? {} : { dependencies }) } };
 }
 
 /** `requestKey` / `responseKey`: which entry of the `shapes` section the endpoint uses. */

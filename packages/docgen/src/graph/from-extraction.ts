@@ -190,6 +190,7 @@ function addEndpoints(builder: EvidenceGraphBuilder, result: EndpointsResult): v
         ...(endpoint.exclusiveBranches === undefined ? {} : { exclusiveBranches: endpoint.exclusiveBranches }),
         params: endpoint.params,
         middleware: endpoint.middleware,
+        ...(endpoint.access === undefined ? {} : { access: endpoint.access.status }),
         ...(endpoint.specStatus === undefined ? {} : { specStatus: endpoint.specStatus }),
         ...(endpoint.openApiSources === undefined
           ? {}
