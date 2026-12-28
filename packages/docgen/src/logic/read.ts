@@ -293,9 +293,15 @@ function readStatements(node: Node, language: LogicLanguage, skip: ReadonlySet<N
   const flush = (depth: number): void => {
     const visible = tokens.filter((token) => token.hidden !== true);
     if (visible.some((token) => !/^(?:[)\]},;]|end)$/.test(token.x))) {
+      let raw: string | undefined = joinTokens(tokens);
+      let text = '';
       statements.push({
         depth,
-        text: safeText(joinTokens(tokens)),
+        // Masking is the slowest step here, and most statements of a file are never looked at.
+        get text() {
+          if (raw !== undefined) { text = safeText(raw); raw = undefined; }
+          return text;
+        },
         startLine: tokens.reduce((least, token) => Math.min(least, token.a), Infinity),
         endLine: tokens.reduce((most, token) => Math.max(most, token.b), 0),
         refs: refsOf(tokens),

@@ -73,6 +73,7 @@ const GO_VALUE = /^(?:const |var |\t)([A-Za-z_]\w*)(?:,[ \t]*\w+)*(?:[ \t]+[\w.[
 const NOT_CALLABLE: ReadonlySet<string> = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'synchronized', 'constructor', 'new', 'super', 'this']);
 
 export class LogicProject {
+  private readonly packageNames = new Map<string, Promise<readonly UnitRef[]>>();
   private readonly parsed = new Map<string, Promise<FileLogic | undefined>>();
   private readonly indexes = new Map<LogicLanguage, Promise<DefinitionIndex>>();
   private readonly fileSet: ReadonlySet<string>;
@@ -393,6 +394,18 @@ export class LogicProject {
   }
 
   private async fromIndex(file: FileLogic, head: string, second: string | undefined): Promise<readonly UnitRef[]> {
+    if (file.language !== 'go') return this.lookUp(file, head, second);
+    // Every file of a package that imports the same module gets the same answer.
+    const key = `${path.posix.dirname(file.file)}\0${file.imports.get(head)?.module ?? ''}\0${head}\0${second ?? ''}`;
+    let found = this.packageNames.get(key);
+    if (found === undefined) {
+      found = this.lookUp(file, head, second);
+      this.packageNames.set(key, found);
+    }
+    return found;
+  }
+
+  private async lookUp(file: FileLogic, head: string, second: string | undefined): Promise<readonly UnitRef[]> {
     const { types, callables, values } = await this.index(file.language);
     const directory = path.posix.dirname(file.file);
     if (file.language === 'go') {
@@ -431,24 +444,48 @@ export class LogicProject {
 }
 
 /** Type names a variable is declared or constructed with, as written near its use. */
-function typesOf(variable: string, texts: readonly string[]): readonly string[] {
-  if (!/^[$@\w]+$/.test(variable)) return [];
+const typePatterns = new Map<string, { readonly forms: readonly RegExp[]; readonly depends: RegExp }>();
+
+function patternsFor(variable: string): { readonly forms: readonly RegExp[]; readonly depends: RegExp } {
+  const known = typePatterns.get(variable);
+  if (known !== undefined) return known;
   const name = variable.replace(/[$@]/g, '\\$&');
-  const patterns = [
-    new RegExp(`(?<![\\w.$])${name}\\??: (?:Annotated\\[|Optional\\[|readonly )?([A-Za-z_][\\w.]*)`),
-    new RegExp(`(?<![\\w$])(?:self\\.|this\\.|@)?${name}(?:: [^=]{1,80})? :?= (?:await |new |& ?)?([A-Z_][\\w.]*)(?:\\(|\\.new\\b| \\{|\\{)`),
-    new RegExp(`(?<![\\w.])((?:[\\w]+\\.)*[A-Z]\\w*)(?: ?<[^;(){}]*>)?\\??(?:\\[\\])? \\$?${name}(?![\\w$])`),
-    new RegExp(`(?<![\\w.])${name} \\*? ?((?:\\w+\\.)?[A-Z]\\w*)`),
-    new RegExp(`Depends\\(([A-Z]\\w*)\\)`),
-  ];
+  const made = {
+    forms: [
+      new RegExp(`(?<![\\w.$])${name}\\??: (?:Annotated\\[|Optional\\[|readonly )?([A-Za-z_][\\w.]*)`),
+      new RegExp(`(?<![\\w$])(?:self\\.|this\\.|@)?${name}(?:: [^=]{1,80})? :?= (?:await |new |& ?)?([A-Z_][\\w.]*)(?:\\(|\\.new\\b| \\{|\\{)`),
+      new RegExp(`(?<![\\w.])((?:[\\w]+\\.)*[A-Z]\\w*)(?: ?<[^;(){}]*>)?\\??(?:\\[\\])? \\$?${name}(?![\\w$])`),
+      new RegExp(`(?<![\\w.])${name} \\*? ?((?:\\w+\\.)?[A-Z]\\w*)`),
+    ],
+    depends: new RegExp(`(?<![\\w.])${name}\\b[^,]{0,60}Depends\\(`),
+  };
+  typePatterns.set(variable, made);
+  return made;
+}
+
+/** The statements of a unit are asked about once per name it uses, so answers are kept with them. */
+const typesFound = new WeakMap<readonly string[], Map<string, readonly string[]>>();
+
+function typesOf(variable: string, texts: readonly string[]): readonly string[] {
+  let answers = typesFound.get(texts);
+  if (answers === undefined) typesFound.set(texts, answers = new Map());
+  const known = answers.get(variable);
+  if (known !== undefined) return known;
+  const found = findTypes(variable, texts);
+  answers.set(variable, found);
+  return found;
+}
+
+function findTypes(variable: string, all: readonly string[]): readonly string[] {
+  if (!/^[$@\w]+$/.test(variable)) return [];
+  // Every form names the variable, and most statements do not.
+  const texts = all.filter((text) => text.includes(variable));
+  if (texts.length === 0) return [];
+  const { forms, depends } = patternsFor(variable);
   const found: string[] = [];
-  for (const [index, pattern] of patterns.entries()) {
-    for (const text of texts) {
-      // The bare `Depends(Service)` form names a type only for its own parameter.
-      if (index === 4 && !new RegExp(`(?<![\\w.])${name}\\b[^,]{0,60}Depends\\(`).test(text)) continue;
-      const type = pattern.exec(text)?.[1];
-      if (type !== undefined && !found.includes(type)) found.push(type);
-    }
-  }
+  const add = (type: string | undefined): void => { if (type !== undefined && !found.includes(type)) found.push(type); };
+  for (const pattern of forms) for (const text of texts) add(pattern.exec(text)?.[1]);
+  // The bare `Depends(Service)` form names a type only for its own parameter.
+  for (const text of texts) if (text.includes('Depends(') && depends.test(text)) add(/Depends\(([A-Z]\w*)\)/.exec(text)?.[1]);
   return found;
 }
