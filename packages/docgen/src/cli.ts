@@ -747,13 +747,15 @@ export function buildCli(): Command {
     .command('bootstrap')
     .description('infer a feature card per surface using an LLM — this one costs money')
     .option('--force', 'regenerate every surface, even unchanged ones', false)
+    .option('--only <surfaces>', 'comma-separated surfaces to describe, by page name, e.g. api-refund', (value: string) => value.split(',').map((item) => item.trim()).filter((item) => item !== ''))
     .option('--limit <n>', 'only process the first N surfaces', (value: string) => Number(value))
     .option('--dry-run', 'report what would run, and which backends are available', false)
     .option('--no-verify', 'skip the second pass that re-checks every statement (halves the cost)')
-    .action(async (commandOptions: { force?: boolean; limit?: number; dryRun?: boolean; verify?: boolean }) => {
+    .action(async (commandOptions: { force?: boolean; only?: readonly string[]; limit?: number; dryRun?: boolean; verify?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runBootstrapCommand({
         ...repositoryContext(globals),
+        ...(commandOptions.only === undefined ? {} : { only: commandOptions.only }),
         ...(commandOptions.limit === undefined ? {} : { limit: commandOptions.limit }),
         force: commandOptions.force === true,
         noVerify: commandOptions.verify === false,

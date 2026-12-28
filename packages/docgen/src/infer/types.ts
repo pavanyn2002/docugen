@@ -66,6 +66,13 @@ export type Claim = z.infer<typeof claimSchema>;
 export type Unknown = z.infer<typeof unknownSchema>;
 
 /** A rendered card plus the provenance needed to decide whether to re-run it. */
+export interface RejectedClaim {
+  readonly text: string;
+  /** `consistency`: the code states otherwise. `verification`: a second model pass did not confirm it. */
+  readonly stage: 'consistency' | 'verification';
+  readonly reason: string;
+}
+
 export interface FeatureCard {
   readonly surfaceId: string;
   readonly slug: string;
@@ -80,6 +87,8 @@ export interface FeatureCard {
   readonly promptVersion: string;
   /** Ids of unknowns that a recorded human answer has since resolved. */
   readonly answered: readonly string[];
+  /** Statements the model wrote that were not published, and why. */
+  readonly rejected?: readonly RejectedClaim[];
   /** The code each statement was written from. Absent on cards written before it was recorded. */
   readonly evidence?: CardEvidence;
 }

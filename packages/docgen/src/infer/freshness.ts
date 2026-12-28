@@ -9,6 +9,7 @@ import { splitKey } from '../logic/record.js';
 import type { UnitKey } from '../logic/project.js';
 import type { Answer, SurfaceAnswers } from '../questions/store.js';
 import { ENGINE_VERSION } from '../util/version.js';
+import { checkConsistency, consistencyFacts } from './consistency.js';
 import { compareStrings } from '../util/sort.js';
 import type { Claim, FeatureCard, FeatureCardBody } from './types.js';
 
@@ -53,6 +54,8 @@ export type FreshnessState =
   | 'stale'
   /** The cited statement is unchanged, the code around it is not. */
   | 'partially-stale'
+  /** The cited code is unchanged and states something else: the statement was never right. */
+  | 'contradictory'
   /** The cited code no longer exists. */
   | 'missing-evidence'
   /** Written before evidence was recorded: nothing to compare with. */
@@ -64,6 +67,8 @@ export interface ClaimFreshness {
   readonly state: FreshnessState;
   /** Units whose change caused the state. */
   readonly changed: readonly UnitKey[];
+  /** What the code states instead, when that can be read from it. */
+  readonly reason?: string;
 }
 
 export interface CardFreshness {
@@ -182,14 +187,21 @@ export async function cardFreshness(args: {
     return changed.length === 0 ? [] : [{ questionId: answer.questionId, answeredBy: answer.answeredBy, answeredAt: answer.answeredAt, entries: changed }];
   });
 
+  // Compared with the code as it is now, so a statement that was already wrong
+  // when it was published is found too.
+  const facts = consistencyFacts([], args.answers);
+  const disagreement = async (claim: Pick<Claim, 'text' | 'evidence'>): Promise<string | undefined> => {
+    const checked = await checkConsistency({ logic, claim, facts });
+    return checked.verdict === 'contradicted' ? checked.reason : undefined;
+  };
+
   if (card.evidence === undefined) {
-    return {
-      ...base,
-      state: 'verification-required',
-      claims: claimsOf(card.body).map(([claim, { text }]) => ({ claim, text, state: 'verification-required' as const, changed: [] })),
-      entries: [],
-      answersToReview,
-    };
+    const claims: ClaimFreshness[] = [];
+    for (const [key, claim] of claimsOf(card.body)) {
+      const reason = await disagreement(claim);
+      claims.push({ claim: key, text: claim.text, state: reason === undefined ? 'verification-required' : 'contradictory', changed: [], ...(reason === undefined ? {} : { reason }) });
+    }
+    return { ...base, state: claims.some((claim) => claim.state === 'contradictory') ? 'contradictory' : 'verification-required', claims, entries: [], answersToReview };
   }
 
   const recorded = card.evidence;
@@ -207,16 +219,28 @@ export async function cardFreshness(args: {
     const gone = evidence.cites.filter((cite) => hashes.get(cite.unit) === undefined).map((cite) => cite.unit);
     const rewritten: UnitKey[] = [];
     const around: UnitKey[] = [];
+    /** Where the cited statements are now; one that was rewritten is taken from the line it was on. */
+    const cited: { file: string; line: number | undefined }[] = [];
     for (const [index, cite] of evidence.cites.entries()) {
-      if (gone.includes(cite.unit) || !changedUnit(cite.unit)) continue;
+      if (gone.includes(cite.unit)) continue;
+      const { file } = splitKey(cite.unit);
       const line = await findRegion(logic.project, cite, claim.evidence[index]?.line);
+      if (line !== undefined) cited.push({ file, line });
+      if (!changedUnit(cite.unit)) continue;
       (line === undefined ? rewritten : around).push(cite.unit);
+      if (line !== undefined) continue;
+      const before = { file, line: claim.evidence[index]?.line };
+      if ((await readCitation(logic.project, before))?.unit === cite.unit) cited.push(before);
     }
     const helpers = evidence.uses.filter(changedUnit);
-    const state: FreshnessState = gone.length > 0 ? 'missing-evidence'
+    const compared: FreshnessState = gone.length > 0 ? 'missing-evidence'
       : rewritten.length > 0 || helpers.length > 0 ? 'stale'
         : around.length > 0 ? 'partially-stale' : 'current';
-    claims.push({ claim: key, text: claim.text, state, changed: [...new Set([...gone, ...rewritten, ...helpers, ...(state === 'partially-stale' ? around : [])])].sort(compareStrings) });
+    const changed = [...new Set([...gone, ...rewritten, ...helpers, ...(compared === 'partially-stale' ? around : [])])].sort(compareStrings);
+    const reason = gone.length > 0 ? undefined : await disagreement({ text: claim.text, evidence: cited });
+    // Changed code explains the disagreement; unchanged code means the statement was never right.
+    const state = reason !== undefined && compared !== 'stale' ? 'contradictory' : compared;
+    claims.push({ claim: key, text: claim.text, state, changed, ...(reason === undefined ? {} : { reason }) });
   }
 
   const entries = [...new Set([...Object.keys(recorded.entries), ...Object.keys(now)])].sort(compareStrings).flatMap((entry): CardFreshness['entries'] => {
@@ -228,6 +252,7 @@ export async function cardFreshness(args: {
 }
 
 function overall(claims: readonly ClaimFreshness[], entriesChanged: boolean): FreshnessState {
+  if (claims.some((claim) => claim.state === 'contradictory')) return 'contradictory';
   if (claims.every((claim) => claim.state === 'current')) return entriesChanged ? 'partially-stale' : 'current';
   if (claims.every((claim) => claim.state === 'missing-evidence')) return 'missing-evidence';
   return claims.every((claim) => claim.state === 'stale' || claim.state === 'missing-evidence') ? 'stale' : 'partially-stale';
@@ -263,6 +288,7 @@ export function describeState(state: FreshnessState): string {
     case 'current': return 'the code it cites is unchanged';
     case 'stale': return 'the code it cites has changed';
     case 'partially-stale': return 'code near what it cites has changed';
+    case 'contradictory': return 'the code it cites states something else';
     case 'missing-evidence': return 'the code it cites no longer exists';
     case 'verification-required': return 'it was written before evidence was recorded, so changes since cannot be ruled out';
   }

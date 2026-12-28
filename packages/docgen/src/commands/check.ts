@@ -224,7 +224,7 @@ export function reportFreshness(freshness: DescriptionFreshness, options: { read
     const affected = card.claims.filter((claim) => claim.state !== 'current');
     logger.info(`  ${c.yellow(card.state)}  ${card.title}: ${describeState(card.state)}`);
     if (card.state === 'verification-required') continue;
-    for (const claim of affected.slice(0, 3)) logger.info(`    ${c.dim(claim.state)} "${claim.text.length > 110 ? `${claim.text.slice(0, 107)}…` : claim.text}"`);
+    for (const claim of affected.slice(0, 3)) logger.info(`    ${c.dim(claim.state)} "${claim.text.length > 110 ? `${claim.text.slice(0, 107)}…` : claim.text}"${claim.reason === undefined ? '' : ` ${claim.reason}`}`);
     if (affected.length > 3) logger.info(`    ${c.dim(`… and ${affected.length - 3} more statement(s)`)}`);
     const units = [...new Set(affected.flatMap((claim) => claim.changed))].slice(0, 4).map((unit) => { const { file, symbol } = splitKey(unit); return symbol === '' ? file : `${file} (${symbol})`; });
     if (units.length > 0) logger.info(`    ${c.dim(`evidence: ${units.join(', ')}`)}`);

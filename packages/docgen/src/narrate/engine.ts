@@ -1,3 +1,5 @@
+import { checkConsistency } from '../infer/consistency.js';
+import type { RunLogic } from '../logic/evidence.js';
 import { normalisedSource } from '../logic/read.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -41,6 +43,8 @@ export interface GenerateOptions {
   readonly root: string;
   readonly specs: readonly UnitSpec[];
   readonly endpoints: EndpointFacts;
+  /** The code's logic, to check statements against what they cite without a model. */
+  readonly logic?: RunLogic;
   readonly answers: ReadonlyMap<string, SurfaceAnswers>;
   readonly backend: AgentBackend;
   readonly limits: EvidenceLimits;
@@ -273,7 +277,13 @@ export async function generateUnits(options: GenerateOptions): Promise<GenerateR
         else removed.push({ sectionId: section.id, text: claim.text, stage: 'citation', reason: issue });
       }
 
-      const checked = factCheckClaims(cited, options.endpoints, subjectOf(spec, section.id));
+      const agreeing: GuideClaim[] = [];
+      for (const claim of cited) {
+        const checked = options.logic === undefined ? undefined : await checkConsistency({ logic: options.logic, claim, facts: spec.facts });
+        if (checked === undefined || checked.verdict === 'consistent') agreeing.push(claim);
+        else removed.push({ sectionId: section.id, text: claim.text, stage: 'fact-check', reason: checked.reason });
+      }
+      const checked = factCheckClaims(agreeing, options.endpoints, subjectOf(spec, section.id));
       removed.push(...checked.removed.map((item) => ({ sectionId: section.id, ...item })));
       questions.push(...checked.questions);
       if (checked.kept.length > 0) {

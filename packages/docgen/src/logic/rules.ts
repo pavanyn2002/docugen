@@ -34,6 +34,18 @@ export interface UnitRules {
   readonly rules: readonly Rule[];
   /** Outcomes left out because of {@link MAX_RULES}. */
   readonly omitted: number;
+  /** Conditions with constants and locals written out, for checking statements against. */
+  readonly decisions: readonly UnitDecision[];
+}
+
+export interface UnitDecision {
+  /** Lines of the condition and of what it leads to. */
+  readonly lines: readonly number[];
+  /** Normalised text of the condition's statement. */
+  readonly text: string;
+  readonly condition: Expression;
+  /** Its first outcome turns the caller away: a 4xx or 5xx answer, or a raised error. */
+  readonly refuses: boolean;
 }
 
 const MAX_RULES = 40;
@@ -98,6 +110,33 @@ const STATUS_BY_NAME: ReadonlyMap<string, number> = new Map([
   ...Object.entries(STATUS_CODES).map(([code, name]) => [plain(name as string), Number(code)] as const),
   ['unprocessablecontent', 422], ['requestentitytoolarge', 413], ['internalerror', 500],
 ]);
+
+/** Every HTTP status some code states, by number or by name. */
+export function statusesIn(code: string): readonly number[] {
+  const found: number[] = [];
+  for (const match of code.matchAll(/\bHTTP_([1-5]\d\d)_|\bStatus([1-5]\d\d)[A-Z]/g)) found.push(Number(match[1] ?? match[2]));
+  for (const match of code.matchAll(/\b(?:HttpStatus|HTTPStatus|HttpStatusCode|http)\.(?:Status)?([A-Z][A-Za-z_]+)|\b(?:new |raise |throw )([A-Z]\w+?)(?:Exception|Error)?\(|\breturn (?:this\.)?([A-Z]\w+)\(|\bhead :(\w+)|\bstatus: :(\w+)/g)) {
+    const status = STATUS_BY_NAME.get(plain(match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? ''));
+    if (status !== undefined) found.push(status);
+  }
+  return found;
+}
+
+/** A condition with every name that has one fixed value replaced by it. */
+function writtenOut(expression: Expression, meaning: Meaning, depth = 0): Expression {
+  const read = (part: Expression): Expression => writtenOut(part, meaning, depth);
+  switch (expression.kind) {
+    case 'any': case 'all': return { ...expression, parts: expression.parts.map(read) };
+    case 'not': return { ...expression, part: read(expression.part) };
+    case 'compare': return { ...expression, right: read(expression.right) };
+    case 'choice': return { ...expression, then: read(expression.then), otherwise: read(expression.otherwise) };
+    case 'code': {
+      const stands = depth < 3 ? meaning(expression.text) : undefined;
+      return stands === undefined || stands.kind === 'literal' ? expression : writtenOut(stands, meaning, depth + 1);
+    }
+    default: return expression;
+  }
+}
 
 /** The HTTP status a statement states, by number or by a standard constant's name. */
 function statusOf(text: string, file: FileLogic): number | undefined {
@@ -232,6 +271,7 @@ const NESTED_FUNCTION = /^(?:async )?(?:def|function|func|fun|class)\b/;
 export async function rulesOf(project: LogicProject, file: FileLogic, unit: LogicUnit): Promise<UnitRules> {
   const meaning = await meaningsIn(project, file, unit);
   const rules: Rule[] = [];
+  const decisions: UnitDecision[] = [];
 
   const add = (at: LogicStatement, path: Path, outcome: Outcome): void => {
     const value = outcome.value;
@@ -281,6 +321,15 @@ export async function rulesOf(project: LogicProject, file: FileLogic, unit: Logi
       if (branch !== undefined) {
         const condition = parseExpression(branch.condition);
         const otherwise = branch.keyword === 'elif';
+        const first = branch.rest !== '' ? branch.rest : children.at(-1)?.at.text ?? '';
+        const leads = outcomeOf(first, file, meaning);
+        const written = writtenOut(condition, meaning);
+        decisions.push({
+          lines: [at.startLine, ...children.map((child) => child.at.startLine)],
+          text,
+          condition: branch.keyword === 'unless' ? { kind: 'not', part: written } : written,
+          refuses: leads !== undefined && (leads.status !== undefined && leads.status >= 400 || THROWS.test(first)),
+        });
         if (!otherwise) chain = [];
         const inner = narrow(path, condition, branch.keyword === 'unless', otherwise ? 'otherwise, ' : '');
         chain.push(branch.keyword === 'unless' ? { kind: 'not', part: condition } : condition);
@@ -378,5 +427,5 @@ export async function rulesOf(project: LogicProject, file: FileLogic, unit: Logi
   // One unconditional `return` is what the function does, not a decision.
   const decides = rules.some((rule) => rule.when.length > 0 || /, never (?:below|above) /.test(rule.outcome));
   const kept = decides ? rules : [];
-  return { unit: unitKey(file.file, unit.name), file: file.file, symbol: unit.name.replace(/^@/, ''), rules: kept.slice(0, MAX_RULES), omitted: Math.max(0, kept.length - MAX_RULES) };
+  return { unit: unitKey(file.file, unit.name), file: file.file, symbol: unit.name.replace(/^@/, ''), rules: kept.slice(0, MAX_RULES), omitted: Math.max(0, kept.length - MAX_RULES), decisions };
 }

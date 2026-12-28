@@ -33,6 +33,7 @@ const REVIEW = '`needs review`';
 
 /** Marks a statement whose code moved on. Nothing for one that still stands. */
 function freshnessBadge(state: FreshnessState | undefined): string {
+  if (state === 'contradictory') return '`contradicted` ';
   if (state === 'stale' || state === 'missing-evidence') return `${STALE} `;
   return state === 'partially-stale' ? `${REVIEW} ` : '';
 }
@@ -97,6 +98,14 @@ function renderFreshness(freshness: CardFreshness | undefined): string {
       'code is unchanged is brought up to date without calling a model.',
     ]);
   }
+  const wrong = freshness.claims.filter((claim) => claim.state === 'contradictory');
+  if (wrong.length > 0) {
+    return warning([
+      `\`contradicted\` **${wrong.length} of ${freshness.claims.length} statement(s) on this page disagree with the code they cite:**`,
+      ...wrong.map((claim) => `- “${claim.text}” ${claim.reason ?? ''}`),
+      'Run `docgen bootstrap` to rewrite this surface.',
+    ]);
+  }
   const affected = freshness.claims.filter((claim) => claim.state !== 'current');
   const units = [...new Set(affected.flatMap((claim) => claim.changed))].sort(compareStrings);
   const lines = [`${STALE} **The code changed after this page was written.**`];
@@ -108,7 +117,9 @@ function renderFreshness(freshness: CardFreshness | undefined): string {
   }
   const { entries } = freshness;
   if (entries.length > 0) lines.push(`Changed on this surface: ${entries.slice(0, 8).map(({ entry, change }) => `\`${entry}\` (${change})`).join(', ')}${entries.length > 8 ? `, and ${entries.length - 8} more` : ''}.`);
-  lines.push('Docugen does not know whether the change made them wrong. Run `docgen bootstrap` to rewrite the affected surfaces.');
+  const wrongNow = affected.filter((claim) => claim.reason !== undefined);
+  lines.push(...wrongNow.map((claim) => `- “${claim.text}” ${claim.reason as string}`));
+  lines.push(`Docugen does not know whether the change made ${wrongNow.length === 0 ? 'them' : 'the others'} wrong. Run \`docgen bootstrap\` to rewrite the affected surfaces.`);
   return warning(lines);
 }
 

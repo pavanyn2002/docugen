@@ -10,7 +10,7 @@ import { CARDS_DIR } from '../config/paths.js';
 import { featureCardSchema } from './types.js';
 import { CARD_EVIDENCE_FORMAT } from './freshness.js';
 import type { CardEvidence } from './freshness.js';
-import type { FeatureCard } from './types.js';
+import type { FeatureCard, RejectedClaim } from './types.js';
 import { assertGeneratedPath } from '../util/generated.js';
 
 /**
@@ -69,11 +69,18 @@ export async function loadCards(root: string): Promise<ReadonlyMap<string, Featu
       answered: Array.isArray(record['answered'])
         ? record['answered'].filter((value): value is string => typeof value === 'string')
         : [],
+      ...rejectedOf(record['rejected']),
       ...evidenceOf(record['evidence']),
     });
   }
 
   return cards;
+}
+
+const rejectedSchema = z.array(z.object({ text: z.string(), stage: z.enum(['consistency', 'verification']), reason: z.string() }));
+function rejectedOf(value: unknown): { readonly rejected?: readonly RejectedClaim[] } {
+  const parsed = rejectedSchema.safeParse(value);
+  return parsed.success && parsed.data.length > 0 ? { rejected: parsed.data } : {};
 }
 
 const stringMap = z.record(z.string(), z.string());
@@ -149,6 +156,7 @@ export function renderCardFile(card: FeatureCard): string {
       inputHash: card.inputHash,
       answered: [...card.answered].sort(compareStrings),
       body: card.body,
+      ...(card.rejected === undefined || card.rejected.length === 0 ? {} : { rejected: card.rejected }),
       ...(card.evidence === undefined ? {} : { evidence: card.evidence }),
     },
     { lineWidth: 100 },
