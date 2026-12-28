@@ -7,6 +7,7 @@ import type { ExtractResult, ExtractorId, Gap, GenerationContext } from './types
 import type { ResolvedConfig } from './config/schema.js';
 import { getExtractors, getUnimplementedIds } from './extract/registry.js';
 import { scopeExtractResult, type Extractor, type ExtractorContext } from './extract/types.js';
+import { withGapContext } from './extract/gap-context.js';
 import { ExtractCache } from './extract/cache/index.js';
 import { detectStack } from './detect/stack.js';
 import type { StackReport } from './detect/stack.js';
@@ -184,7 +185,7 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
     logger.debug(`running extractor: ${extractor.id}`);
     logger.progress?.(`reading ${extractor.id}`);
     const extractorStarted = Date.now();
-    const extracted = await runExtractor(extractor, extractorContext, cache, logger);
+    const extracted = await withGapContext(config.root, await runExtractor(extractor, extractorContext, cache, logger));
     // Reported once, by the first extractor that runs.
     const unread = results.size === 0 ? oversized.map((item) => oversizedGap(extractor.id, item)) : [];
     const result = scopeExtractResult(unread.length === 0 ? extracted : { ...extracted, gaps: [...extracted.gaps, ...unread] }, options.partitionFiles);

@@ -79,7 +79,7 @@ export interface Gap {
   readonly source?: SourceRef;
   /** Framework whose construct could not be read, e.g. 'nestjs', 'fastapi', 'go'. */
   readonly framework?: string;
-  /** The source expression that could not be evaluated, verbatim (whitespace collapsed). */
+  /** The source expression that could not be evaluated, or the line it is on (whitespace collapsed, secrets masked). */
   readonly expression?: string;
   /** Certainty of the entries this gap affects; 'low' when they were still emitted. */
   readonly certainty?: Certainty;
