@@ -22,6 +22,7 @@ import type { SchemaProvider } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { owningWorkspace, workspaceLabel } from '../../detect/ownership.js';
 import { reconcileWithMigrations } from './reconcile.js';
+import { buildRelationships } from './relationships.js';
 
 /**
  * Every table and collection the repo defines.
@@ -128,17 +129,21 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
     });
     const reconciled = reconcileWithMigrations(scoped);
     const { deduped, duplicateGaps } = resolveDuplicates(reconciled.entries);
+    // Built from every declaration, including migrations listed once with
+    // their model: a foreign key only the database declares is still a key.
+    const { relationships, gaps: relationshipGaps } = buildRelationships(scoped);
 
     return {
       extractor: 'schema',
       applicable: true,
       detected: [...detected].sort(),
       entries: [...deduped].sort((a, b) =>compareStrings(a.name, b.name) ||compareStrings(a.id, b.id)),
-      gaps: [...gaps, ...reconciled.gaps, ...duplicateGaps].sort(
+      gaps: [...gaps, ...reconciled.gaps, ...duplicateGaps, ...relationshipGaps].sort(
         (a, b) =>compareStrings(a.kind, b.kind) ||compareStrings((a.source?.file ?? ''), b.source?.file ?? '') ||compareStrings(a.message, b.message),
       ),
       skips,
       durationMs: Date.now() - startedAt,
+      relationships,
     };
   },
 };
