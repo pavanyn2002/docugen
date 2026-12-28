@@ -47,7 +47,9 @@ function impactInGraph(
   for (const edge of graph.edges) {
     if (matchesChangedFile(edge.provenance.evidence)) {
       seeds.add(edge.from);
-      seeds.add(edge.to);
+      // A changed file does not affect what it imports. Counting those as
+      // changed would then pull in everything else that imports them.
+      if (edge.kind !== 'imports') seeds.add(edge.to);
     }
   }
 

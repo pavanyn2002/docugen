@@ -393,7 +393,8 @@ describe('diagrams', () => {
     const diagram = renderModules({ entries, cycles: [] } as never, 40);
 
     expect(diagram).toContain('exceeded the 40-node budget');
-    expect(diagram).toContain('collapsed to top-level directories');
+    // Grouping follows the directory tree to where the code divides, not to a fixed depth.
+    expect(diagram).toMatch(/collapsed to \d+ clusters by directory/);
   });
 
   it('annotates cycles in the module graph', () => {

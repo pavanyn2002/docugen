@@ -16,7 +16,9 @@ import { renderReadme } from './pages/readme.js';
 import { renderRoutesPage } from './pages/routes.js';
 import { renderSchemaPage } from './pages/schema.js';
 import { renderTechStackPage, TECH_STACK_FILE } from './pages/tech-stack.js';
-import { renderErd, renderIntegrations, renderModules, renderSitemap } from './diagrams.js';
+import { renderModulesPage, MODULES_PAGE } from './pages/modules.js';
+import { renderErd, renderIntegrations, renderSitemap } from './diagrams.js';
+import { buildModuleGraphView } from './module-graph.js';
 import { chunkSurfaces } from '../surface/chunk.js';
 import { REQUIREMENTS_DIR } from '../config/paths.js';
 import { compareStrings } from '../util/sort.js';
@@ -80,8 +82,11 @@ export function renderAll(
     apiBasePaths: run.config.surfaces.apiBasePaths,
   });
 
+  const maxNodes = run.config.diagrams.maxNodes;
+  const modules = buildModuleGraphView(deps, maxNodes);
+
   const files: RenderedFile[] = [
-    { path: `${outDir}/README.md`, contents: renderReadme(projectedRun, findings, lanes) },
+    { path: `${outDir}/README.md`, contents: renderReadme(projectedRun, findings, lanes, modules) },
   ];
 
   // A section whose extractor did not run is omitted rather than written empty:
@@ -136,11 +141,19 @@ export function renderAll(
   // page would change.
   files.push({ path: `${outDir}/${SNAPSHOT_FILE}`, contents: serialiseSnapshot(buildSnapshot(projectedResults)) });
 
-  const maxNodes = run.config.diagrams.maxNodes;
+  // Only a graph too large for one diagram needs a page to explain the grouping.
+  if (deps !== undefined && modules.clustered !== undefined) {
+    files.push({
+      path: `${outDir}/${MODULES_PAGE}`,
+      contents: renderModulesPage({ deps, view: { ...modules, clustered: modules.clustered }, context, outDir }),
+    });
+    for (const detail of modules.details) files.push({ path: `${outDir}/${detail.file}`, contents: detail.contents });
+  }
+
   files.push(
     { path: `${outDir}/diagrams/sitemap.mmd`, contents: renderSitemap(routes, maxNodes) },
     { path: `${outDir}/diagrams/erd.mmd`, contents: renderErd(schema, maxNodes) },
-    { path: `${outDir}/diagrams/modules.mmd`, contents: renderModules(deps, maxNodes) },
+    { path: `${outDir}/diagrams/modules.mmd`, contents: modules.overview },
     {
       path: `${outDir}/diagrams/integrations.mmd`,
       contents: renderIntegrations({ deps, config, projectName: path.basename(run.config.root) }),

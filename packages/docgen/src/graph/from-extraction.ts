@@ -375,8 +375,18 @@ function addDependencies(builder: EvidenceGraphBuilder, result: DepsResult, seed
       entry,
       kind: 'module',
       label: entry.module,
-      properties: { externalPackages: entry.externals },
+      properties: {
+        externalPackages: entry.externals,
+        ...(entry.language === undefined ? {} : { language: entry.language }),
+        ...(entry.unit === undefined ? {} : { unit: entry.unit }),
+      },
     });
+    // A package or project is several files; each one leads back to the module,
+    // so a change to any of them reaches what depends on it.
+    for (const file of entry.files ?? []) {
+      if (file.file === entry.source.file) continue;
+      addFileRelationship({ builder, from: id, kind: 'defined-in', ref: file, provenance: extractedProvenance('deps', entry) });
+    }
     nodeByModule.set(entry.module, id);
     entryByModule.set(entry.module, entry);
 
@@ -396,7 +406,7 @@ function addDependencies(builder: EvidenceGraphBuilder, result: DepsResult, seed
 
   for (const [module, entry] of entryByModule) {
     const from = nodeByModule.get(module) as string;
-    for (const imported of entry.imports) {
+    for (const [index, imported] of entry.imports.entries()) {
       const target = nodeByModule.get(imported);
       if (target === undefined) {
         builder.addGap({
@@ -407,13 +417,15 @@ function addDependencies(builder: EvidenceGraphBuilder, result: DepsResult, seed
         });
         continue;
       }
-      const provenance = extractedProvenance('deps', entry);
+      const written = entry.importSources?.[index];
+      const inferred = entry.inferredImports?.includes(imported) === true;
+      const provenance = extractedProvenance('deps', entry, [written ?? entry.source]);
       builder.addEdge({
         id: graphEdgeId('imports', from, target),
         kind: 'imports',
         from,
         to: target,
-        provenance,
+        provenance: inferred ? { ...provenance, certainty: 'low' } : provenance,
       });
     }
   }

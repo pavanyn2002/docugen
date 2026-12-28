@@ -429,18 +429,62 @@ export interface SchemaResult extends ExtractResult<SchemaEntry> {
 
 // ── deps ─────────────────────────────────────────────────────────────────────
 
+/** Languages whose imports are read besides JavaScript and TypeScript. */
+export type ModuleLanguage = 'python' | 'java' | 'kotlin' | 'go' | 'csharp';
+
+/**
+ * One node of the module graph.
+ *
+ * A node is what the language's import statement names: a file for JavaScript,
+ * TypeScript, Python, Java and Kotlin; a package directory for Go; a project
+ * file for .NET, whose `ProjectReference` is the declared dependency.
+ */
 export interface ModuleEntry extends EntryBase {
-  /** Repo-relative module path; doubles as the node id in modules.mmd. */
+  /** Repo-relative module path; doubles as the node id in modules.mmd. The repository root's Go package is `.`. */
   readonly module: string;
   /** Repo-relative paths of internal modules this one imports. */
   readonly imports: readonly string[];
-  /** Bare specifiers of external packages, e.g. 'axios'. */
+  /**
+   * Bare specifiers of external packages, e.g. 'axios'. Filled for JavaScript
+   * and TypeScript only: other languages name packages differently from the
+   * distribution that provides them, so their count is kept in `coverage`.
+   */
   readonly externals: readonly string[];
+  /** Absent for JavaScript and TypeScript. */
+  readonly language?: ModuleLanguage;
+  /** Absent when the module is one file. */
+  readonly unit?: 'package' | 'project';
+  /** The source files a package or project is made of, when it is not one file. */
+  readonly files?: readonly SourceRef[];
+  /** Where each of `imports` is written, in the same order. Absent for JavaScript and TypeScript. */
+  readonly importSources?: readonly SourceRef[];
+  /** Those of `imports` resolved through a convention and not a declaration (a Nuxt alias, a Java `.*` import). */
+  readonly inferredImports?: readonly string[];
+}
+
+/** What the module graph covers for one language present in the repository. */
+export interface ModuleCoverage {
+  /** Display name, e.g. `Python`. */
+  readonly language: string;
+  /** `unsupported`: files of this language exist and their imports were not read. */
+  readonly status: 'read' | 'unsupported';
+  readonly files: number;
+  readonly modules: number;
+  /** Dependencies between modules of this repository. */
+  readonly internal: number;
+  /** Import statements that name something outside the repository. */
+  readonly external: number;
+  /** Import statements that point inside the repository and match nothing in it. */
+  readonly unresolved: number;
+  /** What the reader leaves out, when a reader of the graph needs to know. */
+  readonly note?: string;
 }
 
 export interface DepsResult extends ExtractResult<ModuleEntry> {
   /** Each cycle as an ordered list of module paths. Empty when acyclic. */
   readonly cycles: readonly (readonly string[])[];
+  /** One row per language found, most files first. */
+  readonly coverage?: readonly ModuleCoverage[];
 }
 
 // ── jobs ─────────────────────────────────────────────────────────────────────

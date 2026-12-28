@@ -14,6 +14,13 @@
           "minimum": { "endpoints.precision": 1, "endpoints.recall": 1, "guards.exact": 1 }
         },
         {
+          "kind": "sqlalchemy-foreign-keys",
+          "truth": ["sqlalchemy_foreign_keys.py", "mealie"],
+          "measure": ["foreignKeys"],
+          "$comment": "Truth is every ForeignKey read with Python's ast: target, nullability (from Mapped[...] and nullable=) and uniqueness. docgen's side is the Relations tables of schema.md, so a duplicated or invented relation lowers precision.",
+          "minimum": { "foreignKeys.precision": 1, "foreignKeys.recall": 1, "nullability.exact": 1, "cardinality.exact": 1 }
+        },
+        {
           "kind": "sqlalchemy-columns",
           "truth": ["sqlalchemy_columns.py", "mealie"],
           "measure": ["columns"],
