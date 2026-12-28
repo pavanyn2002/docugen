@@ -2,80 +2,15 @@ import type { GenerationContext } from '../../types/core.js';
 import type { RunResult } from '../../pipeline.js';
 import type { RenderedFile } from '../index.js';
 import { logicOf } from '../../logic/evidence.js';
-import type { RunLogic } from '../../logic/evidence.js';
+import type { RuleBook } from '../../logic/rulebook.js';
 import { splitKey } from '../../logic/record.js';
-import { rulesOf } from '../../logic/rules.js';
-import type { Rule, UnitRules } from '../../logic/rules.js';
+import type { Rule } from '../../logic/rules.js';
 import type { UnitKey } from '../../logic/project.js';
-import { compareStrings } from '../../util/sort.js';
 import { code, note, renderFrontMatter, scopePageFingerprint, section, sourceLink } from '../markdown.js';
 
 export const RULES_FILE = 'rules.md';
 /** Beyond this the page stops listing and says how much it left out. */
 const MAX_PAGE_BYTES = 900_000;
-
-/** Decision rules of every handler, and of the functions handlers call. */
-export interface RuleBook {
-  /** Entry (`POST /refund`) to the units with rules that it uses, its handler first. */
-  readonly entries: readonly { readonly entry: string; readonly units: readonly UnitKey[] }[];
-  readonly units: ReadonlyMap<UnitKey, UnitRules>;
-  /** Entries whose handler was read and makes no decision of its own or in what it calls directly. */
-  readonly without: number;
-  /** Entries whose handler could not be read. */
-  readonly unread: number;
-}
-
-export async function collectRules(logic: RunLogic): Promise<RuleBook> {
-  const { project, evidence } = logic;
-  const read = new Map<UnitKey, UnitRules>();
-  const rulesAt = async (key: UnitKey): Promise<UnitRules | undefined> => {
-    const known = read.get(key);
-    if (known !== undefined) return known;
-    const found = await project.unit(key);
-    if (found === undefined || found.unit.kind === 'class' || found.unit.kind === 'field' || found.unit.kind === 'constant') return undefined;
-    const file = await project.file(found.file);
-    if (file === undefined) return undefined;
-    const rules = await rulesOf(project, file, found.unit);
-    read.set(key, rules);
-    return rules;
-  };
-
-  const entries: { entry: string; units: UnitKey[] }[] = [];
-  let without = 0;
-  for (const [entry, roots] of Object.entries(evidence.entries)) {
-    const units: UnitKey[] = [];
-    // The handler, what it calls, and what that calls: `refund` behind a service method.
-    let frontier: readonly UnitKey[] = roots;
-    const seen = new Set<UnitKey>(roots);
-    for (let depth = 0; depth < 3; depth += 1) {
-      const next: UnitKey[] = [];
-      for (const key of frontier) {
-        const rules = await rulesAt(key);
-        if (rules !== undefined && rules.rules.length > 0) units.push(key);
-        for (const dep of evidence.units[key]?.deps ?? []) if (!seen.has(dep)) { seen.add(dep); next.push(dep); }
-      }
-      frontier = next;
-    }
-    if (units.length === 0) without += 1;
-    else entries.push({ entry, units });
-  }
-  return {
-    entries: entries.sort((a, b) => compareStrings(a.entry, b.entry)),
-    units: new Map([...read].filter(([, rules]) => rules.rules.length > 0).sort(([a], [b]) => compareStrings(a, b))),
-    without,
-    unread: Object.keys(evidence.unread).length,
-  };
-}
-
-const memo = new WeakMap<RunResult, Promise<RuleBook>>();
-
-export function rulesOfRun(run: RunResult): Promise<RuleBook> {
-  const existing = memo.get(run);
-  if (existing !== undefined) return existing;
-  const reading = logicOf(run).then(collectRules);
-  memo.set(run, reading);
-  return reading;
-}
 
 /** One rule as a sentence, without its source link. */
 export function sayRule(rule: Rule, first: boolean): string {
@@ -95,9 +30,9 @@ const linkTarget = (link: string): string => /\]\(([^)]*)\)$/.exec(link)?.[1] ??
 
 export async function rulesPage(run: RunResult, outDir: string): Promise<RenderedFile | undefined> {
   if (!run.config.evidence.enabled) return undefined;
-  const { evidence } = await logicOf(run);
+  const { evidence, rules } = await logicOf(run);
   if (Object.keys(evidence.entries).length === 0) return undefined;
-  const contents = scopePageFingerprint(renderRulesPage(await rulesOfRun(run), run.context, outDir));
+  const contents = scopePageFingerprint(renderRulesPage(rules, run.context, outDir));
   return { path: `${outDir}/${RULES_FILE}`, contents };
 }
 

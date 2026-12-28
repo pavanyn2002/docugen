@@ -6,6 +6,8 @@ import type { FileLogic, LogicPart, LogicStatement, LogicUnit } from './read.js'
 import { LogicProject, unitKey } from './project.js';
 import type { NameContext, UnitKey, UnitRef } from './project.js';
 import type { RunResult } from '../pipeline.js';
+import { collectRules } from './rulebook.js';
+import type { RuleBook, StatedRules } from './rulebook.js';
 
 /**
  * Behavioural evidence: the normalised logic behind each endpoint and job,
@@ -256,24 +258,41 @@ export function reachable(evidence: Pick<BehaviourEvidence, 'units'>, from: read
 export interface RunLogic {
   readonly project: LogicProject;
   readonly evidence: BehaviourEvidence;
+  readonly rules: RuleBook;
 }
 
 const memo = new WeakMap<RunResult, Promise<RunLogic>>();
 
-/** The evidence of a run, read once and shared by everything that needs it. */
+/** The evidence of a run and the rules read from it, made once and shared by everything that needs them. */
 export function logicOf(run: RunResult): Promise<RunLogic> {
   const existing = memo.get(run);
   if (existing !== undefined) return existing;
-  const reading = (async (): Promise<RunLogic> => {
-    const project = await LogicProject.open(run.config.root, run.config.effectiveExclude);
-    const endpoints = run.results.get('endpoints') as EndpointsResult | undefined;
-    const jobs = run.results.get('jobs') as JobsResult | undefined;
-    const evidence = await collectEvidence({ project, ...(endpoints === undefined ? {} : { endpoints }), ...(jobs === undefined ? {} : { jobs }) });
-    return { project, evidence };
-  })();
+  const reading = readLogic(run);
   memo.set(run, reading);
   return reading;
 }
+
+async function readLogic(run: RunResult): Promise<RunLogic> {
+  const { root, effectiveExclude } = run.config;
+  const endpoints = run.results.get('endpoints') as EndpointsResult | undefined;
+  const jobs = run.results.get('jobs') as JobsResult | undefined;
+  let opened: LogicProject | undefined;
+  /*
+   * Evidence and rules are stored together: the second is read from files the
+   * first has already parsed, so alone it would look as if it read none.
+   */
+  const read = async (): Promise<{ readonly evidence: BehaviourEvidence; readonly rules: StoredRules }> => {
+    opened = await LogicProject.open(root, effectiveExclude);
+    const evidence = await collectEvidence({ project: opened, ...(endpoints === undefined ? {} : { endpoints }), ...(jobs === undefined ? {} : { jobs }) });
+    const rules = await collectRules(opened, evidence);
+    return { evidence, rules: { ...rules, units: [...rules.units] } };
+  };
+  const { evidence, rules } = run.derive === undefined ? await read()
+    : await run.derive('logic', [endpoints?.entries ?? null, jobs?.entries ?? null], read);
+  return { project: opened ?? await LogicProject.open(root, effectiveExclude), evidence, rules: { ...rules, units: new Map(rules.units) } };
+}
+
+type StoredRules = Omit<RuleBook, 'units'> & { readonly units: readonly (readonly [UnitKey, StatedRules])[] };
 
 /**
  * How many entries reach each unit. A logger or response helper that most

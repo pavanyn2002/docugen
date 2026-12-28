@@ -60,6 +60,12 @@ export interface RunResult {
   /** Turned off by the user in config or via `--only`. */
   readonly disabled: readonly ExtractorId[];
   readonly totalDurationMs: number;
+  /**
+   * Compute something from the repository's files, reading them through this
+   * run's file view, or give back the stored value when neither a file it read
+   * nor `basis` has changed. Absent on a run assembled by hand.
+   */
+  readonly derive?: <T>(name: string, basis: unknown, compute: () => Promise<T>) => Promise<T>;
 }
 
 export interface RunOptions {
@@ -247,23 +253,23 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
     unimplemented: getUnimplementedIds(enabled),
     disabled,
     totalDurationMs: Date.now() - startedAt,
+    derive: (name, basis, compute) => withRepoFiles(files, () => reuse(name, basis, compute, cache, logger)),
   };
 }
 
 /** Run one extractor, or reuse its cached result when nothing it read has changed. */
-async function runExtractor(
-  extractor: Extractor,
-  context: ExtractorContext,
-  cache: ExtractCache | undefined,
-  logger: Logger,
-): Promise<ExtractResult> {
-  if (cache === undefined) return extractor.run(context);
-  const lookup = await cache.lookup(extractor.id);
+function runExtractor(extractor: Extractor, context: ExtractorContext, cache: ExtractCache | undefined, logger: Logger): Promise<ExtractResult> {
+  return reuse(extractor.id, undefined, () => extractor.run(context), cache, logger);
+}
+
+async function reuse<T>(name: string, basis: unknown, compute: () => Promise<T>, cache: ExtractCache | undefined, logger: Logger): Promise<T> {
+  if (cache === undefined) return compute();
+  const lookup = await cache.lookup<T>(name, basis);
   if (lookup.hit) {
-    logger.debug(`${extractor.id}: reused from the extract cache`);
+    logger.debug(`${name}: reused from the extract cache`);
     return lookup.result;
   }
-  const computed = await cache.compute(extractor.id, () => extractor.run(context));
-  logger.debug(`${extractor.id}: extract cache miss (${lookup.reason}); ${computed.stored}`);
+  const computed = await cache.compute(name, compute, basis);
+  logger.debug(`${name}: extract cache miss (${lookup.reason}); ${computed.stored}`);
   return computed.result;
 }
