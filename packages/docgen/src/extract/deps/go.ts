@@ -59,7 +59,8 @@ function readGoMod(text: string): GoMod | undefined {
 const contains = (module: string, importPath: string): boolean => importPath === module || importPath.startsWith(`${module}/`);
 
 export async function readGoModules(context: LanguageContext): Promise<LanguageModules | undefined> {
-  const files = await context.glob(['**/*.go']);
+  // `vendor` holds copies of other projects' packages, which Go resolves as external.
+  const files = (await context.glob(['**/*.go'])).filter((file) => !/(?:^|\/)vendor\//.test(file));
   if (files.length === 0) return undefined;
   await loadGrammar('go');
 

@@ -150,6 +150,15 @@ describe('Java and Kotlin modules', () => {
 });
 
 describe('Go packages', () => {
+  it('takes vendored packages for the external code they are', async () => {
+    const result = await deps({
+      'go.mod': 'module shop\n\nrequire example.org/x v1.0.0\n', 'main.go': 'package main\n\nimport "example.org/x"\n',
+      'vendor/example.org/x/x.go': 'package x\n',
+    });
+    expect(result.entries.map((entry) => [entry.module, entry.imports])).toEqual([['.', []]]);
+    expect(unresolved(result)).toEqual([]);
+  });
+
   it('resolves import paths through go.mod, per package', async () => {
     const result = await deps({
       'go.mod': 'module corp.dev\n\ngo 1.22\n\nrequire (\n\tcorp.dev/sdk v1.2.0\n\tgithub.com/x/y v0.1.0 // indirect\n)\n',
