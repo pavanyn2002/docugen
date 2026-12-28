@@ -4,6 +4,10 @@ import { EXTRACTOR_IDS } from '../../types/core.js';
 import { cell, renderFrontMatter, section, sourceLink, table, warning } from '../markdown.js';
 import type { FindingsReport } from '../../analysis/findings.js';
 import { sortItems } from '../../analysis/findings.js';
+import type { DepsResult } from '../../types/entries.js';
+import { unsupportedText } from '../module-graph.js';
+import type { ModuleGraphView } from '../module-graph.js';
+import { MODULES_PAGE } from './modules.js';
 
 /** Page filenames, so the index and the writer cannot disagree. */
 export const PAGE_FILES: Readonly<Record<ExtractorId, string | undefined>> = Object.freeze({
@@ -36,6 +40,7 @@ export function renderReadme(
   findings?: FindingsReport,
   /** Whether the LLM lane has produced anything alongside this page. */
   lanes: { behaviour?: boolean; requirements?: boolean; walkthroughs?: boolean } = {},
+  modules?: ModuleGraphView,
 ): string {
   const head = renderFrontMatter({
     title: 'Generated documentation',
@@ -72,7 +77,7 @@ export function renderReadme(
 
   const rows: Row[] = EXTRACTOR_IDS.map((id) => {
     const result = run.results.get(id);
-    const file = PAGE_FILES[id];
+    const file = id === 'deps' && modules?.clustered !== undefined ? MODULES_PAGE : PAGE_FILES[id];
     const linked = file === undefined ? PAGE_TITLES[id] : `[${PAGE_TITLES[id]}](${file})`;
 
     if (result === undefined) {
@@ -149,7 +154,7 @@ export function renderReadme(
       '| --- | --- |',
       '| [Sitemap](diagrams/sitemap.mmd) | The route tree |',
       '| [ERD](diagrams/erd.mmd) | Tables and their relations |',
-      '| [Modules](diagrams/modules.mmd) | Internal dependency graph |',
+      `| [Modules](diagrams/modules.mmd) | ${describeModules(run, modules)} |`,
       '| [Integrations](diagrams/integrations.mmd) | External services this system talks to |',
       '',
     ].join('\n'),
@@ -201,6 +206,16 @@ export function renderReadme(
   );
 
   return body;
+}
+
+/** The diagram's row in the index, with what it groups or leaves out. */
+function describeModules(run: RunResult, modules: ModuleGraphView | undefined): string {
+  const unread = unsupportedText((run.results.get('deps') as DepsResult | undefined)?.coverage ?? []);
+  return 'Internal dependency graph' +
+    (modules?.clustered === undefined
+      ? ''
+      : `: ${modules.graph.modules.length} modules in ${modules.clustered.clusters.length} clusters, explained in [${MODULES_PAGE}](${MODULES_PAGE})`) +
+    (unread === '' ? '' : `. Imports in ${unread} are not read`);
 }
 
 /**
