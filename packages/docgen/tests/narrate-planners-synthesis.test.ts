@@ -363,3 +363,23 @@ describe('synthesis planner on repository fixtures', () => {
     },
   );
 });
+
+describe('module facts of the architecture page', () => {
+  it('groups other languages where the code divides and names them', async () => {
+    const base = 'core/src/main/java/org/shop';
+    const root = await makeRepo({
+      [`${base}/api/A.java`]: 'package org.shop.api;\nimport org.shop.service.S;\nclass A { S s; }\n',
+      [`${base}/service/S.java`]: 'package org.shop.service;\npublic class S {}\n',
+      'docker-compose.yml': 'services:\n  shop:\n    build: ./core\n',
+    });
+    const facts = unit(await planSynthesisUnits(await contextFor(root)), 'architecture')?.facts;
+    expect(facts).toContain('Code areas (module graph of Java)');
+    expect(facts).toMatch(/shop\/api\S* → \S*shop\/service\S*: 1 import\(s\)/);
+  });
+
+  it('describes a JavaScript repository as before', async () => {
+    const root = await makeRepo(APP);
+    const facts = unit(await planSynthesisUnits(await contextFor(root)), 'architecture')?.facts;
+    expect(facts).toContain('Code areas (JavaScript/TypeScript module graph)');
+  });
+});
