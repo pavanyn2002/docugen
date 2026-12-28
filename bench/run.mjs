@@ -199,6 +199,60 @@ function measureColumns(snapshot, expected, check) {
   };
 }
 
+/**
+ * Foreign keys as a reader of schema.md sees them: the rows of each table's
+ * Relations section whose key that table holds. The snapshot keeps the
+ * declarations, not the relationships built from them.
+ */
+function foreignKeyRows(dir) {
+  const rows = [];
+  let table;
+  let header;
+  for (const line of fs.readFileSync(path.join(dir, OUT_DIR, 'schema.md'), 'utf8').split('\n')) {
+    const heading = /^### (.+)$/.exec(line);
+    if (heading !== null) [table, header] = [heading[1], undefined];
+    if (!line.startsWith('|') || table === undefined) {
+      if (line.trim() !== '') header = undefined;
+      continue;
+    }
+    const cells = line.split(/(?<!\\)\|/).slice(1, -1).map((cell) => cell.trim());
+    if (header === undefined) {
+      header = cells;
+      continue;
+    }
+    if (header[4] !== 'Key' || header[3] !== 'Related row' || cells[0].startsWith('---')) continue;
+    const key = /^`(.+?)`(?: → `(.+)`)?$/.exec(cells[4]);
+    const prefix = `${table}.`;
+    if (key === null || !key[1].startsWith(prefix) || cells[2].startsWith('one-to-many') || cells[3] === '—') continue;
+    rows.push({
+      id: `${table}(${key[1].slice(prefix.length)})->${cells[1].replaceAll('`', '')}`,
+      nullable: { optional: true, required: false }[cells[3]],
+      unique: cells[2].startsWith('one-to-one'),
+    });
+  }
+  return rows;
+}
+
+function measureForeignKeys(dir, expected) {
+  const rows = foreignKeyRows(dir);
+  const got = new Map(rows.map((row) => [row.id, row]));
+  const want = new Map(expected.foreignKeys.map((key) => [`${key.table}(${key.columns.join(', ')})->${key.target}`, key]));
+  const matched = [...want.keys()].filter((id) => got.has(id));
+  const wrongNull = matched.filter((id) => (got.get(id).nullable ?? null) !== want.get(id).nullable);
+  const wrongUnique = matched.filter((id) => got.get(id).unique !== want.get(id).unique);
+  return {
+    'foreignKeys.truth': want.size,
+    'foreignKeys.listed': rows.length,
+    'foreignKeys.precision': ratio(matched.length, rows.length),
+    'foreignKeys.recall': ratio(matched.length, want.size),
+    'nullability.exact': ratio(matched.length - wrongNull.length, matched.length),
+    'cardinality.exact': ratio(matched.length - wrongUnique.length, matched.length),
+    missing: [...want.keys()].filter((id) => !got.has(id)).slice(0, 10),
+    unexpected: rows.map(({ id }) => id).filter((id) => !want.has(id)).slice(0, 10),
+    differences: [...new Set([...wrongNull, ...wrongUnique])].slice(0, 10),
+  };
+}
+
 const report = [];
 let failed = false;
 for (const repo of manifest.repositories) {
@@ -211,6 +265,8 @@ for (const repo of manifest.repositories) {
     const expected = truth(check, dir, repo);
     const measured = COLUMN_KINDS.has(check.kind)
       ? measureColumns(snapshot, expected, check)
+      : check.kind === 'sqlalchemy-foreign-keys'
+      ? measureForeignKeys(dir, expected)
       : measureEndpoints(snapshot, check.kind === 'openapi-operations' ? expected.operations : expected.routes, check);
     const below = Object.entries(check.minimum).filter(([key, minimum]) => !(measured[key] >= minimum));
     if (below.length > 0) failed = true;
