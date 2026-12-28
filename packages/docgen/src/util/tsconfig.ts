@@ -35,6 +35,11 @@ export interface PathAlias {
    * not the repository root's: the alias applies only to files inside it.
    */
   readonly scope?: string;
+  /**
+   * The `baseUrl` fallback (`*` to `<baseUrl>/*`). TypeScript uses it only for a
+   * specifier that no `paths` pattern of the same config matches.
+   */
+  readonly fallback?: boolean;
 }
 
 /** How deep an `extends` chain may go before we stop following it. */
@@ -79,7 +84,74 @@ export async function loadPathAliases(root: string): Promise<readonly PathAlias[
   }
   // Deepest scope first, so the nearest package's config is tried first.
   scoped.sort((a, b) => (b.scope?.length ?? 0) - (a.scope?.length ?? 0));
-  return [...scoped, ...rootAliases];
+  return [...scoped, ...rootAliases, ...(await workspacePackageAliases(root))];
+}
+
+/**
+ * Packages of this repository, imported by name: `@acme/contracts` is
+ * `packages/contracts`. Node finds them through the symlinks a package manager
+ * writes to node_modules, which are never scanned, so each name maps to the
+ * package's sources instead: its declared entry points, with a build directory
+ * read as `src`, then `src/index` and `index`. A name that two packages claim is
+ * left out, since neither can be shown to be the one installed.
+ */
+async function workspacePackageAliases(root: string): Promise<readonly PathAlias[]> {
+  const manifests = (await fg(['**/package.json'], {
+    cwd: root, ignore: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/.git/**', '**/vendor/**'], onlyFiles: true, deep: 5,
+  })).map(toPosix).sort();
+  const byName = new Map<string, { dir: string; manifest: Record<string, unknown> }[]>();
+  for (const file of manifests) {
+    const dir = path.posix.dirname(file);
+    if (dir === '.') continue;
+    try {
+      const manifest = JSON.parse(ts.sys.readFile(path.join(root, file)) ?? '') as Record<string, unknown> | null;
+      if (manifest === null || typeof manifest !== 'object' || typeof manifest['name'] !== 'string' || manifest['name'] === '') continue;
+      byName.set(manifest['name'], [...(byName.get(manifest['name']) ?? []), { dir, manifest }]);
+    } catch {
+      continue; // Not JSON: the package cannot be named, so its imports stay unresolved.
+    }
+  }
+  const aliases: PathAlias[] = [];
+  for (const [name, packages] of [...byName].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const only = packages.length === 1 ? packages[0] : undefined;
+    if (only === undefined) continue;
+    const entries = packageEntryPoints(only.manifest);
+    const at = (relative: string): { prefix: string; suffix: string } => ({ prefix: path.posix.join(only.dir, relative), suffix: '' });
+    const exact = (specifier: string, files: readonly string[]): void => {
+      aliases.push({ prefix: specifier, suffix: '', hasWildcard: false, targets: [...new Set(files.flatMap(sourceCandidates))].map(at) });
+    };
+    exact(name, [...(entries.get('.') ?? []), 'src/index', 'index']);
+    for (const [subpath, files] of entries) if (subpath !== '.') exact(`${name}/${subpath}`, files);
+    aliases.push({ prefix: `${name}/`, suffix: '', hasWildcard: true, targets: [at('.'), at('src')] });
+  }
+  return aliases;
+}
+
+/** Entry points by subpath (`.` for the package itself), from `source`, `exports`, `module`, `main` and `types`. */
+function packageEntryPoints(manifest: Record<string, unknown>): ReadonlyMap<string, readonly string[]> {
+  const entries = new Map<string, string[]>();
+  const add = (subpath: string, value: unknown): void => {
+    if (typeof value === 'string') {
+      if (!value.includes('*')) entries.set(subpath, [...(entries.get(subpath) ?? []), value]);
+    } else if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      for (const nested of Object.values(value)) add(subpath, nested);
+    }
+  };
+  add('.', manifest['source']);
+  const exported = manifest['exports'];
+  if (exported !== null && typeof exported === 'object' && !Array.isArray(exported) && Object.keys(exported).some((key) => key.startsWith('.'))) {
+    for (const [key, value] of Object.entries(exported)) if (!key.includes('*')) add(key === '.' ? '.' : key.replace(/^\.\//, ''), value);
+  } else add('.', exported);
+  for (const field of ['module', 'main', 'types']) add('.', manifest[field]);
+  return entries;
+}
+
+/** A declared file, and the source a build directory's file was built from (`dist/a.js` from `src/a`). */
+function sourceCandidates(file: string): readonly string[] {
+  const relative = file.replace(/^\.\//, '');
+  const bare = relative.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, '');
+  const built = /^(?:dist|build|lib|out)\/(?:(?:esm|cjs|types|src)\/)?(.+)$/.exec(bare);
+  return built?.[1] === undefined ? [bare] : [bare, `src/${built[1]}`, built[1]];
 }
 
 function aliasesOf(root: string, dir: string): readonly PathAlias[] {
@@ -88,25 +160,42 @@ function aliasesOf(root: string, dir: string): readonly PathAlias[] {
     const resolved = readConfigChain(configPath, 0);
     if (resolved === undefined) continue;
 
-    const paths = resolved.options.paths;
-    if (paths === null || typeof paths !== 'object') continue;
-
     // `paths` is resolved against baseUrl when set, and against the directory
-    // of the config that declared it otherwise — which is what Next.js and
+    // of the config that declared `paths` otherwise — which is what Next.js and
     // Vite templates rely on, since they ship `paths` with no baseUrl at all.
-    const baseUrl = typeof resolved.options.baseUrl === 'string' ? resolved.options.baseUrl : '.';
-    const baseDir = path.resolve(path.dirname(resolved.file), baseUrl);
-
-    return buildAliases(paths as Record<string, unknown>, root, baseDir);
+    // A relative baseUrl is relative to the config that declares it.
+    const baseDir = resolved.baseUrl === undefined ? undefined : path.resolve(path.dirname(resolved.baseUrl.file), resolved.baseUrl.value);
+    const aliases: PathAlias[] = [];
+    if (resolved.paths !== undefined) {
+      aliases.push(...buildAliases(resolved.paths.value, root, baseDir ?? path.dirname(resolved.paths.file)));
+    }
+    // With baseUrl set, TypeScript resolves any bare specifier that no `paths`
+    // entry maps against baseUrl: immich's server imports `src/enum` with
+    // `baseUrl: "./"` and no `paths`. Tried last, after every `paths` entry.
+    if (baseDir !== undefined) {
+      const target = toPosix(path.relative(root, baseDir));
+      if (!target.startsWith('..') && !path.isAbsolute(target)) {
+        aliases.push({ prefix: '', suffix: '', hasWildcard: true, targets: [{ prefix: target, suffix: '' }], fallback: true });
+      }
+    }
+    if (aliases.length > 0) return aliases;
   }
   return [];
 }
 
-/** Read one config and merge in whatever it extends. Nearest file wins. */
-function readConfigChain(
-  configPath: string,
-  depth: number,
-): { file: string; options: RawCompilerOptions } | undefined {
+interface ConfigChain {
+  /** `compilerOptions.paths` and the config that declared it. */
+  readonly paths?: { readonly file: string; readonly value: Record<string, unknown> };
+  /** `compilerOptions.baseUrl` and the config that declared it. */
+  readonly baseUrl?: { readonly file: string; readonly value: string };
+}
+
+/**
+ * Read one config and merge in whatever it extends. Each option comes from the
+ * nearest config that declares it: a child's `baseUrl` with a parent's `paths`
+ * is a common split, and TypeScript resolves both.
+ */
+function readConfigChain(configPath: string, depth: number): ConfigChain | undefined {
   if (depth >= MAX_EXTENDS_DEPTH) return undefined;
 
   // TypeScript compares this against its own internally normalised form and
@@ -129,20 +218,26 @@ function readConfigChain(
 
   const config = read.config as { compilerOptions?: RawCompilerOptions; extends?: unknown };
   const own = config.compilerOptions ?? {};
+  const chain: { paths?: ConfigChain['paths'] | undefined; baseUrl?: ConfigChain['baseUrl'] | undefined } = {};
+  if (own.paths !== null && typeof own.paths === 'object') chain.paths = { file: configPath, value: own.paths as Record<string, unknown> };
+  if (typeof own.baseUrl === 'string') chain.baseUrl = { file: configPath, value: own.baseUrl };
 
-  // A config that declares `paths` itself needs no parent: TypeScript does not
-  // merge the two, the nearest declaration replaces the inherited one.
-  if (own.paths !== undefined) return { file: configPath, options: own };
-
-  if (typeof config.extends === 'string' && config.extends.startsWith('.')) {
+  if ((chain.paths === undefined || chain.baseUrl === undefined) &&
+    typeof config.extends === 'string' && config.extends.startsWith('.')) {
     const parentPath = path.resolve(path.dirname(configPath), config.extends);
     for (const candidate of [parentPath, `${parentPath}.json`]) {
       const parent = readConfigChain(candidate, depth + 1);
-      if (parent !== undefined) return parent;
+      if (parent === undefined) continue;
+      chain.paths ??= parent.paths;
+      chain.baseUrl ??= parent.baseUrl;
+      break;
     }
   }
 
-  return { file: configPath, options: own };
+  return {
+    ...(chain.paths === undefined ? {} : { paths: chain.paths }),
+    ...(chain.baseUrl === undefined ? {} : { baseUrl: chain.baseUrl }),
+  };
 }
 
 function buildAliases(
@@ -204,9 +299,15 @@ export function aliasCandidates(
 ): readonly string[] {
   const candidates: string[] = [];
 
+  /** Scopes (`''` for the root config) in which a `paths` pattern matched the specifier. */
+  const matchedScopes = new Set<string>();
   for (const alias of aliases) {
     if (alias.scope !== undefined && (fromFile === undefined || !toPosix(fromFile).startsWith(`${alias.scope}/`))) continue;
     if (!specifier.startsWith(alias.prefix)) continue;
+    if (alias.fallback === true && matchedScopes.has(alias.scope ?? '')) continue;
+    if (alias.fallback !== true && (!alias.hasWildcard ? specifier === alias.prefix : specifier.endsWith(alias.suffix) && specifier.length >= alias.prefix.length + alias.suffix.length)) {
+      matchedScopes.add(alias.scope ?? '');
+    }
 
     let matched: string;
     if (alias.hasWildcard) {
@@ -228,5 +329,6 @@ export function aliasCandidates(
     }
   }
 
-  return candidates;
+  // `paths` and the baseUrl fallback can name the same file; try it once.
+  return [...new Set(candidates)];
 }

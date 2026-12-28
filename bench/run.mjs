@@ -3,7 +3,7 @@
  * Accuracy suite: run docgen on pinned public repositories and compare what it
  * extracted with independent ground truth.
  *
- *   node bench/run.mjs [--only mealie] [--cache <dir>] [--cli <path to dist/cli.js>] [--json]
+ *   node bench/run.mjs [--only mealie] [--manifest <file>] [--cache <dir>] [--cli <path to dist/cli.js>] [--json]
  *
  * Needs network (to clone), git and python3. Safety:
  * - Targets are cloned into the cache directory and never built, installed or run.
@@ -32,7 +32,7 @@ const cli = path.resolve(option('--cli', path.join(here, '..', 'packages', 'docg
 const asJson = args.includes('--json');
 const OUT_DIR = 'docs/docugen-bench';
 
-const manifest = JSON.parse(fs.readFileSync(path.join(here, 'manifest.json'), 'utf8'));
+const manifest = JSON.parse(fs.readFileSync(path.resolve(option('--manifest', path.join(here, 'manifest.json'))), 'utf8'));
 const log = (message) => { if (!asJson) process.stderr.write(`${message}\n`); };
 const run = (command, argv, cwd) => execFileSync(command, argv, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -124,8 +124,11 @@ function measureEndpoints(snapshot, expected, check) {
   const specBase = check.kind !== 'openapi-operations' ? '' : (check.truth[0] === 'openapi_union.py' ? check.truth[1] : check.truth[2]) ?? '';
   const outsideBase = (facts) => specBase !== '' && facts.path !== specBase && !facts.path.startsWith(`${specBase}/`);
   const hidden = check.kind === 'openapi-operations' ? inScope.filter((facts) => facts.specExcluded === true && !outsideBase(facts)) : [];
-  const outside = check.kind === 'openapi-operations' ? inScope.filter(outsideBase) : [];
-  const extracted = inScope.filter((facts) => !hidden.includes(facts) && !outside.includes(facts));
+  const outside = check.kind === 'openapi-operations' ? inScope.filter((facts) => outsideBase(facts) && !facts.path.includes('${')) : [];
+  // A route whose path holds an expression docgen could not evaluate (`/${RouteKey.ASSET}/x`)
+  // is reported, but cannot be compared: it is counted on its own, never as a match.
+  const unresolved = inScope.filter((facts) => facts.path.includes('${'));
+  const extracted = inScope.filter((facts) => !hidden.includes(facts) && !outside.includes(facts) && !unresolved.includes(facts));
   const got = new Map();
   for (const facts of extracted) got.set(`${facts.method} ${pathOf(facts.path)}`, facts);
   const want = new Map(expected.map((item) => [`${item.method} ${normalisePath(item.path)}`, item]));
@@ -141,6 +144,7 @@ function measureEndpoints(snapshot, expected, check) {
     ...(check.kind === 'openapi-operations' ? {
       'endpoints.hiddenFromSpec': hidden.length,
       'endpoints.outsideSpecBase': outside.length,
+      ...(unresolved.length > 0 ? { 'endpoints.unresolved': unresolved.length, unresolved: unresolved.map((facts) => `${facts.method} ${facts.path}`).sort().slice(0, 10) } : {}),
       ...(outside.length > 0 ? { outsideSpecBase: outside.map((facts) => `${facts.method} ${facts.path}`).sort().slice(0, 10) } : {}),
     } : {}),
   };
@@ -215,7 +219,7 @@ for (const repo of manifest.repositories) {
       if (typeof value === 'number') log(`  ${check.kind} ${key.padEnd(20)} ${Number.isInteger(value) ? value : value.toFixed(4)}${check.minimum[key] === undefined ? '' : `  (minimum ${check.minimum[key]})`}`);
     }
     for (const [key, minimum] of below) log(`  BELOW MINIMUM ${key}: ${measured[key]} < ${minimum}`);
-    for (const key of ['missing', 'unexpected', 'outsideSpecBase', 'guardMismatches', 'differences']) {
+    for (const key of ['missing', 'unexpected', 'unresolved', 'outsideSpecBase', 'guardMismatches', 'differences']) {
       if (Array.isArray(measured[key]) && measured[key].length > 0) log(`  ${key}: ${JSON.stringify(measured[key])}`);
     }
   }

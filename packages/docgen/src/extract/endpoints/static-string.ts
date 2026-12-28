@@ -1,5 +1,5 @@
 import type { ModuleBindings } from '../../util/modules.js';
-import { resolveSymbolToFile } from '../../util/modules.js';
+import { resolveImport, resolveSymbolToFile } from '../../util/modules.js';
 import type { PathAlias } from '../../util/tsconfig.js';
 import { literalString, ts, walk } from '../../util/ts-ast.js';
 
@@ -66,60 +66,53 @@ async function evaluate(
   return unknown(unwrapped, module.source);
 }
 
+type Context = Omit<Parameters<typeof evaluateStaticString>[0], 'module' | 'expression'>;
+
 async function resolveExpression(
   module: StaticModule,
   expression: ts.Expression,
-  context: Omit<Parameters<typeof evaluateStaticString>[0], 'module' | 'expression'>,
+  context: Context,
   seen: Set<string>,
   depth: number,
 ): Promise<{ value: string; complete: boolean } | undefined> {
   if (ts.isIdentifier(expression)) {
-    const local = localInitializer(module.source, expression.text);
-    if (local !== undefined) {
-      const key = `${module.file}#${expression.text}`;
+    // Inside an enum, a bare name is a sibling member: `enum R { Base = 'a', Child = Base + '/b' }`.
+    const sibling = siblingEnumMember(expression);
+    if (sibling !== undefined) {
+      const key = `${module.file}#enum:${expression.text}`;
       if (seen.has(key)) return undefined;
-      const nextSeen = new Set(seen).add(key);
-      return evaluate(module, local, context, nextSeen, depth + 1);
+      return evaluate(module, sibling, context, new Set(seen).add(key), depth + 1);
     }
-    const imported = module.bindings.imports.get(expression.text);
-    if (imported === undefined) return undefined;
-    const target = await resolveSymbolToFile({
-      fromFile: module.file,
-      symbol: expression.text,
-      loadBindings: async (file) => (await context.loadModule(file))?.bindings,
-      files: context.files,
-      aliases: context.aliases,
-    });
+    const target = await declarationOf(module, expression, context, depth);
     if (target === undefined) return undefined;
-    const targetModule = await context.loadModule(target.file);
-    if (targetModule === undefined) return undefined;
-    const targetExpression = exportedInitializer(targetModule.source, targetModule.bindings, target.exportedName);
-    if (targetExpression === undefined) return undefined;
-    const key = `${target.file}#${target.exportedName}`;
+    const key = `${target.module.file}#${target.name}`;
     if (seen.has(key)) return undefined;
-    return evaluate(targetModule, targetExpression, context, new Set(seen).add(key), depth + 1);
+    const value = await declaredValue(target, context, new Set(seen).add(key), depth);
+    return value === undefined ? undefined : evaluate(value.module, value.expression, context, new Set(seen).add(key), depth + 1);
   }
 
-  if (ts.isPropertyAccessExpression(expression)) {
+  if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
+    const propertyName = accessedName(expression);
+    if (propertyName === undefined) return undefined;
     // `RouteKey.Asset` where `enum RouteKey { Asset = 'assets' }`: immich names
-    // its controller prefixes this way.
-    if (ts.isIdentifier(expression.expression)) {
-      const member = await enumMemberInitializer(module, expression.expression.text, expression.name.text, context);
-      if (member !== undefined) {
-        const key = `${member.module.file}#${expression.expression.text}.${expression.name.text}`;
+    // its controller prefixes this way. The enum may be imported under another
+    // name, re-exported through a barrel or reached through a namespace import.
+    // `ns.PREFIX` through `import * as ns`: a constant in another module.
+    const member = await declarationOf(module, expression, context, depth);
+    if (member !== undefined) {
+      const key = `${member.module.file}#${member.name}`;
+      const value = seen.has(key) ? undefined : await declaredValue(member, context, new Set(seen).add(key), depth);
+      if (value !== undefined) return evaluate(value.module, value.expression, context, new Set(seen).add(key), depth + 1);
+    }
+    const owner = await declarationOf(module, expression.expression, context, depth);
+    if (owner !== undefined) {
+      const enumValue = enumMember(owner.module.source, owner.name, propertyName);
+      if (enumValue !== undefined) {
+        const key = `${owner.module.file}#${owner.name}.${propertyName}`;
         if (seen.has(key)) return undefined;
-        return evaluate(member.module, member.expression, context, new Set(seen).add(key), depth + 1);
+        return evaluate(owner.module, enumValue, context, new Set(seen).add(key), depth + 1);
       }
     }
-    const root = await expressionInitializer(module, expression.expression, context, seen, depth + 1);
-    if (root === undefined) return undefined;
-    const property = objectProperty(root.expression, expression.name.text, root.module.source);
-    if (property === undefined) return undefined;
-    return evaluate(root.module, property, context, seen, depth + 1);
-  }
-  if (ts.isElementAccessExpression(expression) && expression.argumentExpression !== undefined) {
-    const propertyName = literalString(expression.argumentExpression);
-    if (propertyName === undefined) return undefined;
     const root = await expressionInitializer(module, expression.expression, context, seen, depth + 1);
     if (root === undefined) return undefined;
     const property = objectProperty(root.expression, propertyName, root.module.source);
@@ -129,53 +122,128 @@ async function resolveExpression(
   return undefined;
 }
 
+/** `a.b` and `a['b']`: the name accessed, when it is static. */
+function accessedName(expression: ts.PropertyAccessExpression | ts.ElementAccessExpression): string | undefined {
+  return ts.isPropertyAccessExpression(expression) ? expression.name.text : literalString(expression.argumentExpression);
+}
+
 async function expressionInitializer(
   module: StaticModule,
   expression: ts.Expression,
-  context: Omit<Parameters<typeof evaluateStaticString>[0], 'module' | 'expression'>,
+  context: Context,
   seen: Set<string>,
   depth: number,
 ): Promise<{ module: StaticModule; expression: ts.Expression } | undefined> {
+  if (depth > 16) return undefined;
   const unwrapped = unwrap(expression);
   if (ts.isObjectLiteralExpression(unwrapped)) return { module, expression: unwrapped };
-  if (ts.isPropertyAccessExpression(unwrapped)) {
+  if (ts.isPropertyAccessExpression(unwrapped) || ts.isElementAccessExpression(unwrapped)) {
+    const name = accessedName(unwrapped);
+    if (name === undefined) return undefined;
+    // `ns.ROUTES` through `import * as ns`: a declaration in another module.
+    const declared = await declarationOf(module, unwrapped, context, depth);
+    if (declared !== undefined) {
+      return declaredValue(declared, context, seen, depth);
+    }
     const root = await expressionInitializer(module, unwrapped.expression, context, seen, depth + 1);
     if (root === undefined) return undefined;
-    const property = objectProperty(root.expression, unwrapped.name.text, root.module.source);
+    const property = objectProperty(root.expression, name, root.module.source);
     return property === undefined ? undefined : { module: root.module, expression: unwrap(property) };
   }
   if (!ts.isIdentifier(unwrapped)) return undefined;
-  const local = localInitializer(module.source, unwrapped.text);
-  if (local !== undefined) return { module, expression: unwrap(local) };
-  const imported = module.bindings.imports.get(unwrapped.text);
-  if (imported === undefined) return undefined;
-  const target = await resolveSymbolToFile({
-    fromFile: module.file,
-    symbol: unwrapped.text,
-    loadBindings: async (file) => (await context.loadModule(file))?.bindings,
-    files: context.files,
-    aliases: context.aliases,
-  });
+  const target = await declarationOf(module, unwrapped, context, depth);
   if (target === undefined) return undefined;
-  const targetModule = await context.loadModule(target.file);
-  if (targetModule === undefined) return undefined;
-  const targetExpression = exportedInitializer(targetModule.source, targetModule.bindings, target.exportedName);
-  return targetExpression === undefined ? undefined : { module: targetModule, expression: unwrap(targetExpression) };
+  return declaredValue(target, context, seen, depth);
 }
 
-/** The initializer of `Name.Member` for an enum declared here or imported from a repository file. */
-async function enumMemberInitializer(
-  module: StaticModule,
-  enumName: string,
-  memberName: string,
-  context: Omit<Parameters<typeof evaluateStaticString>[0], 'module' | 'expression'>,
+/** The expression a declared name holds, following `const { a: { b } } = SOURCE`. */
+async function declaredValue(
+  target: { module: StaticModule; name: string },
+  context: Context,
+  seen: Set<string>,
+  depth: number,
 ): Promise<{ module: StaticModule; expression: ts.Expression } | undefined> {
-  const local = enumMember(module.source, enumName, memberName);
-  if (local !== undefined) return { module, expression: local };
-  if (module.bindings.imports.get(enumName) === undefined) return undefined;
+  const initializer = variableInitializer(target.module, target.name);
+  if (initializer !== undefined) return { module: target.module, expression: unwrap(initializer) };
+  const pattern = destructuredFrom(target.module.source, target.name);
+  if (pattern === undefined || depth > 16) return undefined;
+  let value = await expressionInitializer(target.module, pattern.source, context, seen, depth + 1);
+  for (const property of pattern.path) {
+    if (value === undefined) return undefined;
+    const next = objectProperty(value.expression, property, value.module.source);
+    value = next === undefined ? undefined : { module: value.module, expression: unwrap(next) };
+  }
+  return value;
+}
+
+/** `const { users: USERS, nested: { deep } } = ALL`: where `deep` comes from (`ALL`, `['nested', 'deep']`). */
+function destructuredFrom(source: ts.SourceFile, name: string): { source: ts.Expression; path: readonly string[] } | undefined {
+  let found: { source: ts.Expression; path: readonly string[] } | undefined;
+  const search = (pattern: ts.ObjectBindingPattern, initializer: ts.Expression, prefix: readonly string[]): void => {
+    for (const element of pattern.elements) {
+      // A rest element or a default value makes the result depend on more than the property.
+      if (element.dotDotDotToken !== undefined || element.initializer !== undefined) continue;
+      const key = element.propertyName ?? element.name;
+      if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) continue;
+      const path = [...prefix, key.text];
+      if (ts.isIdentifier(element.name)) {
+        if (element.name.text === name) found ??= { source: initializer, path };
+      } else if (ts.isObjectBindingPattern(element.name)) search(element.name, initializer, path);
+    }
+  };
+  walk(source, (node) => {
+    if (found === undefined && ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer !== undefined) {
+      search(node.name, node.initializer, []);
+    }
+  });
+  return found;
+}
+
+/**
+ * The module and top-level name that an expression refers to: a local name, an
+ * imported one (renamed, through re-export barrels and `export *`), or a member
+ * of a namespace import (`import * as routes` then `routes.Keys`).
+ */
+async function declarationOf(
+  module: StaticModule,
+  expression: ts.Expression,
+  context: Context,
+  depth: number,
+): Promise<{ module: StaticModule; name: string } | undefined> {
+  const unwrapped = unwrap(expression);
+  if (ts.isIdentifier(unwrapped)) {
+    // A name declared in this file, at any depth (a `const base = '/api'` inside the
+    // setup function that mounts a router), before any import of the same name.
+    if (
+      localInitializer(module.source, unwrapped.text) !== undefined || declaresTopLevel(module.source, unwrapped.text) ||
+      destructuredFrom(module.source, unwrapped.text) !== undefined
+    ) {
+      return { module, name: unwrapped.text };
+    }
+    const imported = module.bindings.imports.get(unwrapped.text);
+    if (imported === undefined || imported.importedName === '*') return undefined;
+    return exportedFrom(module, unwrapped.text, context);
+  }
+  if ((ts.isPropertyAccessExpression(unwrapped) || ts.isElementAccessExpression(unwrapped)) && ts.isIdentifier(unwrap(unwrapped.expression))) {
+    const namespace = module.bindings.imports.get((unwrap(unwrapped.expression) as ts.Identifier).text);
+    const name = accessedName(unwrapped);
+    if (namespace?.importedName !== '*' || name === undefined || depth > 16) return undefined;
+    const file = resolveImport(module.file, namespace.specifier, context.files, context.aliases);
+    const target = file === undefined ? undefined : await context.loadModule(file);
+    return target === undefined ? undefined : findExport(target, name, context, 0);
+  }
+  return undefined;
+}
+
+/** Follow an imported name to the module that declares it. */
+async function exportedFrom(
+  module: StaticModule,
+  localName: string,
+  context: Context,
+): Promise<{ module: StaticModule; name: string } | undefined> {
   const target = await resolveSymbolToFile({
     fromFile: module.file,
-    symbol: enumName,
+    symbol: localName,
     loadBindings: async (file) => (await context.loadModule(file))?.bindings,
     files: context.files,
     aliases: context.aliases,
@@ -183,10 +251,70 @@ async function enumMemberInitializer(
   if (target === undefined) return undefined;
   const targetModule = await context.loadModule(target.file);
   if (targetModule === undefined) return undefined;
-  const binding = targetModule.bindings.exports.get(target.exportedName);
-  const localName = binding?.kind === 'local' ? binding.localName : target.exportedName;
-  const found = enumMember(targetModule.source, localName, memberName);
-  return found === undefined ? undefined : { module: targetModule, expression: found };
+  return findExport(targetModule, target.exportedName, context, 0);
+}
+
+/**
+ * The declaration of `name` as exported by `module`: declared there, exported
+ * under another local name, re-exported, or forwarded by `export * from`.
+ * Bounded, so a cycle of barrels ends.
+ */
+async function findExport(
+  module: StaticModule,
+  name: string,
+  context: Context,
+  depth: number,
+): Promise<{ module: StaticModule; name: string } | undefined> {
+  if (depth > 6) return undefined;
+  const binding = module.bindings.exports.get(name);
+  if (binding?.kind === 'local') return { module, name: binding.localName };
+  if (binding?.kind === 'reexport') {
+    const file = resolveImport(module.file, binding.specifier, context.files, context.aliases);
+    const target = file === undefined ? undefined : await context.loadModule(file);
+    return target === undefined ? undefined : findExport(target, binding.importedName, context, depth + 1);
+  }
+  if (declaresTopLevel(module.source, name) || destructuredFrom(module.source, name) !== undefined) return { module, name };
+  // `export default '/api'` or `export default { base: '/api' }`.
+  if (name === 'default' && module.source.statements.some((statement) => ts.isExportAssignment(statement) && statement.isExportEquals !== true)) {
+    return { module, name };
+  }
+  for (const specifier of module.bindings.starExports) {
+    const file = resolveImport(module.file, specifier, context.files, context.aliases);
+    const target = file === undefined ? undefined : await context.loadModule(file);
+    const found = target === undefined ? undefined : await findExport(target, name, context, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** True when the file declares `name` at top level as a variable, enum, class or function. */
+function declaresTopLevel(source: ts.SourceFile, name: string): boolean {
+  return source.statements.some((statement) =>
+    (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name)) ||
+    ((ts.isEnumDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) && statement.name?.text === name));
+}
+
+/** The initializer of `const name = ...` declared in the module, or of its `export default` expression. */
+function variableInitializer(module: StaticModule, name: string): ts.Expression | undefined {
+  if (name === 'default') {
+    for (const statement of module.source.statements) {
+      if (ts.isExportAssignment(statement) && statement.isExportEquals !== true) {
+        return ts.isIdentifier(statement.expression) ? localInitializer(module.source, statement.expression.text) : statement.expression;
+      }
+    }
+  }
+  return localInitializer(module.source, name);
+}
+
+/** The initializer of the enum member a bare identifier inside an enum refers to. */
+function siblingEnumMember(identifier: ts.Identifier): ts.Expression | undefined {
+  const declaration = ts.findAncestor(identifier, ts.isEnumDeclaration);
+  if (declaration === undefined) return undefined;
+  for (const member of declaration.members) {
+    const name = ts.isIdentifier(member.name) || ts.isStringLiteral(member.name) ? member.name.text : undefined;
+    if (name === identifier.text && member.initializer !== undefined && member.initializer !== identifier) return member.initializer;
+  }
+  return undefined;
 }
 
 function enumMember(source: ts.SourceFile, enumName: string, memberName: string): ts.Expression | undefined {
@@ -208,21 +336,6 @@ function localInitializer(source: ts.SourceFile, name: string): ts.Expression | 
     if (node.name.text === name && node.initializer !== undefined) found = node.initializer;
   });
   return found;
-}
-
-function exportedInitializer(
-  source: ts.SourceFile,
-  bindings: ModuleBindings,
-  exportedName: string,
-): ts.Expression | undefined {
-  if (exportedName === 'default') {
-    for (const statement of source.statements) {
-      if (ts.isExportAssignment(statement) && statement.isExportEquals !== true) return statement.expression;
-    }
-  }
-  const binding = bindings.exports.get(exportedName);
-  const localName = binding?.kind === 'local' ? binding.localName : exportedName;
-  return localInitializer(source, localName);
 }
 
 function objectProperty(expression: ts.Expression, name: string, source: ts.SourceFile): ts.Expression | undefined {

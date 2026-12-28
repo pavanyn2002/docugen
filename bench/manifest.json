@@ -54,6 +54,22 @@
       ]
     },
     {
+      "name": "immich-baseurl",
+      "url": "https://github.com/immich-app/immich.git",
+      "commit": "6563fa608a5a4414f40264b847e60928916fb986",
+      "stack": "NestJS",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": ["openapi_operations.py", "open-api/immich-openapi-specs.json", "/api"],
+          "measure": ["endpoints"],
+          "endpointFiles": "server/",
+          "$comment": "Controller prefixes are enum members imported through tsconfig baseUrl alone (no paths). 2.0.0 matched 170 of 200 here.",
+          "minimum": { "endpoints.recall": 1, "endpoints.precision": 1 }
+        }
+      ]
+    },
+    {
       "name": "firefly-iii",
       "url": "https://github.com/firefly-iii/firefly-iii.git",
       "commit": "c7d1adf351856e843e08abed037b12169d177ca9",

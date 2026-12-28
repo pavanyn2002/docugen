@@ -101,7 +101,9 @@ describe('tsconfig paths in monorepo packages', () => {
     const aliases = await loadPathAliases(root);
     expect(aliasCandidates('src/enum.js', aliases, 'server/src/a.ts')).toEqual(['server/src/enum.js']);
     expect(aliasCandidates('src/enum.js', aliases, 'web/src/a.ts')).toEqual([]);
-    expect(aliasCandidates('@/x', aliases, 'server/src/a.ts')).toEqual(['web/x']);
+    // server's own baseUrl is tried first (TypeScript would use only that config
+    // for server files); the root alias stays a lower-priority candidate.
+    expect(aliasCandidates('@/x', aliases, 'server/src/a.ts')).toEqual(['server/@/x', 'web/x']);
   });
 });
 

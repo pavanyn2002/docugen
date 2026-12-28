@@ -109,7 +109,7 @@ export function renderApiPage(args: {
     {
       header: 'Source',
       render: (entry: EndpointEntry) =>
-        `${sourceLink(entry.handler ?? entry.source, outDir)}${certaintyBadge(entry.certainty)}`,
+        `${sourceLink(entry.handler ?? entry.source, outDir)}${certaintyBadge(entry.certainty)}${entry.path.includes('${') ? ' `path unresolved`' : ''}`,
     },
   ];
 
