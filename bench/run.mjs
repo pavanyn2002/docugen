@@ -99,10 +99,13 @@ const ratio = (part, whole) => (whole === 0 ? 1 : part / whole);
 /**
  * gRPC checks score one kind of entry each: `grpc-rpcs` the RPC methods,
  * `grpc-http-bindings` the HTTP routes transcoded from google.api.http
- * options (their source is the .proto file). Other kinds score every entry.
+ * options (their source is the .proto file). `fastapi-routes` reads HTTP
+ * operations only, so WebSocket and Socket.IO entries are not scored against it.
+ * Other kinds score every entry.
  */
 const NON_HTTP = new Set(['RPC', 'WS', 'EVENT']);
 const KIND_SCOPE = {
+  'fastapi-routes': (facts) => !NON_HTTP.has(facts.method),
   'grpc-rpcs': (facts) => facts.method === 'RPC',
   'grpc-http-bindings': (facts) => !NON_HTTP.has(facts.method) && facts.file.endsWith('.proto'),
 };
@@ -155,6 +158,14 @@ function measureEndpoints(snapshot, expected, check) {
       return a === b;
     });
     result['guards.exact'] = ratio(exact.length, matched.length);
+    // An empty truth would match an empty extraction, so its size is reported and can be given a minimum.
+    result['guards.truth'] = [...want.values()].filter((item) => (item.guards ?? []).length > 0).length;
+    // Routes per guard, found on the same route by both sides: `guards.matched.get_admin_user`.
+    if (check.measure.includes('guard-names')) {
+      for (const name of [...new Set([...want.values()].flatMap((item) => item.guards ?? []))].sort()) {
+        result[`guards.matched.${name}`] = matched.filter((key) => want.get(key).guards?.includes(name) && got.get(key).guards.includes(name)).length;
+      }
+    }
     result.guardMismatches = matched.filter((key) => !exact.includes(key)).slice(0, 10);
   }
   return result;
