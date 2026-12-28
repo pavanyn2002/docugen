@@ -1,15 +1,28 @@
 {
   "$generated": "docgen:generated — do not edit by hand; regenerate with `docgen sync`",
   "format": "docugen-snapshot/1",
-  "endpoints": {},
+  "endpoints": {
+    "DELETE /bookings/:id": {"method":"DELETE","path":"/bookings/:id","application":".:express:bench/ai/cases/bookings/src/app.ts#app","params":["id"],"guards":["requireManager"],"resolved":true,"certainty":"high","file":"bench/ai/cases/bookings/src/app.ts"},
+    "POST /bookings": {"method":"POST","path":"/bookings","application":".:express:bench/ai/cases/bookings/src/app.ts#app","params":[],"guards":["requireMember"],"resolved":true,"certainty":"high","file":"bench/ai/cases/bookings/src/app.ts"},
+    "POST /bookings/:id/cancel": {"method":"POST","path":"/bookings/:id/cancel","application":".:express:bench/ai/cases/bookings/src/app.ts#app","params":["id"],"guards":["requireMember"],"resolved":true,"certainty":"high","file":"bench/ai/cases/bookings/src/app.ts"},
+    "POST /bookings/:id/confirm": {"method":"POST","path":"/bookings/:id/confirm","application":".:express:bench/ai/cases/bookings/src/app.ts#app","params":["id"],"guards":["requireMember"],"resolved":true,"certainty":"high","file":"bench/ai/cases/bookings/src/app.ts"},
+    "POST /loans": {"method":"POST","path":"/loans","application":".:go:.","params":[],"guards":[],"request":"request","requestKey":"go:request","resolved":true,"certainty":"high","file":"bench/ai/cases/loans/main.go"},
+    "POST /loans/renew": {"method":"POST","path":"/loans/renew","application":".:go:.","params":[],"guards":[],"request":"request","requestKey":"go:request","resolved":true,"certainty":"high","file":"bench/ai/cases/loans/main.go"},
+    "POST /loans/return": {"method":"POST","path":"/loans/return","application":".:go:.","params":[],"guards":[],"request":"request","requestKey":"go:request","resolved":true,"certainty":"high","file":"bench/ai/cases/loans/main.go"}
+  },
+  "shapes": {
+    "go:request": {"name":"request","kind":"go","file":"bench/ai/cases/loans/main.go","fields":[{"name":"openLoans","type":"int","optional":true},{"name":"staff","type":"bool","optional":true},{"name":"renewals","type":"int","optional":true},{"name":"reserved","type":"bool","optional":true},{"name":"daysOverdue","type":"int","optional":true}],"complete":true}
+  },
   "routes": {},
   "tables": {},
   "config": {
     "COMSPEC": {"name":"COMSPEC","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false,"default":"'cmd.exe'"},
-    "DOCGEN_GLOB_VERIFY": {"name":"DOCGEN_GLOB_VERIFY","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false}
+    "DOCGEN_GLOB_VERIFY": {"name":"DOCGEN_GLOB_VERIFY","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false},
+    "DOCGEN_NO_CONFIG_EXEC": {"name":"DOCGEN_NO_CONFIG_EXEC","kind":"env","secretLike":false,"declared":false},
+    "PYTHON": {"name":"PYTHON","kind":"env","secretLike":false,"declared":false,"default":"'python3'"}
   },
   "jobs": {},
-  "packages": ["commander","fast-glob","jiti","node:async_hooks","node:child_process","node:crypto","node:fs","node:module","node:os","node:path","node:process","node:readline","node:stream","node:url","node:util","node:v8","picocolors","picomatch","playwright","typescript","vitest","web-tree-sitter","yaml","zod"],
+  "packages": ["commander","express","fast-glob","jiti","jsdom","mermaid","node:async_hooks","node:child_process","node:crypto","node:fs","node:http","node:module","node:os","node:path","node:process","node:readline","node:stream","node:url","node:util","node:v8","picocolors","picomatch","playwright","typescript","vitest","web-tree-sitter","yaml","zod"],
   "gaps": {
     "config/env-read-never-declared": 1,
     "deps/import-cycle": 1

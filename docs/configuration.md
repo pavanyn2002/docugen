@@ -285,6 +285,11 @@ Set `agent` explicitly when the team must all use the same backend. An explicitl
 
 `confirmAboveTokens` is the guard against an accidental large bill: a run whose estimated input is above it stops unless `--yes` is passed. Lower it for a team that should always look at `--dry-run` first. `verify: false` halves the cost by dropping the second pass, at the price of the check that removes unsupported statements; the pages then say so. `maxFlows` set to 0 turns the flows page off. See [AI mode](ai-mode.md).
 
+### `evidence.enabled`
+
+On by default. `false` leaves out `evidence.json` and `rules.md`, and with them the
+report of [changed logic](behaviour-drift.md). Runs after an edit are then faster.
+
 ### `governance.*`
 
 Enable policies one at a time after the repository has a usable baseline. The

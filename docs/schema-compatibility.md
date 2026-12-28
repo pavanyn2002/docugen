@@ -32,6 +32,20 @@ prevents rollback from overwriting later human work.
 Migration tests cover dry runs, v0-to-v1 upgrades, exact rollback, rollback
 conflicts, unsupported future versions, and interrupted-write recovery.
 
+## Machine-readable output in 2.1
+
+Every change is an addition. A reader that ignores unknown keys needs none.
+
+| Where | Added |
+|---|---|
+| `snapshot.json` | Optional `access` on an endpoint: `guarded`, `optional`, `unresolved` or `none-found`. Absent where a reader does not determine it. |
+| `evidence.json` | New file, format `docugen-evidence/1`. |
+| `check`, `status` and `report --json` | `extractionCoverage`. |
+| `check --json`, `sync --json` | `behaviour`: the state of each description. |
+| `diff --json` | Impact and category `behaviour`; `endpoints`, `edits` and `evidence` on such a change. |
+| Gaps (`extract --json`) | Optional `framework`, `expression`, `affects`, `certainty`, and `source.line` where it was missing. New kinds are listed in [supported stacks](supported-stacks.md). |
+| Stored feature cards | Optional `evidence` and `rejected`. A card without them still loads and renders. It is reported as `verification-required`. |
+
 Generated Markdown does not use a mutable schema record. Its front matter
 contains `engine_version` plus a SHA-256 `evidence_fingerprint`; regeneration is
 the upgrade path. The fingerprint is the SHA-256 of the page's own rendered

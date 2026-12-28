@@ -328,11 +328,11 @@ export function buildCli(): Command {
 
   program
     .command('diff')
-    .description('compare the API, schema, config, jobs and packages semantically against a Git revision - no LLM or network')
+    .description('compare the API, schema, config, jobs, packages and handler logic against a Git revision - no LLM or network')
     .option('--base <ref>', 'Git revision whose committed snapshot.json is the baseline', 'HEAD')
     .option('--from <file>', 'baseline snapshot file instead of Git')
     .option('--to <file>', 'compare against this snapshot file instead of the working tree (needs --from)')
-    .option('--fail-on <impacts>', 'fail on these impacts: breaking, security, additive, info, any, none', 'none')
+    .option('--fail-on <impacts>', 'fail on these impacts: breaking, security, behaviour, additive, info, any, none', 'none')
     .option('--json', 'machine-readable output on stdout', false)
     .action(
       async (commandOptions: { base: string; from?: string; to?: string; failOn: string; json?: boolean }) => {
@@ -895,7 +895,7 @@ export function buildCli(): Command {
     .description('CI gate: fail when the committed documentation is out of date')
     .option('--base <ref>', 'Git revision used by change-scoped governance policies')
     .option('--as-of <timestamp>', 'override policy exception evaluation time (ISO-8601)')
-    .option('--strict', 'also fail on unanswered questions and untriaged answers', false)
+    .option('--strict', 'also fail on unanswered questions, untriaged answers and descriptions that may no longer match the code', false)
     .option('--json', 'machine-readable output on stdout', false)
     .option('--no-cache', NO_CACHE_HELP)
     .action(async (commandOptions: { base?: string; asOf?: string; strict?: boolean; json?: boolean; cache?: boolean }) => {

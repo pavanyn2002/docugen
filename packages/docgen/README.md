@@ -53,7 +53,10 @@ docs/
     jobs.md             crons, queue consumers, scheduled tasks
     config.md           env vars: where read, where declared
     tech-stack.md       languages, frameworks and versions, tooling, infrastructure
+    rules.md            what each handler decides, in words, with the line
+    modules.md          which parts of the code depend on which
     snapshot.json       the facts above as data, for `check` and `docgen diff`
+    evidence.json       digests of handler logic, so a changed limit is reported
     guide/              AI mode: overview, architecture, API and data guides,
                         flows, security, setup, deployment        (inferred)
     behaviour.md        what each surface does                    (inferred)
@@ -146,6 +149,8 @@ Endpoints, OpenAPI specs, schemas and environment declarations belong to the nea
 | [Getting started](https://github.com/pavanyn2002/docugen/blob/master/docs/getting-started.md) | Your first run, in about five minutes |
 | [AI mode](https://github.com/pavanyn2002/docugen/blob/master/docs/ai-mode.md) | The written guide: what it produces, how each sentence is checked, what it costs |
 | [The trust model](https://github.com/pavanyn2002/docugen/blob/master/docs/trust-model.md) | What each badge guarantees |
+| [Upgrading to 2.1](https://github.com/pavanyn2002/docugen/blob/master/docs/upgrading-to-2-1.md) | Regenerating once, what changes in gates, going back |
+| [Changed logic](https://github.com/pavanyn2002/docugen/blob/master/docs/behaviour-drift.md) | What a code change did to behaviour, and which descriptions it may have made wrong |
 | [Upgrading to 2.0](https://github.com/pavanyn2002/docugen/blob/master/docs/upgrading-to-2.md) | Config files no longer run; regenerating once; CI gates |
 | [Supported stacks](https://github.com/pavanyn2002/docugen/blob/master/docs/supported-stacks.md) | What is read, and how accurately |
 | [Command reference](https://github.com/pavanyn2002/docugen/blob/master/docs/commands.md) | Every command, every flag |

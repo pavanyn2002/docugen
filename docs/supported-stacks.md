@@ -21,7 +21,8 @@ Upgrading from 1.x? See [Upgrading to 2.0](upgrading-to-2.md).
 | **Database schema** (`schema.md`) | Prisma, Drizzle, Knex migrations, MikroORM, Mongoose, TypeORM, Sequelize, SQL migrations (DDL), Django models, SQLAlchemy (declarative, 2.0 typed, Flask-SQLAlchemy, Core `Table`), SQLModel, JPA / Hibernate and Room entities, GORM structs, ent schemas, Rails `db/schema.rb` and `db/structure.sql`, Laravel migrations, Doctrine ORM entities, EF Core |
 | **Background jobs** (`jobs.md`) | BullMQ, Bull, Agenda, node-cron, node-schedule, AMQP consumers, Celery tasks and beat schedules, RQ, APScheduler, Spring `@Scheduled` and Kafka / RabbitMQ / JMS / SQS listeners, Quarkus `@Scheduled`, Quartz (Java / Kotlin), robfig/cron and go-co-op/gocron, Rails Active Job / Sidekiq, `whenever`, sidekiq-cron / sidekiq-scheduler and Solid Queue schedules, Laravel queued jobs and scheduler, Symfony Messenger handlers and Scheduler tasks, .NET hosted services, Hangfire and Quartz.NET, GitHub Actions schedules, Vercel and platform cron manifests |
 | **Configuration** (`config.md`) | Environment variables read from JavaScript, TypeScript and Python source, and declared in `.env.example`-style files (names only, never values) |
-| **Module graph** (`diagrams/modules.mmd`) | JavaScript and TypeScript imports |
+| **Module graph** (`modules.md`, `diagrams/modules*.mmd`) | JavaScript, TypeScript, Python, Java and Kotlin imports; Go package imports; .NET project references |
+| **Decision rules and changed logic** (`rules.md`, `evidence.json`) | The handlers of the endpoints and jobs above in JavaScript, TypeScript, Python, Java, Kotlin, Go, Ruby, PHP and C# |
 
 Authentication is shown in the **Middleware** column of `api.md` wherever the
 framework declares it in code:
@@ -31,6 +32,10 @@ framework declares it in code:
   Fastify hooks, Koa and Hono middleware.
 - **Python:** Flask decorators such as `login_required`, Django
   `@login_required`-style decorators and mixins, DRF `permission_classes`.
+  FastAPI `dependencies=[...]` on the application, router and route, and
+  dependencies declared as handler parameters (`Depends`, `Security`,
+  `Annotated`, aliases, class dependencies). Whether a dependency authenticates
+  is decided from its own code, not its name.
 - **Java / Kotlin:** `@PreAuthorize`, `@Secured`, `@RolesAllowed`,
   `@PermitAll`, `@DenyAll` and Quarkus `@Authenticated`, Spring Security
   `SecurityFilterChain` / `WebSecurityConfigurerAdapter` rules applied by URL
@@ -46,7 +51,8 @@ framework declares it in code:
   `access_control` rules.
 - **C#:** ASP.NET `[Authorize]` / `RequireAuthorization()`, with the
   requirements of the named policy appended, and the fallback policy where one
-  is set.
+  is set. A custom attribute that derives from one of these is read as the policy
+  or role it stands for.
 
 Guards applied by an API gateway or reverse proxy whose configuration is in
 the repository are added too; see
@@ -238,7 +244,10 @@ not GraphQL, tRPC, WebSocket or gRPC entries.
   the router, unchanged or behind a prefix field; prefix-stack or child
   groups; `Mount`; `Use`-style methods; combos; constructors. A call of a
   wrapper method that is not proven is a `go-route-group-unresolved` gap
-  naming the reason.
+  naming the reason. Routes matched by hand inside such a wrapper's catch-all
+  group (Gitea's `PathGroup` and `MatchPath`) are read when the wrapper's source
+  proves how it matches. A dispatch loop over a table, a pattern held in a package
+  variable, and a group that matches on method only are not.
 
   A WebSocket upgrade is detected only in the handler's own body, not in a
   function it calls. GORM table names follow GORM's default pluralisation
@@ -247,11 +256,19 @@ not GraphQL, tRPC, WebSocket or gRPC entries.
   configuration is a gap. ent foreign-key columns and join tables derived
   from edges are not listed.
 - **Django:** columns inherited from a base class outside the repository (for
-  example `AbstractUser`) are not listed, and the page says so. DRF nested
-  routers and `get_permissions()` are not followed.
+  example `AbstractUser`) are not listed, and the page says so. DRF
+  `get_permissions()` is not followed. A nested router whose parent cannot be
+  found is a `drf-nested-router-unresolved` gap, and an `@action` whose path is
+  computed is a `drf-action-unresolved` gap.
+- **FastAPI access:** a dependency from a package outside the repository cannot be
+  judged and is `unresolved` unless it is one of FastAPI's own security classes.
+  Dependencies that a class-based view declares on its class or a base class are a
+  `fastapi-class-dependency-unresolved` gap (75 routes on mealie). Checks made in
+  middleware or inside the handler are not listed as guards.
 - **Flask:** `MethodView` and Flask-RESTX `Resource` classes under a route
   decorator are read; `add_url_rule` and Flask-RESTful `add_resource` are
-  reported as gaps.
+  reported as gaps. Flask-AppBuilder views and APIs (Superset) are not read: each
+  is a `flask-appbuilder-not-extracted` gap.
 - **Python jobs:** an RQ or Celery task enqueued by a computed name is a gap,
   because the target cannot be known without running the code.
 - **Rails, Grape, Sinatra:**

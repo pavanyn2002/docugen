@@ -2,6 +2,80 @@
 
 All notable changes to Docugen are documented here.
 
+## Unreleased
+
+Docgen now reports a change in what a handler does, not only in its route, and
+says which written descriptions may no longer be right. Paths, guards,
+relationships and module dependencies that 2.0 got wrong or left out are fixed.
+Read [Upgrading to 2.1](docs/upgrading-to-2-1.md): committed pages change once.
+
+### Added
+
+- **Changed logic.** `sync` writes `evidence.json`, a digest of the logic behind
+  each endpoint and job. `check` and `diff` report a changed threshold, status
+  code, comparison, validation rule or helper as `behaviour`, with the endpoints
+  that use it. `diff --fail-on` accepts `behaviour`. Static; no model. Turn it off
+  with `evidence.enabled: false`. See
+  [Changed logic and outdated descriptions](docs/behaviour-drift.md).
+- **Outdated descriptions.** Feature cards record the code each statement cites.
+  `sync`, `check`, `status` and `report` mark statements whose code has changed,
+  and list developer answers to review. Nothing rewrites a card or an answer.
+- **`rules.md`**: the decisions handlers make, in words, with a link to each line.
+- **`modules.md` and one diagram per area**, for Python, Java, Kotlin, Go and .NET
+  as well as JavaScript and TypeScript.
+- **Statements are checked against the code they cite before they are kept**,
+  without a model: numbers, limits, status codes, messages, names, and which side
+  of a condition a value falls on. See
+  [How written descriptions are verified](docs/ai-verification.md).
+- **Who may call an endpoint.** `api.md` and `snapshot.json` (`access`) say
+  `guarded`, `optional`, `unresolved` or `none-found` where the reader determines
+  it (FastAPI).
+- **`extractionCoverage`** in `check --json`, `status` and `report`: how much was
+  read and what could not be. Counts, not accuracy.
+- **Gaps say more**: framework, the source expression, the affected endpoints or
+  tables, and certainty.
+- `bootstrap --only <surfaces>`.
+- ASP.NET custom authorization attributes, DRF nested routers and router-class
+  mappings, FastAPI mounted applications, and Echo groups.
+
+### Fixed
+
+- **NestJS** controller and route paths given by an enum, constant or namespace
+  behind a `baseUrl`, a barrel file or a workspace package.
+- **FastAPI** authentication declared as a handler parameter
+  (`user = Depends(get_admin_user)`, `Annotated`, class dependencies, `Security`)
+  was not listed. On open-webui 307 of 327 endpoints have one; all were missing.
+- **Go** routes matched by hand inside a wrapper's catch-all group (gitea's
+  `PathGroup`/`MatchPath`).
+- **Entity diagrams** drew a foreign key, its navigation property and the inverse
+  as separate lines, each with a guessed cardinality. Each relationship is now one
+  line with the nullability of its key. On mealie, 277 lines became 112.
+- **Module diagrams** grouped by the first two directories, which left most
+  repositories without a single arrow.
+- `impact` treated the files a changed file imports as changed.
+- `traffic` did not match a wildcard in the middle of a path.
+- Crashes on a very long method chain, on generic names in the graph, and on
+  committed bundles of several megabytes. Scripts over 5 MB are skipped and
+  reported as `source-file-too-large`.
+
+### Changed
+
+- `docgen check --strict` also fails while a description may no longer match the
+  code. Cards written before this version count until they are written again.
+- `docgen diff --fail-on any` includes `behaviour`.
+- `docgen diff` reports a guard that lost a role or scope as `security`.
+- A first run, or a run after an edit, takes 1.5 to 2.5 times as long, because
+  handler code is read. A run with nothing changed takes 0.3 to 0.9 s longer.
+  Measured on four repositories; see
+  [BENCHMARKS.md](docs/engineering/BENCHMARKS.md).
+
+### Known limits
+
+- Flask-AppBuilder routes (Superset) are reported as gaps, not read.
+- Routes computed in ways no reader follows are reported or marked unresolved.
+  Results on 17 repositories docgen had not been tuned on are in
+  [BENCHMARKS.md](docs/engineering/BENCHMARKS.md), including the first run.
+
 ## 2.0.0 — 2026-12-07
 
 The Java, Kotlin, Go, Ruby, PHP and C# readers (endpoints, database schema and

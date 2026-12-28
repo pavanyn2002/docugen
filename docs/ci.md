@@ -106,7 +106,10 @@ base branch's committed snapshot:
       - run: npx --yes @pavanyn/docugen diff --base "origin/${{ github.base_ref }}" --fail-on security
 ```
 
-`--fail-on` takes `breaking`, `security`, `additive`, `info` or `any`. `--json`
+`--fail-on` takes `breaking`, `security`, `behaviour`, `additive`, `info` or `any`.
+`behaviour` (since 2.1) is a change in what a handler does while its route,
+guards and shapes stay the same. It fires on ordinary logic edits, so it suits a
+comment on the pull request better than a hard gate. `--json`
 gives the change list for a bot comment. The base branch needs a committed
 `docs/generated/snapshot.json` (written by `docgen sync` since 1.6.0);
 until then the command stops with `snapshot-missing-at-base`. See
@@ -127,7 +130,9 @@ turns execution back on with `--allow-config-exec`.
 docgen check --strict
 ```
 
-Additionally fails on unanswered questions and untriaged answers.
+Additionally fails on unanswered questions, untriaged answers, and (since 2.1)
+written descriptions that may no longer match the code, including every card
+written before 2.1.
 
 This is right for a pilot repository whose queue is drained. It is the wrong fleet-wide default: it fails every repository on day one, and a gate that fails everywhere gets disabled in week one. Start with plain `check` and tighten per repo once the queue is under control.
 
