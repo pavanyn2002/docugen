@@ -27,7 +27,7 @@ export function parseSourceFile(fileName: string, contents: string): ts.SourceFi
     // The parser itself recurses too.
     if (!(error instanceof RangeError)) throw error;
   }
-  deepFiles.getStore()?.add(fileName);
+  noteDeepFile(fileName);
   return parse(fileName, '');
 }
 
@@ -35,6 +35,11 @@ export function parseSourceFile(fileName: string, contents: string): ts.SourceFi
 const MAX_DEPTH = 1_500;
 
 const deepFiles = new AsyncLocalStorage<Set<string>>();
+
+/** Record a file that nests too deeply to read. */
+export function noteDeepFile(file: string): void {
+  deepFiles.getStore()?.add(file);
+}
 
 /** Run `work`, and name the files it could not read because they nest too deeply. */
 export async function withDeepFiles<T>(work: () => Promise<T>): Promise<{ readonly result: T; readonly deep: readonly string[] }> {

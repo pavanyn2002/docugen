@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { Language, Parser } from 'web-tree-sitter';
 import type { Node, Tree } from 'web-tree-sitter';
 import type { Gap, GapSource } from '../types/core.js';
+import { activeRepoFiles } from '../util/repo-files.js';
+import { noteDeepFile } from '../util/ts-ast.js';
 
 /**
  * Syntax trees for Java, Kotlin, Go, Ruby, PHP, C# and Python.
@@ -91,9 +93,14 @@ function run<T>(parser: Parser, id: GrammarId, text: string, read: (root: Node, 
   if (tree === null) throw new Error(`tree-sitter returned no tree for a ${id} source`);
   try {
     return read(tree.rootNode, tree);
+  } catch (error) {
+    // Nested deeper than the reader can follow: read as an empty file and reported, so it cannot end the run.
+    if (!(error instanceof RangeError) || text === '') throw error;
+    noteDeepFile(activeRepoFiles()?.fileOf(text) ?? `a ${id} file`);
   } finally {
     tree.delete();
   }
+  return run(parser, id, '', read);
 }
 
 // ── node helpers ─────────────────────────────────────────────────────────────

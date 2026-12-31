@@ -163,6 +163,17 @@ describe('hostile repositories', () => {
     expect(gaps.filter((gap) => gap.kind === 'source-file-too-deep').map((gap) => gap.source?.file)).toContain('deep.js');
   });
 
+  it('reads the rest of a Rails application when one Ruby file nests too deeply', async () => {
+    const deep = `${'('.repeat(20_000)}1${')'.repeat(20_000)}`;
+    const { paths, gaps } = await extract(await folder({
+      Gemfile: "gem 'rails'\n",
+      'config/routes.rb': "Rails.application.routes.draw do\n  get '/ok', to: 'ok#show'\nend\n",
+      'app/controllers/ok_controller.rb': `class OkController < ApplicationController\n  Y = ${deep}\nend\n`,
+    }));
+    expect(paths).toEqual(['GET /ok']);
+    expect(gaps.filter((gap) => gap.kind === 'source-file-too-deep').map((gap) => gap.source?.file)).toContain('app/controllers/ok_controller.rb');
+  });
+
   it('still reads code nested as deeply as a long method chain', () => {
     const chain = parseSourceFile('a.ts', `x${'.y()'.repeat(600)};`);
     expect(ts.isExpressionStatement(chain.statements[0] as ts.Node)).toBe(true);

@@ -122,7 +122,7 @@ A malicious or accidentally huge repository can provide pathological syntax,
 deep graphs, many files, malformed JSON/YAML, or cyclic imports to consume CPU
 and memory. Extractors use syntax parsers rather than evaluating project code,
 apply configured exclusions, report unresolved evidence, and use iterative
-graph algorithms where depth could overflow the stack. A script nested too deeply
+graph algorithms where depth could overflow the stack. A file nested too deeply
 to walk is skipped and reported (`source-file-too-deep`) instead of ending the run. Java, Kotlin, Go, Ruby,
 PHP, C# and parts of Python are parsed with tree-sitter grammars compiled to
 WebAssembly. They run inside the WebAssembly sandbox of the Node process, and

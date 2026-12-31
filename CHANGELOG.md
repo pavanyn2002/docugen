@@ -45,7 +45,7 @@ change once: run `docgen sync` and commit the result.
 
 - Express apps are found whatever the import is called, and with
   `require('express')()`.
-- One script nested thousands of levels deep no longer ends the run.
+- One file nested thousands of levels deep no longer ends the run, in any language.
 - `$&` and `$$` in source code reached the model altered in `bootstrap` prompts.
 
 ## 2.1.0 — 2026-12-31

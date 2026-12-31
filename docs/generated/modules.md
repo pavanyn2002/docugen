@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 2.1.0
-evidence_fingerprint: sha256:319bb7c180076ee620c8a8108faebf8a7e7ab4d201baa77e1a6094435cf518c2
+evidence_fingerprint: sha256:029f30d4d3f27015de43192ff233f1b5e1d691c91dd21285447a49b85e2ab67c
 confidence: verified
 ---
 
@@ -11,7 +11,7 @@ confidence: verified
 
 # Module dependencies
 
-519 modules and 2780 dependencies between them are too many for one readable diagram, so [the diagram](diagrams/modules.mmd) groups them by directory into 18 clusters. 1688 dependencies cross from one cluster to another and are all counted on its arrows. 1092 stay inside a cluster.
+519 modules and 2782 dependencies between them are too many for one readable diagram, so [the diagram](diagrams/modules.mmd) groups them by directory into 18 clusters. 1690 dependencies cross from one cluster to another and are all counted on its arrows. 1092 stay inside a cluster.
 
 > [!NOTE]
 > A dependency is an import or a project reference written in the source. It does not show that one
@@ -21,7 +21,7 @@ confidence: verified
 
 | Language | Files | Modules | Dependencies | External imports | Unresolved | Note |
 | --- | --- | --- | --- | --- | --- | --- |
-| JavaScript / TypeScript | 501 | 501 | 2780 | 438 | 0 | — |
+| JavaScript / TypeScript | 501 | 501 | 2782 | 438 | 0 | — |
 | Python | 17 | 17 | 0 | 70 | 0 | Imports built at run time (`importlib.import_module`) are not read. |
 | Go | 1 | 1 | 0 | 3 | 0 | Each module is a package directory. Imports of 0 test or build-ignored file(s) are left out. |
 
@@ -42,10 +42,10 @@ confidence: verified
 | `packages/docgen/src/infer` | 12 | 62 | 36 | 18 | 1 | [diagram](diagrams/modules/packages-docgen-src-infer.mmd) |
 | `packages/docgen/src/logic` | 8 | 18 | 32 | 15 | 1 | [diagram](diagrams/modules/packages-docgen-src-logic.mmd) |
 | `packages/docgen/src/narrate` | 23 | 101 | 28 | 52 | 0 | [diagram](diagrams/modules/packages-docgen-src-narrate.mmd) |
-| `packages/docgen/src/parse/tree-sitter.ts` | 1 | 1 | 60 | 0 | 0 | — |
+| `packages/docgen/src/parse/tree-sitter.ts` | 1 | 3 | 60 | 0 | 0 | — |
 | `packages/docgen/src/render` | 21 | 70 | 24 | 46 | 1 | [diagram](diagrams/modules/packages-docgen-src-render.mmd) |
 | `packages/docgen/src/types` | 2 | 0 | 376 | 1 | 0 | — |
-| `packages/docgen/src/util` | 20 | 4 | 660 | 24 | 0 | [diagram](diagrams/modules/packages-docgen-src-util.mmd) |
+| `packages/docgen/src/util` | 20 | 4 | 662 | 24 | 0 | [diagram](diagrams/modules/packages-docgen-src-util.mmd) |
 | `packages/docgen/vitest.config.ts` | 1 | 0 | 0 | 0 | 0 | — |
 
 4 cluster(s) with 10 dependencies inside have no diagram of their own.
@@ -80,7 +80,7 @@ confidence: verified
 | `packages/docgen/src (everything else)` | `packages/docgen/src/config` | 15 |
 | `packages/docgen/src (own files)` | `packages/docgen/src/util` | 14 |
 
-74 more pairs of clusters are in the diagram only.
+75 more pairs of clusters are in the diagram only.
 
 ## Not determined (1)
 

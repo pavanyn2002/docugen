@@ -2,7 +2,7 @@
 graph LR
   %% 519 modules exceeded the 40-node budget;
   %% collapsed to 18 clusters by directory. A number on an arrow counts the module dependencies it stands for.
-  %% 2780 module dependencies: 1688 between clusters, 1092 inside one (see modules.md).
+  %% 2782 module dependencies: 1690 between clusters, 1092 inside one (see modules.md).
   m_bench["bench: 27 modules"]
   m_packages_docgen_scripts_vendor_grammars_mjs["packages/docgen/scripts/vendor-grammars.mjs"]
   m_files_packages_docgen_src["packages/docgen/src #40;own files#41;: 3 modules"]
@@ -94,6 +94,7 @@ graph LR
   m_packages_docgen_src_narrate --> |"6"| m_packages_docgen_src_render
   m_packages_docgen_src_narrate --> |"9"| m_packages_docgen_src_infer
   m_packages_docgen_src_parse_tree_sitter_ts --> m_packages_docgen_src_types
+  m_packages_docgen_src_parse_tree_sitter_ts --> |"2"| m_packages_docgen_src_util
   m_packages_docgen_src_render --> m_packages_docgen_src_config
   m_packages_docgen_src_render --> m_packages_docgen_src_governance
   m_packages_docgen_src_render --> m_packages_docgen_src_graph

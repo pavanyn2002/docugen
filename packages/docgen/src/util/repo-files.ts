@@ -146,6 +146,14 @@ export class RepoFiles {
     return this.hashes.get(path.resolve(absolute));
   }
 
+  /** The repo-relative file whose text this is, when it is still in memory. */
+  fileOf(text: string): string | undefined {
+    for (const [absolute, kept] of this.texts) {
+      if (kept === text) return path.relative(this.root, absolute).split(path.sep).join('/');
+    }
+    return undefined;
+  }
+
   /** How many different files this run opened. */
   readCount(): number {
     return this.hashes.size;

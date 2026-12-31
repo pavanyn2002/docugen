@@ -47,7 +47,7 @@ worse than a reported one.
 | **Go wrappers that dispatch by hand** are followed only for patterns written at the call. A loop over a table, a pattern in a package variable, a method-only group and a compile step docgen does not recognise are not. | Yes: `go-route-group-unresolved`. |
 | **Flask-AppBuilder is not read.** Superset's API is therefore missing. | Yes: `flask-appbuilder-not-extracted`. |
 | **Kysely is not read.** Tables its migrations create are missing. | Yes: `kysely-migrations-not-read`, and the page names Kysely. |
-| **A script nested more than 1,500 levels deep is not read**, only in generated or hostile files. | Yes: `source-file-too-deep`. |
+| **A file nested thousands of levels deep is not read**, which only generated or hostile files are. | Yes: `source-file-too-deep`. |
 | **Links that lead out of the repository are not followed.** | Yes: `link-outside-repository`. |
 | **A FastAPI prefix kept in a settings class is read from its default in the code**, which the environment can replace. | Yes: `fastapi-prefix-from-settings`. |
 | **Scripts over 5 MB are not read.** They are compiler or bundler output. | Yes: `source-file-too-large`. |
