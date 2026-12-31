@@ -66,7 +66,7 @@ describe('page rendering with incomplete extraction evidence', () => {
     expect(text).toContain('+1');
     const empty = { ...result<RouteEntry>('routes', []), applicable: false };
     expect(renderRoutesPage({ result: empty, stack, context, outDir: 'docs/generated' })).toContain('Fastify');
-    expect(renderInapplicable(empty, stack)).toContain('Drizzle');
+    expect(renderInapplicable(empty, stack, 'docs/generated')).toContain('Drizzle');
     expect(renderUnsupportedForPage(stack, 'schema', id => id === 'drizzle')).toContain('Drizzle');
     expect(renderProvenance(empty)).toContain('static analysis');
     expect(cell('')).toBe('—');

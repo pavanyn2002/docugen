@@ -7,8 +7,8 @@ import { resolveBackend } from '../agents/registry.js';
 import { assertInferenceAllowed, assertSomethingWasProduced, reportBackends } from './inference-policy.js';
 import { entriesBySurface } from '../infer/freshness.js';
 import { logicOf } from '../logic/evidence.js';
-import { buildPlanContext, endpointFacts } from '../narrate/plan.js';
-import { inferCards } from '../infer/cards.js';
+import { buildPlanContext, endpointFacts, estimateTokens } from '../narrate/plan.js';
+import { inferCards, planCards } from '../infer/cards.js';
 import { loadCards, saveCards } from '../infer/store.js';
 import { syncGenerated } from '../verify/write.js';
 import { loadAnswers } from '../questions/store.js';
@@ -36,6 +36,8 @@ export interface BootstrapCommandOptions {
   readonly dryRun?: boolean;
   /** Skip the second pass that re-checks every card statement. */
   readonly noVerify?: boolean;
+  /** Proceed even when the estimate exceeds `document.confirmAboveTokens`. */
+  readonly yes?: boolean;
   readonly logger: Logger;
 }
 
@@ -115,6 +117,34 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     options.logger.info(`  ${colors().dim(`--limit ${options.limit}: only the first ${targetCount} will run`)}`);
   }
 
+  const verify = options.noVerify !== true;
+  const work = {
+    root: config.root,
+    surfaces: selected,
+    bundle,
+    graph: run.graph,
+    answers,
+    limits: {
+      maxFiles: config.infer.maxFilesPerSurface,
+      maxBytesPerFile: config.infer.maxBytesPerFile,
+      maxTotalBytes: config.infer.maxBytesPerSurface,
+    },
+    ...(config.infer.model === undefined ? {} : { model: config.infer.model }),
+    redactSecrets: config.privacy.redactSecrets,
+    previous,
+    ...(options.force === undefined ? {} : { force: options.force }),
+    ...(options.limit === undefined ? {} : { maxSurfaces: options.limit }),
+    verify,
+    evidence: { logic: await logicOf(run), entries: entriesBySurface(run, surfaceSet.surfaces), endpoints: endpointFacts(buildPlanContext(run)) },
+  };
+  const plan = await planCards(work);
+  const bytes = plan.reduce((sum, item) => sum + item.bytes, 0);
+  // The verification pass re-sends the same excerpts with the statements to check.
+  const tokens = estimateTokens(verify ? bytes * 2 : bytes);
+  options.logger.info(`  to write  ${plan.length} (${targetCount - plan.length} unchanged and reused)`);
+  options.logger.info(`  model calls ${plan.length * (verify ? 2 : 1)} (${verify ? 'write + verify' : 'write only, verification off'})`);
+  options.logger.info(`  estimate  about ${tokens.toLocaleString('en-US')} input tokens (${bytes.toLocaleString('en-US')} bytes of prompt)`);
+
   if (options.dryRun === true) {
     await reportBackends(options.logger, config.privacy.allowedAgents, config.privacy.localOnly);
     options.logger.heading('Dry run');
@@ -124,6 +154,18 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
 
   assertInferenceAllowed(config);
 
+  if (tokens > config.document.confirmAboveTokens && options.yes !== true) {
+    throw new DocgenError({
+      code: 'bootstrap-cost-unconfirmed',
+      message:
+        `This run is estimated at about ${tokens.toLocaleString('en-US')} input tokens, above the ` +
+        `${config.document.confirmAboveTokens.toLocaleString('en-US')} limit set by document.confirmAboveTokens.`,
+      remedy:
+        'Re-run with --yes to proceed, with --limit <n> or --only <surfaces> to describe part of it first, ' +
+        'or with --no-verify to halve the cost at the price of the second check.',
+    });
+  }
+
   const backend = await resolveBackend(config.infer.agent, config.privacy.allowedAgents);
   options.logger.heading(`Inferring with ${backend.name}`);
   options.logger.warn(
@@ -132,25 +174,9 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
   );
 
   const result = await inferCards({
-    root: config.root,
-    surfaces: selected,
-    bundle,
-    graph: run.graph,
-    answers,
+    ...work,
     backend,
-    limits: {
-      maxFiles: config.infer.maxFilesPerSurface,
-      maxBytesPerFile: config.infer.maxBytesPerFile,
-      maxTotalBytes: config.infer.maxBytesPerSurface,
-    },
     timeoutMs: config.infer.timeoutMs,
-    ...(config.infer.model === undefined ? {} : { model: config.infer.model }),
-    redactSecrets: config.privacy.redactSecrets,
-    previous,
-    ...(options.force === undefined ? {} : { force: options.force }),
-    ...(options.limit === undefined ? {} : { maxSurfaces: options.limit }),
-    verify: options.noVerify !== true,
-    evidence: { logic: await logicOf(run), entries: entriesBySurface(run, surfaceSet.surfaces), endpoints: endpointFacts(buildPlanContext(run)) },
     logger: options.logger,
   });
 

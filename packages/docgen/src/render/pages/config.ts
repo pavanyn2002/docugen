@@ -1,7 +1,7 @@
 import type { GenerationContext } from '../../types/core.js';
 import type { ConfigEntry, ConfigResult } from '../../types/entries.js';
 import type { StackReport } from '../../detect/stack.js';
-import { renderGaps, renderInapplicable, renderProvenance } from '../common.js';
+import { laneOf, renderGaps, renderInapplicable, renderProvenance } from '../common.js';
 import { code, renderFrontMatter, note, section, sourceLink, table } from '../markdown.js';
 import { isPlainlyBenignDefault } from '../../privacy/benign.js';
 import { workspaceLabel } from '../../detect/ownership.js';
@@ -19,10 +19,10 @@ export function renderConfigPage(args: {
   outDir: string;
 }): string {
   const { result, stack, context, outDir } = args;
-  const head = renderFrontMatter({ title: 'Configuration', confidence: 'verified', context });
+  const head = renderFrontMatter({ title: 'Configuration', confidence: laneOf(result), context });
 
   if (!result.applicable) {
-    return `${head}# Environment and configuration\n\n${renderInapplicable(result, stack)}`;
+    return `${head}# Environment and configuration\n\n${renderInapplicable(result, stack, outDir)}`;
   }
 
   let body = `${head}# Environment and configuration\n\n`;

@@ -184,7 +184,7 @@ describe('Knex migration shapes', () => {
     expect(table(await run(root), 'a')?.fields).toEqual([{ name: 'code', type: 'text', nullable: false }]);
   });
 
-  it('does not read a Kysely migration, which has a different builder', async () => {
+  it('reports a Kysely migration, which has a different builder, instead of reading it', async () => {
     const root = await makeRepo({
       'migrations/001.ts':
         "import { Kysely } from 'kysely';\n" +
@@ -192,7 +192,9 @@ describe('Knex migration shapes', () => {
         "  await db.schema.createTable('person').addColumn('id', 'serial').execute();\n" +
         '}\n',
     });
-    expect(await run(root)).toEqual({ entries: [], gaps: [] });
+    const result = await run(root);
+    expect(result.entries).toEqual([]);
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(['kysely-migrations-not-read']);
   });
 
   it('does not read schema calls outside an exported up function', async () => {

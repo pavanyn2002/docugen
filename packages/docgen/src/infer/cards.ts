@@ -67,40 +67,19 @@ export interface InferOptions {
  * runs.
  */
 export async function inferCards(options: InferOptions): Promise<InferenceResult> {
-  const template = await loadPromptTemplate();
   const cards: FeatureCard[] = [];
   const failures: CardFailure[] = [];
   const reused: string[] = [];
 
-  const targets =
-    options.maxSurfaces === undefined ? options.surfaces : options.surfaces.slice(0, options.maxSurfaces);
-
+  const targets = targetsOf(options);
   for (const [index, surface] of targets.entries()) {
-    const surfaceAnswers = options.answers.get(surface.id)?.answers ?? [];
-    const context = await buildSurfaceContext({
-      root: options.root,
-      surface,
-      bundle: options.bundle,
-      ...(options.graph === undefined ? {} : { graph: options.graph }),
-      limits: options.limits,
-      redact: options.redactSecrets !== false,
-      ...(options.evidence === undefined ? {} : { used: await codeUsedBy(options.evidence.logic, options.evidence.entries.get(surface.id) ?? []) }),
-    });
-
-    const inputHash = hashInputs(context.contentHash, surfaceAnswers.map((a) => a.questionId + a.answer));
-
-    // Reuse is the cost control that makes this affordable to run in CI. A
-    // surface whose code and answers are unchanged produces the same card, so
-    // there is nothing to gain from paying for it again.
-    const previous = options.previous?.get(surface.id);
-    if (options.force !== true && previous !== undefined && previous.promptVersion === cardPromptVersion(options.verify !== false)) {
-      const kept = await reusable(previous, inputHash, surfaceAnswers, options);
-      if (kept !== undefined) {
-        cards.push({ ...kept, inputHash, answered: surfaceAnswers.map((answer) => answer.questionId) });
-        reused.push(surface.id);
-        continue;
-      }
+    const prepared = await prepareSurface(surface, options);
+    if ('kept' in prepared) {
+      cards.push(prepared.kept);
+      reused.push(surface.id);
+      continue;
     }
+    const { surfaceAnswers, context, inputHash, prompt, redactions } = prepared;
 
     options.logger.info(
       `  [${index + 1}/${targets.length}] ${surface.title} ${
@@ -108,21 +87,11 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       }`,
     );
 
-    const rawPrompt = template
-      .replace('{{FACTS}}', context.facts)
-      .replace('{{GRAPH}}', context.graph)
-      .replace('{{ANSWERS}}', renderAnswersForPrompt(surfaceAnswers))
-      .replace('{{CODE}}', context.code);
-    const promptResult = options.redactSecrets === false
-      ? { text: rawPrompt, count: 0, kinds: [] as readonly string[] }
-      : redactSecrets(rawPrompt);
-    const prompt = promptResult.text;
-
     options.logger.info(
       `    disclosure: ${context.includedFiles.length} file(s), ${Buffer.byteLength(prompt)} bytes, ` +
         `provider=${options.backend.id}, model=${options.model ?? 'backend-default'}, ` +
         `graph=${context.graphNodeCount} nodes/${context.graphEdgeCount} edges, ` +
-        `redactions=${context.redactions + promptResult.count}`,
+        `redactions=${redactions}`,
     );
     options.logger.info(`    files: ${context.includedFiles.join(', ') || '(none)'}`);
 
@@ -218,7 +187,56 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
   };
 }
 
-async function evidenceField(body: FeatureCardBody, surfaceId: string, answers: readonly Answer[], options: InferOptions): Promise<Pick<FeatureCard, 'evidence'>> {
+type PlanOptions = Omit<InferOptions, 'backend' | 'timeoutMs' | 'logger'>;
+
+function targetsOf(options: PlanOptions): readonly Surface[] {
+  return options.maxSurfaces === undefined ? options.surfaces : options.surfaces.slice(0, options.maxSurfaces);
+}
+
+/** The prompt for each surface that would be sent, in bytes, without calling a model. */
+export async function planCards(options: PlanOptions): Promise<readonly { readonly surfaceId: string; readonly bytes: number }[]> {
+  const plan: { surfaceId: string; bytes: number }[] = [];
+  for (const surface of targetsOf(options)) {
+    const prepared = await prepareSurface(surface, options);
+    if (!('kept' in prepared)) plan.push({ surfaceId: surface.id, bytes: Buffer.byteLength(prepared.prompt) });
+  }
+  return plan;
+}
+
+/** The stored card when it still stands, else what is sent to write a new one. */
+async function prepareSurface(surface: Surface, options: PlanOptions) {
+  const surfaceAnswers = options.answers.get(surface.id)?.answers ?? [];
+  const context = await buildSurfaceContext({
+    root: options.root,
+    surface,
+    bundle: options.bundle,
+    ...(options.graph === undefined ? {} : { graph: options.graph }),
+    limits: options.limits,
+    redact: options.redactSecrets !== false,
+    ...(options.evidence === undefined ? {} : { used: await codeUsedBy(options.evidence.logic, options.evidence.entries.get(surface.id) ?? []) }),
+  });
+  const inputHash = hashInputs(context.contentHash, surfaceAnswers.map((a) => a.questionId + a.answer));
+
+  // Reuse is the cost control that makes this affordable to run in CI. A
+  // surface whose code and answers are unchanged produces the same card, so
+  // there is nothing to gain from paying for it again.
+  const previous = options.previous?.get(surface.id);
+  if (options.force !== true && previous !== undefined && previous.promptVersion === cardPromptVersion(options.verify !== false)) {
+    const kept = await reusable(previous, inputHash, surfaceAnswers, options);
+    if (kept !== undefined) return { kept: { ...kept, inputHash, answered: surfaceAnswers.map((answer) => answer.questionId) } };
+  }
+
+  const rawPrompt = (await loadPromptTemplate())
+    // Functions, because `$&` or `$$` in the code is special in a replacement string.
+    .replace('{{FACTS}}', () => context.facts)
+    .replace('{{GRAPH}}', () => context.graph)
+    .replace('{{ANSWERS}}', () => renderAnswersForPrompt(surfaceAnswers))
+    .replace('{{CODE}}', () => context.code);
+  const redacted = options.redactSecrets === false ? { text: rawPrompt, count: 0 } : redactSecrets(rawPrompt);
+  return { surfaceAnswers, context, inputHash, prompt: redacted.text, redactions: context.redactions + redacted.count };
+}
+
+async function evidenceField(body: FeatureCardBody, surfaceId: string, answers: readonly Answer[], options: PlanOptions): Promise<Pick<FeatureCard, 'evidence'>> {
   if (options.evidence === undefined) return {};
   return {
     evidence: await recordCardEvidence({
@@ -241,7 +259,7 @@ async function evidenceField(body: FeatureCardBody, surfaceId: string, answers: 
  * means the same code. An unchanged input is not enough on its own, because a
  * helper the excerpts did not show may have changed.
  */
-async function reusable(previous: FeatureCard, inputHash: string, answers: readonly Answer[], options: InferOptions): Promise<FeatureCard | undefined> {
+async function reusable(previous: FeatureCard, inputHash: string, answers: readonly Answer[], options: PlanOptions): Promise<FeatureCard | undefined> {
   const sameInput = previous.inputHash === inputHash;
   if (options.evidence === undefined) return sameInput ? previous : undefined;
   const entries = options.evidence.entries.get(previous.surfaceId) ?? [];

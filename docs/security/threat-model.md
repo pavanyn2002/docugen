@@ -78,8 +78,11 @@ Important assets are:
 5. **Docgen to local executables and Git.** Git and coding CLIs are launched with
    argument arrays. Coding-CLI shim arguments are restricted, prompts travel on
    stdin, output is capped, and invocations time out
-   (`src/agents/cli-backend.ts`). The resolved PATH executable and Git binary are
-   assumed to be trusted by the operator.
+   (`src/agents/cli-backend.ts`). Both are found by searching PATH, skipping
+   relative entries and anything inside the repository
+   (`src/util/executable.ts`), because Windows otherwise prefers a program in
+   the current folder. What is found elsewhere on PATH is assumed to be trusted
+   by the operator.
 6. **Generated integration to CI and package registries.** `init` can install a
    workflow, Dependabot config, MCP files, and an opt-in pre-push hook. Managed
    ownership checks prevent overwriting team-owned hooks/configuration
@@ -119,7 +122,8 @@ A malicious or accidentally huge repository can provide pathological syntax,
 deep graphs, many files, malformed JSON/YAML, or cyclic imports to consume CPU
 and memory. Extractors use syntax parsers rather than evaluating project code,
 apply configured exclusions, report unresolved evidence, and use iterative
-graph algorithms where depth could overflow the stack. Java, Kotlin, Go, Ruby,
+graph algorithms where depth could overflow the stack. A script nested too deeply
+to walk is skipped and reported (`source-file-too-deep`) instead of ending the run. Java, Kotlin, Go, Ruby,
 PHP, C# and parts of Python are parsed with tree-sitter grammars compiled to
 WebAssembly. They run inside the WebAssembly sandbox of the Node process, and
 each tree is freed after the file is read. A file a grammar cannot fully parse
@@ -136,7 +140,19 @@ facts or developer answers. Strict output schemas, evidence requirements, and
 visible provenance limit impact. The more serious story is unintended source or
 secret disclosure: source excerpts are intentionally sent during inference and
 redaction is heuristic. Local-only mode is the control for repositories that
-must not cross a provider boundary. Operators should also exclude sensitive
+must not cross a provider boundary.
+
+A coding CLI is an agent, so the prompt is not the only risk: started in a
+repository, it loads that repository's hooks, settings and instructions, and its
+tools can read files Docgen left out. Every CLI is therefore started in an empty
+folder outside the repository. Claude Code also gets no tools, no MCP servers and
+only the user's own settings. Codex gets no shell and a read-only sandbox.
+**Residual risk:** Codex keeps the plugins and MCP servers of the user's own
+configuration, and Cursor Agent has no restriction beyond the empty folder, so
+instructions hidden in source could still try to use those. Prefer Claude Code or
+the API backend for code you do not trust.
+
+Operators should also exclude sensitive
 paths and restrict API keys and provider retention according to their own
 policy.
 
@@ -145,9 +161,14 @@ policy.
 A malicious model name or configuration value could target shell injection,
 especially through Windows command shims. Docgen uses `execFile`, validates shim
 arguments, sends prompts on stdin, disables interactive pagers/editors, caps
-output, and applies timeouts. A PATH-precedence attack remains possible if an
-attacker can install or replace `git`, `claude`, `codex`, or `cursor`; that
-attacker already has local execution capability and is outside Docgen's process
+output, and applies timeouts. A program committed to the repository is never
+started, whatever the platform's lookup order (`tests/executable.test.ts`), and
+Git runs with `core.fsmonitor` off, since a repository's own `.git/config` can
+name a program there. Other programs named in `.git/config`, such as content
+filters, are not disabled: they are not transferred by `git clone`, but an
+unpacked archive can hold them. A PATH-precedence attack remains possible if an
+attacker can install or replace `git`, `claude`, `codex`, or `cursor` elsewhere;
+that attacker already has local execution capability and is outside Docgen's process
 boundary. Configuration remains untrusted input and is schema-validated before
 use.
 
@@ -168,6 +189,10 @@ even when it is allowed, so a shared CI runner can set it once.
 config writes a marker file when run, and the marker must not exist.
 
 ### Filesystem, legacy migration, and integration writes
+
+Links that lead out of the repository are not followed, so a committed link to a
+home folder cannot pull private files into generated pages. Each is reported as
+`link-outside-repository`.
 
 Path traversal or symlink confusion could overwrite files outside the intended
 repository, while a partial write could corrupt governance history. Output-path

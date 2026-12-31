@@ -599,7 +599,7 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       if (initializer !== undefined && ts.isCallExpression(initializer)) {
         if (isRouterChain(initializer)) routerVariables.add(node.name.text);
         else {
-          const factory = factoryName(initializer);
+          const factory = factoryName(initializer, bindings);
           if (factory !== undefined && ROUTER_FACTORIES.has(factory)) routerVariables.add(node.name.text);
           else if (factory !== undefined && APP_FACTORIES.has(factory)) addAppRoot(node.name.text);
         }
@@ -615,13 +615,13 @@ export function analyseFile(file: string, contents: string): FileAnalysis {
       const owner = classOwner(className, node.name.text);
       const typeText = node.type?.getText(source);
       if (typeText !== undefined && APP_TYPE_NAMES.has(typeText)) addAppRoot(owner, `${file}#${className}.${node.name.text}`);
-      if (node.initializer !== undefined && ts.isCallExpression(node.initializer) && APP_FACTORIES.has(factoryName(node.initializer) ?? '')) {
+      if (node.initializer !== undefined && ts.isCallExpression(node.initializer) && APP_FACTORIES.has(factoryName(node.initializer, bindings) ?? '')) {
         addAppRoot(owner, `${file}#${className}.${node.name.text}`);
       }
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       const owner = thisPropertyOwner(node.left);
-      if (owner !== undefined && ts.isCallExpression(node.right) && APP_FACTORIES.has(factoryName(node.right) ?? '')) {
+      if (owner !== undefined && ts.isCallExpression(node.right) && APP_FACTORIES.has(factoryName(node.right, bindings) ?? '')) {
         const [className, property] = splitClassOwner(owner);
         addAppRoot(owner, `${file}#${className}.${property}`);
       }
@@ -1097,8 +1097,18 @@ function classifyTyped(
   else if (APP_TYPE_NAMES.has(typeText)) addApp(name);
 }
 
-function factoryName(call: ts.CallExpression): string | undefined {
+/**
+ * The function a call names. A name bound to the express module, whatever it
+ * is (`const e = require('express')`, `import createApp from 'express'`), and
+ * `require('express')` called in place are all `express`.
+ */
+function factoryName(call: ts.CallExpression, bindings?: ModuleBindings): string | undefined {
   const callee = call.expression;
+  if (ts.isCallExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'require') {
+    return literalString(callee.arguments[0]);
+  }
+  const imported = ts.isIdentifier(callee) ? bindings?.imports.get(callee.text) : undefined;
+  if (imported?.specifier === 'express') return ['default', '*'].includes(imported.importedName) ? 'express' : imported.importedName;
   return ts.isIdentifier(callee) ? callee.text
     : ts.isPropertyAccessExpression(callee) ? callee.name.text
     : undefined;

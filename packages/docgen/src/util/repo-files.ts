@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import v8 from 'node:v8';
 import fastGlob from 'fast-glob';
+import { isInside } from './paths.js';
 import { compareStrings } from './sort.js';
 import { recordAccess, untracedGlobFs } from './fs-trace.js';
 import { createGlobEmulator, type GlobEmulator, type GlobOptions, type GlobSource } from './glob-emulator.js';
@@ -84,6 +85,7 @@ export class RepoFiles {
   private universeFiles: readonly string[] | undefined;
   private universeHash: string | undefined;
   private emulator: GlobEmulator | undefined;
+  private outsideLinks: readonly string[] = [];
 
   constructor(options: RepoFilesOptions) {
     this.root = path.resolve(options.root);
@@ -99,7 +101,15 @@ export class RepoFiles {
   async prepare(): Promise<void> {
     if (this.universeFiles !== undefined) return;
     try {
-      const files = await fastGlob('**/*', { cwd: this.root, ignore: [...this.exclude], dot: true, onlyFiles: true });
+      const options = { cwd: this.root, ignore: [...this.exclude], dot: true };
+      const found = await fastGlob('**/*', { ...options, onlyFiles: false, followSymbolicLinks: false, objectMode: true });
+      const links = found.filter((entry) => entry.dirent.isSymbolicLink()).map((entry) => entry.path);
+      let files = found.filter((entry) => entry.dirent.isFile()).map((entry) => entry.path);
+      if (links.length > 0) {
+        this.outsideLinks = await linksLeadingOutside(this.root, links);
+        // Links within the repository are followed, as fast-glob does by itself.
+        files = await fastGlob('**/*', { ...options, ignore: [...options.ignore, ...this.outsideLinks.flatMap(globsOfLink)], onlyFiles: true });
+      }
       this.universeFiles = Object.freeze([...files].sort(compareStrings));
       this.universeHash = createHash('sha256').update(this.universeFiles.join('\n')).digest('hex');
       this.emulator = createGlobEmulator({ root: this.root, exclude: this.exclude, files: this.universeFiles });
@@ -113,6 +123,11 @@ export class RepoFiles {
   /** Every file in the walked tree (repo-relative POSIX, sorted), or undefined when the walk failed. */
   universe(): readonly string[] | undefined {
     return this.universeFiles;
+  }
+
+  /** Links whose target is not in the repository (repo-relative, sorted). What they lead to must not be read. */
+  linksOutside(): readonly string[] {
+    return this.outsideLinks;
   }
 
   /** sha256 of the walked file list: changes when any file is added, deleted or renamed. */
@@ -231,6 +246,37 @@ export class RepoFiles {
   private notify(call: GlobCall): void {
     for (const observer of this.globObservers) observer(call);
   }
+}
+
+/** Globs matching a link and everything reached through it. */
+export function globsOfLink(link: string): readonly string[] {
+  const escaped = fastGlob.escapePath(link);
+  return [escaped, `${escaped}/**`];
+}
+
+/**
+ * The links that lead out of the repository, directly or because the folder
+ * they point to holds such a link. A repository may come from anyone: a link
+ * to a home folder would put private code into generated, committed pages.
+ */
+async function linksLeadingOutside(root: string, links: readonly string[]): Promise<readonly string[]> {
+  const realRoot = await fs.realpath(root);
+  const targets = new Map<string, string>();
+  for (const link of links) {
+    try {
+      targets.set(link, await fs.realpath(path.join(root, link)));
+    } catch {
+      // A dangling link leads nowhere.
+    }
+  }
+  const outside = new Set([...targets].filter(([, target]) => !isInside(realRoot, target)).map(([link]) => link));
+  for (let size = -1; size !== outside.size; ) {
+    size = outside.size;
+    for (const [link, target] of targets) {
+      if ([...outside].some((other) => other !== link && isInside(target, path.join(realRoot, other)))) outside.add(link);
+    }
+  }
+  return [...outside].sort(compareStrings);
 }
 
 /** A stable key for a glob call, or undefined when its options cannot be compared as JSON (a custom `fs`). */

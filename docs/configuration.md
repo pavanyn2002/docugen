@@ -283,7 +283,7 @@ Set `agent` explicitly when the team must all use the same backend. An explicitl
 
 ### `document.*`
 
-`confirmAboveTokens` is the guard against an accidental large bill: a run whose estimated input is above it stops unless `--yes` is passed. Lower it for a team that should always look at `--dry-run` first. `verify: false` halves the cost by dropping the second pass, at the price of the check that removes unsupported statements; the pages then say so. `maxFlows` set to 0 turns the flows page off. See [AI mode](ai-mode.md).
+`confirmAboveTokens` is the guard against an accidental large bill: a `document`, `audit-docs` or `bootstrap` run whose estimated input is above it stops unless `--yes` is passed. Lower it for a team that should always look at `--dry-run` first. `verify: false` halves the cost by dropping the second pass, at the price of the check that removes unsupported statements; the pages then say so. `maxFlows` set to 0 turns the flows page off. See [AI mode](ai-mode.md).
 
 ### `evidence.enabled`
 

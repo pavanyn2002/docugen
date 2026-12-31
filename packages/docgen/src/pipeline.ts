@@ -31,7 +31,8 @@ import { mapSurfacesIntoGraph } from './graph/surfaces.js';
 import { loadRequirements } from './requirements/store.js';
 import { mapRequirementsIntoGraph } from './requirements/graph.js';
 import { scanTestReferences } from './trace/scan.js';
-import { RepoFiles, withRepoFiles } from './util/repo-files.js';
+import { globsOfLink, RepoFiles, withRepoFiles } from './util/repo-files.js';
+import { withDeepFiles } from './util/ts-ast.js';
 
 export interface RunResult {
   readonly context: GenerationContext;
@@ -108,12 +109,14 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
   const walked = new RepoFiles({ root: options.config.root, exclude: options.config.effectiveExclude });
   await walked.prepare();
   const oversized = await oversizedScripts(options.config.root, walked.universe() ?? []);
-  const config: ResolvedConfig = oversized.length === 0 ? options.config
-    : { ...options.config, effectiveExclude: [...options.config.effectiveExclude, ...oversized.map((item) => fg.escapePath(item.file))] };
-  const files = oversized.length === 0 ? walked : new RepoFiles({ root: config.root, exclude: config.effectiveExclude });
+  const outside = walked.linksOutside();
+  const unread = [...oversized.map(oversizedGap), ...outside.map(outsideGap)];
+  const config: ResolvedConfig = unread.length === 0 ? options.config
+    : { ...options.config, effectiveExclude: [...options.config.effectiveExclude, ...oversized.map((item) => fg.escapePath(item.file)), ...outside.flatMap(globsOfLink)] };
+  const files = unread.length === 0 ? walked : new RepoFiles({ root: config.root, exclude: config.effectiveExclude });
   return withRepoFiles(files, async () => {
     await files.prepare();
-    const result = await runInScope({ ...options, config }, startedAt, files, oversized);
+    const result = await runInScope({ ...options, config }, startedAt, files, unread);
     const stats = files.stats();
     options.logger.debug(
       `file view: ${stats.reads} reads (${stats.textHits} from memory), ` +
@@ -134,16 +137,34 @@ async function oversizedScripts(root: string, files: readonly string[]): Promise
   return sizes.filter((item) => item.bytes > MAX_SCRIPT_BYTES);
 }
 
-function oversizedGap(id: ExtractorId, { file, bytes }: Oversized): Gap {
+/** A gap about the repository as a whole, reported once by the first extractor that runs. */
+type UnreadGap = Omit<Gap, 'extractor'>;
+
+function outsideGap(link: string): UnreadGap {
   return {
-    extractor: id,
+    kind: 'link-outside-repository',
+    message: `${link} is a link that leads outside the repository, so nothing behind it was read.`,
+    source: { file: link },
+  };
+}
+
+function deepGap(file: string): UnreadGap {
+  return {
+    kind: 'source-file-too-deep',
+    message: `${path.posix.basename(file)} nests code too deeply to be read safely, as generated files can, so nothing in it is listed.`,
+    source: { file },
+  };
+}
+
+function oversizedGap({ file, bytes }: Oversized): UnreadGap {
+  return {
     kind: 'source-file-too-large',
     message: `${path.posix.basename(file)} is ${(bytes / 1_000_000).toFixed(1)} MB, which is compiled or bundled output rather than source, so it was not read.`,
     source: { file },
   };
 }
 
-async function runInScope(options: RunOptions, startedAt: number, files: RepoFiles, oversized: readonly Oversized[]): Promise<RunResult> {
+async function runInScope(options: RunOptions, startedAt: number, files: RepoFiles, unreadGaps: readonly UnreadGap[]): Promise<RunResult> {
   const { config, logger } = options;
 
   const requested: readonly ExtractorId[] =
@@ -193,7 +214,7 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
     const extractorStarted = Date.now();
     const extracted = await withGapContext(config.root, await runExtractor(extractor, extractorContext, cache, logger));
     // Reported once, by the first extractor that runs.
-    const unread = results.size === 0 ? oversized.map((item) => oversizedGap(extractor.id, item)) : [];
+    const unread = results.size === 0 ? unreadGaps.map((gap) => ({ ...gap, extractor: extractor.id })) : [];
     const result = scopeExtractResult(unread.length === 0 ? extracted : { ...extracted, gaps: [...extracted.gaps, ...unread] }, options.partitionFiles);
     results.set(extractor.id, result);
     logger.progress?.(
@@ -259,7 +280,10 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
 
 /** Run one extractor, or reuse its cached result when nothing it read has changed. */
 function runExtractor(extractor: Extractor, context: ExtractorContext, cache: ExtractCache | undefined, logger: Logger): Promise<ExtractResult> {
-  return reuse(extractor.id, undefined, () => extractor.run(context), cache, logger);
+  return reuse(extractor.id, undefined, async () => {
+    const { result, deep } = await withDeepFiles(() => extractor.run(context));
+    return deep.length === 0 ? result : { ...result, gaps: [...result.gaps, ...deep.map((file) => ({ ...deepGap(file), extractor: extractor.id }))] };
+  }, cache, logger);
 }
 
 async function reuse<T>(name: string, basis: unknown, compute: () => Promise<T>, cache: ExtractCache | undefined, logger: Logger): Promise<T> {

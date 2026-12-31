@@ -1,7 +1,7 @@
 ---
 generated: true
 engine_version: 2.1.0
-evidence_fingerprint: sha256:a0526dffc651f34830f7db476e1d4e61e6475f59d2563c147d7eaf96648d32f4
+evidence_fingerprint: sha256:56c77d79ff46ee78953cd3f25882e5e787106255c5e0328cd65ed71477dbb05b
 confidence: verified
 ---
 
@@ -19,10 +19,10 @@ The structural inventories below are derived from the code by static analysis. N
 | --- | --- | --- |
 | [Routes and screens](routes.md) | _not applicable_ | — |
 | [Database schema](schema.md) | _not applicable_ | — |
-| [Module dependency graph](modules.md) | 517 | 1 |
+| [Module dependency graph](modules.md) | 519 | 1 |
 | [API endpoints](api.md) | 7 | — |
 | [Background jobs](jobs.md) | _not applicable_ | — |
-| [Environment and configuration](config.md) | 4 | 1 |
+| [Environment and configuration](config.md) | 5 | 1 |
 
 ## Tech stack
 
@@ -44,10 +44,10 @@ Nothing has been triaged yet. Answer questions with `docgen ask`, then run `docg
 | --- | --- |
 | [Sitemap](diagrams/sitemap.mmd) | The route tree |
 | [ERD](diagrams/erd.mmd) | Tables and their relations |
-| [Modules](diagrams/modules.mmd) | Internal dependency graph: 517 modules in 18 clusters, explained in [modules.md](modules.md) |
+| [Modules](diagrams/modules.mmd) | Internal dependency graph: 519 modules in 18 clusters, explained in [modules.md](modules.md) |
 | [Integrations](diagrams/integrations.mmd) | External services this system talks to |
 
-## Findings (11)
+## Findings (12)
 
 These compare one extractor's output against another's. They are observations for a human to
 judge, not defects.
@@ -80,14 +80,15 @@ Declared in a .env file, but nothing in the code reads them.
 
 _None found._
 
-### Environment variables read but never declared (4)
+### Environment variables read but never declared (5)
 
 Read by the code but present in no .env file. They may be supplied by the deployment environment, or they may be missing — this cannot tell which.
 
 | Item | Detail | Source |
 | --- | --- | --- |
-| `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:145](../../packages/docgen/src/agents/cli-backend.ts#L145) |
+| `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:166](../../packages/docgen/src/agents/cli-backend.ts#L166) |
 | `packages/docgen:DOCGEN_GLOB_VERIFY` | read at 1 site(s) | [packages/docgen/src/util/glob.ts:19](../../packages/docgen/src/util/glob.ts#L19) |
+| `packages/docgen:PATH` | read at 1 site(s) | [packages/docgen/src/util/executable.ts:25](../../packages/docgen/src/util/executable.ts#L25) |
 | `repo root:DOCGEN_NO_CONFIG_EXEC` | read at 1 site(s) | [bench/module-edges.mjs:36](../../bench/module-edges.mjs#L36) |
 | `repo root:PYTHON` | read at 1 site(s) | [bench/module-edges.mjs:30](../../bench/module-edges.mjs#L30) |
 

@@ -749,9 +749,10 @@ export function buildCli(): Command {
     .option('--force', 'regenerate every surface, even unchanged ones', false)
     .option('--only <surfaces>', 'comma-separated surfaces to describe, by page name, e.g. api-refund', (value: string) => value.split(',').map((item) => item.trim()).filter((item) => item !== ''))
     .option('--limit <n>', 'only process the first N surfaces', (value: string) => Number(value))
-    .option('--dry-run', 'report what would run, and which backends are available', false)
+    .option('--yes', 'proceed even when the estimate exceeds document.confirmAboveTokens', false)
+    .option('--dry-run', 'show what would run and its estimated cost without calling a model', false)
     .option('--no-verify', 'skip the second pass that re-checks every statement (halves the cost)')
-    .action(async (commandOptions: { force?: boolean; only?: readonly string[]; limit?: number; dryRun?: boolean; verify?: boolean }) => {
+    .action(async (commandOptions: { force?: boolean; only?: readonly string[]; limit?: number; yes?: boolean; dryRun?: boolean; verify?: boolean }) => {
       const globals = program.opts<GlobalOptions>();
       await runBootstrapCommand({
         ...repositoryContext(globals),
@@ -759,6 +760,7 @@ export function buildCli(): Command {
         ...(commandOptions.limit === undefined ? {} : { limit: commandOptions.limit }),
         force: commandOptions.force === true,
         noVerify: commandOptions.verify === false,
+        yes: commandOptions.yes === true,
         dryRun: commandOptions.dryRun === true,
         logger: createLogger({ level: resolveLogLevel(globals) }),
       });

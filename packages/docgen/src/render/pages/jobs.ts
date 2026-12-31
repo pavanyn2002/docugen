@@ -1,7 +1,7 @@
 import type { GenerationContext } from '../../types/core.js';
 import type { JobEntry, JobsResult } from '../../types/entries.js';
 import type { StackReport } from '../../detect/stack.js';
-import { renderGaps, renderInapplicable, renderProvenance } from '../common.js';
+import { laneOf, renderGaps, renderInapplicable, renderProvenance } from '../common.js';
 import { certaintyBadge, cell, code, renderFrontMatter, note, section, sourceLink, table } from '../markdown.js';
 import { compareStrings } from '../../util/sort.js';
 
@@ -19,10 +19,10 @@ export function renderJobsPage(args: {
   outDir: string;
 }): string {
   const { result, stack, context, outDir } = args;
-  const head = renderFrontMatter({ title: 'Jobs', confidence: 'verified', context });
+  const head = renderFrontMatter({ title: 'Jobs', confidence: laneOf(result), context });
 
   if (!result.applicable) {
-    return `${head}# Background jobs\n\n${renderInapplicable(result, stack)}`;
+    return `${head}# Background jobs\n\n${renderInapplicable(result, stack, outDir)}`;
   }
 
   let body = `${head}# Background jobs\n\n`;
