@@ -2,7 +2,7 @@
 
 All notable changes to Docugen are documented here.
 
-## Unreleased
+## 2.1.0 — 2026-12-31
 
 Docgen now reports a change in what a handler does, not only in its route, and
 says which written descriptions may no longer be right. Paths, guards,
