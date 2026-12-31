@@ -144,6 +144,9 @@ function unreachableModules(args: {
   if (deps === undefined || !deps.applicable) {
     return { ...base, items: [], unavailable: 'The module graph was not extracted.' };
   }
+  if (deps.entries.length > 0 && deps.entries.every((entry) => entry.language !== undefined)) {
+    return { ...base, items: [], unavailable: 'This check reads JavaScript and TypeScript modules only.' };
+  }
 
   const imported = new Set<string>();
   for (const entry of deps.entries) {
@@ -178,6 +181,9 @@ function unreachableModules(args: {
   const isTest = picomatch([...args.testGlobs]);
 
   const items = deps.entries
+    // Elsewhere a missing import proves nothing: Java classes of one package
+    // use each other without one, and Django loads modules by name.
+    .filter((entry) => entry.language === undefined)
     .filter((entry) => !imported.has(entry.module))
     .filter((entry) => !frameworkLoaded.has(entry.module))
     .filter((entry) => !isTest(entry.module))

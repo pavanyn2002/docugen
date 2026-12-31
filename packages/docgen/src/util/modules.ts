@@ -66,7 +66,9 @@ export function resolveImport(
 }
 
 /** First path that exists in the scanned set, trying each extension in turn. */
-function firstExisting(base: string, files: ReadonlySet<string>): string | undefined {
+function firstExisting(target: string, files: ReadonlySet<string>): string | undefined {
+  // `./routes/`, or a pattern such as `@routes*` matching nothing after the prefix.
+  const base = target.replace(/\/$/, '');
   // TypeScript sources are frequently imported with a .js specifier.
   const withoutJs = base.replace(/\.(js|jsx|mjs)$/, '');
 

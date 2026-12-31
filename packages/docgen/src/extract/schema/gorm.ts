@@ -2,15 +2,15 @@ import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaIndex } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { loadGrammar } from '../../parse/tree-sitter.js';
 import { resolveGoImportDir } from '../endpoints/go-packages.js';
 import { GO_SCHEMA_IGNORE, goSnakeCase, parseGormStructs } from './gorm-parse.js';
 import type { GormFileParse, GormRawField, GormStruct } from './gorm-parse.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
 export { goSnakeCase, parseGormStructs } from './gorm-parse.js';
 export type { GormFileParse, GormRawField, GormStruct } from './gorm-parse.js';
@@ -248,8 +248,8 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
     const flat = flatten(item, new Set()).filter(({ field }) => /^[A-Z]/.test(field.name));
     const fieldNames = new Set(flat.map(({ field }) => field.name));
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
-    const indexGroups = new Map<string, { name?: string; fields: string[]; unique: boolean }>();
+    const relations: KeyedRelation[] = [];
+    const indexGroups = new Map<string, { name?: string; fields: string[]; unique: boolean; partial?: boolean }>();
     let anonymousIndexes = 0;
 
     const addField = (field: GormRawField, from: GormFileParse, prefix: string, depth: number): void => {
@@ -306,6 +306,8 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
           unique: kind === 'uniqueindex',
         };
         group.fields.push(column);
+        // `uniqueIndex:idx,where:deleted_at IS NULL` is unique over some rows only.
+        if (/,\s*where\s*:/i.test(settings.get(kind) ?? '')) group.partial = true;
         indexGroups.set(groupKey, group);
       }
       fields.push({
@@ -324,8 +326,9 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
       settings: ReadonlyMap<string, string>,
       isSlice: boolean,
       target: Located,
-    ): SchemaRelation {
-      const base = { field: field.name, targetModel: tableOf.get(target) ?? target.struct.name };
+    ): KeyedRelation {
+      const key = keyOf(field, settings, isSlice, target);
+      const base = { field: field.name, targetModel: tableOf.get(target) ?? target.struct.name, key };
       if (settings.has('many2many')) return { ...base, cardinality: 'many-to-many' };
       if (isSlice) return { ...base, cardinality: 'one-to-many' };
       // The side holding the foreign key is the many side. GORM's convention
@@ -339,6 +342,31 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
       return base;
     }
 
+    /** Where GORM keeps the key, in the same order it looks: this struct, then the other. */
+    function keyOf(
+      field: GormRawField,
+      settings: ReadonlyMap<string, string>,
+      isSlice: boolean,
+      target: Located,
+    ): NonNullable<KeyedRelation['key']> {
+      const base = { kind: 'navigation' as const, collection: isSlice };
+      const through = settings.get('many2many');
+      if (through !== undefined) return { ...base, keySide: 'join-table', ...(through === '' ? {} : { through }) };
+      const written = settings.get('foreignkey')?.split(',').map((name) => name.trim()).filter((name) => name !== '');
+      const columnsOn = (candidates: readonly GormRawField[], names: readonly string[]): readonly string[] | undefined => {
+        const columns = names.map((name) => {
+          const found = candidates.find((candidate) => candidate.name === name);
+          return found === undefined ? undefined : (tagSettings(found.gormTag).get('column') ?? goSnakeCase(name));
+        });
+        return columns.length > 0 && columns.every((column) => column !== undefined) ? (columns as string[]) : undefined;
+      };
+      const own = isSlice ? undefined : columnsOn(flat.map((candidate) => candidate.field), written ?? [`${field.name}ID`]);
+      if (own !== undefined) return { ...base, keySide: 'source', columns: own };
+      const theirs = columnsOn(target.struct.fields, written ?? [`${item.struct.name}ID`]);
+      if (theirs !== undefined) return { ...base, keySide: 'target', columns: theirs };
+      return isSlice ? { ...base, keySide: 'target' } : base;
+    }
+
     // GORM treats a field named ID as the primary key when none is tagged.
     const resolvedFields = fields.some((field) => field.isPrimaryKey === true)
       ? fields
@@ -348,6 +376,7 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
       ...(group.name === undefined ? {} : { name: group.name }),
       fields: group.fields,
       ...(group.unique ? { unique: true } : {}),
+      ...(group.partial === true ? { partial: true } : {}),
     }));
     // A unique index over a single column makes that column unique.
     const uniqueColumns = new Set(
@@ -367,7 +396,7 @@ export function buildGormSchema(parses: readonly GormFileParse[]): SchemaProvide
         .map((field) => (uniqueColumns.has(field.name) ? { ...field, isUnique: true } : field))
         .sort((a, b) => compareStrings(a.name, b.name)),
       indexes: indexes.sort((a, b) => compareStrings(a.fields.join(','), b.fields.join(','))),
-      relations: relations.sort((a, b) => compareStrings(a.field, b.field)),
+      ...relationsOf(relations),
     };
   });
 

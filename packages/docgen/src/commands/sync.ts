@@ -1,6 +1,7 @@
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { syncGenerated } from '../verify/write.js';
+import { freshnessJson, outdatedDescriptions, reportFreshness } from './check.js';
 import type { Logger } from '../util/logger.js';
 
 export interface SyncCommandOptions {
@@ -43,7 +44,7 @@ export async function runSyncCommand(options: SyncCommandOptions): Promise<void>
 
   if (options.json === true) {
     options.logger.output(
-      JSON.stringify({ dryRun: options.dryRun === true, ...report }, null, 2),
+      JSON.stringify({ dryRun: options.dryRun === true, written: report.written, deleted: report.deleted, unchanged: report.unchanged, behaviour: freshnessJson(report.freshness) }, null, 2),
     );
     return;
   }
@@ -65,7 +66,9 @@ export async function runSyncCommand(options: SyncCommandOptions): Promise<void>
   }
 
   if (report.written.length === 0 && report.deleted.length === 0) {
-    options.logger.info(`\n  ${colors().green('already up to date')}`);
+    options.logger.info(outdatedDescriptions(report.freshness) === 0
+      ? `\n  ${colors().green('already up to date')}`
+      : `\n  ${colors().yellow('generated files already up to date; some descriptions may no longer match the code')}`);
   } else if (!dry) {
     options.logger.info(
       `\n  ${colors().dim(
@@ -74,4 +77,5 @@ export async function runSyncCommand(options: SyncCommandOptions): Promise<void>
       )}`,
     );
   }
+  reportFreshness(report.freshness, options);
 }

@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import fg from 'fast-glob';
 import { EXTRACTOR_IDS } from './types/core.js';
-import type { ExtractResult, ExtractorId, GenerationContext } from './types/core.js';
+import type { ExtractResult, ExtractorId, Gap, GenerationContext } from './types/core.js';
 import type { ResolvedConfig } from './config/schema.js';
 import { getExtractors, getUnimplementedIds } from './extract/registry.js';
 import { scopeExtractResult, type Extractor, type ExtractorContext } from './extract/types.js';
+import { withGapContext } from './extract/gap-context.js';
 import { ExtractCache } from './extract/cache/index.js';
 import { detectStack } from './detect/stack.js';
 import type { StackReport } from './detect/stack.js';
@@ -43,6 +47,8 @@ export interface RunResult {
    * build files. Optional so a run assembled by hand still renders.
    */
   readonly inventory?: Inventory;
+  /** How many files there are, and how many the readers opened (unknown when results came from the cache). */
+  readonly files?: { readonly discovered: number; readonly read?: number };
   /** Results keyed by extractor id, for extractors that ran. */
   readonly results: ReadonlyMap<ExtractorId, ExtractResult>;
   /** Portable graph projection of the static facts. Not yet used by renderers. */
@@ -54,6 +60,12 @@ export interface RunResult {
   /** Turned off by the user in config or via `--only`. */
   readonly disabled: readonly ExtractorId[];
   readonly totalDurationMs: number;
+  /**
+   * Compute something from the repository's files, reading them through this
+   * run's file view, or give back the stored value when neither a file it read
+   * nor `basis` has changed. Absent on a run assembled by hand.
+   */
+  readonly derive?: <T>(name: string, basis: unknown, compute: () => Promise<T>) => Promise<T>;
 }
 
 export interface RunOptions {
@@ -93,10 +105,15 @@ export type ExtractCacheMode = 'off' | 'read' | 'read-write';
 export async function runExtraction(options: RunOptions): Promise<RunResult> {
   const startedAt = Date.now();
   // One directory walk and one text cache for the whole run (util/repo-files.ts).
-  const files = new RepoFiles({ root: options.config.root, exclude: options.config.effectiveExclude });
+  const walked = new RepoFiles({ root: options.config.root, exclude: options.config.effectiveExclude });
+  await walked.prepare();
+  const oversized = await oversizedScripts(options.config.root, walked.universe() ?? []);
+  const config: ResolvedConfig = oversized.length === 0 ? options.config
+    : { ...options.config, effectiveExclude: [...options.config.effectiveExclude, ...oversized.map((item) => fg.escapePath(item.file))] };
+  const files = oversized.length === 0 ? walked : new RepoFiles({ root: config.root, exclude: config.effectiveExclude });
   return withRepoFiles(files, async () => {
     await files.prepare();
-    const result = await runInScope(options, startedAt, files);
+    const result = await runInScope({ ...options, config }, startedAt, files, oversized);
     const stats = files.stats();
     options.logger.debug(
       `file view: ${stats.reads} reads (${stats.textHits} from memory), ` +
@@ -106,7 +123,27 @@ export async function runExtraction(options: RunOptions): Promise<RunResult> {
   });
 }
 
-async function runInScope(options: RunOptions, startedAt: number, files: RepoFiles): Promise<RunResult> {
+/** No one writes a script this long: it is a compiler's or a bundler's output, committed. */
+const MAX_SCRIPT_BYTES = 5_000_000;
+
+interface Oversized { readonly file: string; readonly bytes: number }
+
+async function oversizedScripts(root: string, files: readonly string[]): Promise<readonly Oversized[]> {
+  const scripts = files.filter((file) => /\.[cm]?[jt]sx?$/.test(file));
+  const sizes = await Promise.all(scripts.map(async (file) => ({ file, bytes: await stat(path.join(root, file)).then((item) => item.size, () => 0) })));
+  return sizes.filter((item) => item.bytes > MAX_SCRIPT_BYTES);
+}
+
+function oversizedGap(id: ExtractorId, { file, bytes }: Oversized): Gap {
+  return {
+    extractor: id,
+    kind: 'source-file-too-large',
+    message: `${path.posix.basename(file)} is ${(bytes / 1_000_000).toFixed(1)} MB, which is compiled or bundled output rather than source, so it was not read.`,
+    source: { file },
+  };
+}
+
+async function runInScope(options: RunOptions, startedAt: number, files: RepoFiles, oversized: readonly Oversized[]): Promise<RunResult> {
   const { config, logger } = options;
 
   const requested: readonly ExtractorId[] =
@@ -154,8 +191,10 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
     logger.debug(`running extractor: ${extractor.id}`);
     logger.progress?.(`reading ${extractor.id}`);
     const extractorStarted = Date.now();
-    const extracted = await runExtractor(extractor, extractorContext, cache, logger);
-    const result = scopeExtractResult(extracted, options.partitionFiles);
+    const extracted = await withGapContext(config.root, await runExtractor(extractor, extractorContext, cache, logger));
+    // Reported once, by the first extractor that runs.
+    const unread = results.size === 0 ? oversized.map((item) => oversizedGap(extractor.id, item)) : [];
+    const result = scopeExtractResult(unread.length === 0 ? extracted : { ...extracted, gaps: [...extracted.gaps, ...unread] }, options.partitionFiles);
     results.set(extractor.id, result);
     logger.progress?.(
       `${extractor.id}: ${result.entries.length} entries, ${result.gaps.length} gaps, ` +
@@ -207,29 +246,30 @@ async function runInScope(options: RunOptions, startedAt: number, files: RepoFil
     config,
     stack,
     inventory,
+    ...(files.universe() === undefined ? {} : { files: { discovered: (files.universe() as readonly string[]).length, ...(cache === undefined ? { read: files.readCount() } : {}) } }),
     results,
     graph,
     symbolAdapters: symbolRun.adapters,
     unimplemented: getUnimplementedIds(enabled),
     disabled,
     totalDurationMs: Date.now() - startedAt,
+    derive: (name, basis, compute) => withRepoFiles(files, () => reuse(name, basis, compute, cache, logger)),
   };
 }
 
 /** Run one extractor, or reuse its cached result when nothing it read has changed. */
-async function runExtractor(
-  extractor: Extractor,
-  context: ExtractorContext,
-  cache: ExtractCache | undefined,
-  logger: Logger,
-): Promise<ExtractResult> {
-  if (cache === undefined) return extractor.run(context);
-  const lookup = await cache.lookup(extractor.id);
+function runExtractor(extractor: Extractor, context: ExtractorContext, cache: ExtractCache | undefined, logger: Logger): Promise<ExtractResult> {
+  return reuse(extractor.id, undefined, () => extractor.run(context), cache, logger);
+}
+
+async function reuse<T>(name: string, basis: unknown, compute: () => Promise<T>, cache: ExtractCache | undefined, logger: Logger): Promise<T> {
+  if (cache === undefined) return compute();
+  const lookup = await cache.lookup<T>(name, basis);
   if (lookup.hit) {
-    logger.debug(`${extractor.id}: reused from the extract cache`);
+    logger.debug(`${name}: reused from the extract cache`);
     return lookup.result;
   }
-  const computed = await cache.compute(extractor.id, () => extractor.run(context));
-  logger.debug(`${extractor.id}: extract cache miss (${lookup.reason}); ${computed.stored}`);
+  const computed = await cache.compute(name, compute, basis);
+  logger.debug(`${name}: extract cache miss (${lookup.reason}); ${computed.stored}`);
   return computed.result;
 }

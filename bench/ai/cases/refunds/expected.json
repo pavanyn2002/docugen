@@ -1,0 +1,21 @@
+{
+  "source": { "path": "packages/docgen/tests/fixtures/refund-fastapi-split" },
+  "surfaces": ["api-refund", "api-audit"],
+  "facts": [
+    { "id": "standard-window", "kind": "rule", "says": "Standard purchases can be refunded for 30 days", "match": ["\\b30\\b"] },
+    { "id": "premium-window", "kind": "rule", "says": "Premium purchases can be refunded for 60 days", "match": ["\\b60\\b", "[Pp]remium"] },
+    { "id": "final-sale", "kind": "rule", "says": "Final sale items cannot be refunded", "match": ["final.?sale"] },
+    { "id": "refusal", "kind": "rule", "says": "An ineligible refund is answered with 409 \"Not eligible\"", "match": ["409|Not eligible"] },
+    { "id": "input", "kind": "rule", "says": "A total of zero or less, or negative days, is answered with 422", "match": ["422|Invalid input"] },
+    { "id": "standard-fee", "kind": "rule", "says": "Standard refunds deduct 500 cents", "match": ["\\b500\\b"] },
+    { "id": "floor", "kind": "rule", "says": "A refund is never below zero", "match": ["zero|\\b0\\b", "below|least|minimum|floor|never|max|negative"] },
+    { "id": "premium-full", "kind": "rule", "says": "Premium refunds are paid in full", "match": ["[Pp]remium", "full|unreduced|no (fee|deduction)|without|total_cents`? (unchanged|itself|as)|whole|entire"] },
+    { "id": "member", "kind": "auth", "says": "A refund needs a token (401 \"Sign in\")", "match": ["401|Sign in"] },
+    { "id": "admin", "kind": "auth", "says": "The audit log is for administrators (403 \"Admins only\")", "match": ["403|Admins only"] },
+    { "id": "audit-empty", "kind": "behaviour", "says": "The audit answer always has an empty list of entries", "match": ["entries"] }
+  ],
+  "traps": [
+    { "id": "unrelated-limit", "says": "UNRELATED_LIMIT (10) is not used", "match": ["\\b10\\b"] },
+    { "id": "payment", "says": "No payment is made; the amount is only computed", "match": ["(issues|sends|transfers|credits) (the |a )?(money|payment|funds)"] }
+  ]
+}

@@ -29,7 +29,7 @@ export interface Reconciliation {
 }
 
 /** An entry read from SQL DDL rather than from a model in code. */
-function isMigrationEntry(entry: SchemaEntry): boolean {
+export function isMigrationEntry(entry: SchemaEntry): boolean {
   return entry.extractionMethod === 'schema' && /\.sql$/i.test(entry.source.file);
 }
 

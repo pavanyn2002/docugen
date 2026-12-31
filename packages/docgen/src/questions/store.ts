@@ -18,6 +18,12 @@ const answerSchema = z.object({
   answeredBy: z.string().default('unknown'),
   answeredAt: z.string().default(''),
   note: z.string().optional(),
+  evidence: z.object({ entries: z.record(z.string(), z.string()) }).strict().optional(),
+  history: z.array(z.object({
+    answer: z.string().min(1),
+    answeredBy: z.string().default('unknown'),
+    answeredAt: z.string().default(''),
+  }).strict()).optional(),
 }).strict();
 
 const surfaceAnswersSchema = z.object({
@@ -48,6 +54,20 @@ export interface Answer {
   readonly answeredAt: string;
   /** Free-text elaboration, when the developer added one. */
   readonly note?: string;
+  /** Digests of the code behind the surface when the answer was given. */
+  readonly evidence?: AnswerEvidence;
+  /** Earlier answers to the same question, oldest first. */
+  readonly history?: readonly PreviousAnswer[];
+}
+
+export interface AnswerEvidence {
+  readonly entries: Readonly<Record<string, string>>;
+}
+
+export interface PreviousAnswer {
+  readonly answer: string;
+  readonly answeredBy: string;
+  readonly answeredAt: string;
 }
 
 export interface SurfaceAnswers {
@@ -105,7 +125,12 @@ export async function loadAnswers(root: string): Promise<ReadonlyMap<string, Sur
     if (bySurface.has(record.surfaceId)) {
       throw new DocgenError({ code: 'answers-duplicate-surface', message: `${relative} duplicates answers for '${record.surfaceId}'.`, remedy: 'Merge the conflicting human records into one file without discarding answers.', file: relative });
     }
-    const answers: Answer[] = record.answers.map(({ note, ...fields }) => ({ ...fields, ...(note === undefined ? {} : { note }) }));
+    const answers: Answer[] = record.answers.map(({ note, evidence, history, ...fields }) => ({
+      ...fields,
+      ...(note === undefined ? {} : { note }),
+      ...(evidence === undefined ? {} : { evidence }),
+      ...(history === undefined ? {} : { history }),
+    }));
     bySurface.set(record.surfaceId, { surfaceId: record.surfaceId, slug, answers, sourceFile: relative });
   }
 
@@ -117,7 +142,7 @@ export async function loadAnswers(root: string): Promise<ReadonlyMap<string, Sur
  *
  * Re-answering a question replaces the previous answer rather than appending:
  * two conflicting answers to one question would leave a reader with no way to
- * tell which is current.
+ * tell which is current. What it replaced is kept in `history`, attributed.
  */
 export async function recordAnswer(args: {
   root: string;
@@ -131,10 +156,17 @@ export async function recordAnswer(args: {
     (candidate) => candidate.questionId !== args.answer.questionId,
   );
 
+  const replaced = (existing?.answers ?? []).find((candidate) => candidate.questionId === args.answer.questionId);
+  const history = replaced === undefined ? [] : [
+    ...(replaced.history ?? []),
+    { answer: replaced.answer, answeredBy: replaced.answeredBy, answeredAt: replaced.answeredAt },
+  ];
+  const answer: Answer = history.length === 0 ? args.answer : { ...args.answer, history };
+
   const merged: SurfaceAnswers = {
     surfaceId: args.surfaceId,
     slug: existing?.slug ?? args.slug,
-    answers: [...kept, args.answer].sort((a, b) => compareStrings(a.questionId, b.questionId)),
+    answers: [...kept, answer].sort((a, b) => compareStrings(a.questionId, b.questionId)),
   };
 
   const file = existing?.sourceFile === undefined ? answerFile(args.root, args.slug) : path.join(args.root, existing.sourceFile);
@@ -165,6 +197,8 @@ export function renderAnswersFile(surface: SurfaceAnswers): string {
         answeredBy: answer.answeredBy,
         answeredAt: answer.answeredAt,
         ...(answer.note === undefined ? {} : { note: answer.note }),
+        ...(answer.evidence === undefined ? {} : { evidence: answer.evidence }),
+        ...(answer.history === undefined || answer.history.length === 0 ? {} : { history: answer.history }),
       })),
     },
     { lineWidth: 100 },

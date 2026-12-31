@@ -1,3 +1,4 @@
+import type { PatternSyntax } from './go-dispatch-pattern.js';
 import type { GoFramework } from './go-frameworks.js';
 import type { GoStructModel } from './go-syntax.js';
 import type { JoinSeparator, MethodSource } from './go-wrapper-forms.js';
@@ -27,6 +28,8 @@ export interface WrapperRoute {
   readonly handlers: WrapperHandlers;
   /** The wrapper's middleware (group lists, `Use`) reaches this registration. */
   readonly middleware: boolean;
+  /** It hands a callback a group that dispatches further, in a way docgen could not follow. */
+  readonly undispatched?: string;
 }
 
 export interface WrapperMount {
@@ -71,7 +74,66 @@ export interface WrapperCombo {
   readonly combo: ComboSpec;
 }
 
-export type WrapperMethod = WrapperRoute | WrapperMount | WrapperGroup | WrapperChild | WrapperUse | WrapperCombo;
+/**
+ * A catch-all served by trying matchers a callback registers on a group
+ * object (go-wrapper-dispatch.ts): the matchers are the routes.
+ */
+export interface WrapperDispatch {
+  readonly kind: 'dispatch';
+  /** The catch-all it registers. */
+  readonly route: WrapperRoute;
+  /** The parameter called with the group. */
+  readonly fn: number;
+  /** The router parameter whose text the matchers are tried on: `*`, or a name. */
+  readonly capture: string;
+  readonly spec: DispatchSpec;
+  /** The variadic parameter that is middleware of every matcher. */
+  readonly middleware?: number;
+  /** A variadic parameter exists but is not proven to reach the matchers. */
+  readonly middlewareUnproven?: number;
+}
+
+/** A method of the group that adds a matcher. */
+export interface DispatchMatcher {
+  readonly pattern: number;
+  /** Set when the pattern parameter is a string, read in this syntax. */
+  readonly syntax?: PatternSyntax;
+  /** Set when the pattern parameter is an already compiled pattern: its type. */
+  readonly compiled?: string;
+  /** Set when the group's prefix is put in front of the pattern. */
+  readonly join?: JoinSeparator;
+  readonly method: { readonly param: number; readonly separator?: string } | { readonly fixed: readonly string[] };
+  readonly handlers: WrapperHandlers;
+  /** The group field holding middleware the matcher takes over. */
+  readonly groupField?: string;
+  /** The field of a compiled pattern holding middleware the matcher takes over. */
+  readonly patternField?: readonly string[];
+}
+
+/** A function returning a compiled pattern. */
+export interface DispatchCompiler {
+  readonly type: string;
+  readonly pattern: number;
+  readonly syntax: PatternSyntax;
+  readonly middleware?: number;
+}
+
+export interface DispatchSpec {
+  readonly name: string;
+  readonly dir: string;
+  readonly matchers: ReadonlyMap<string, DispatchMatcher>;
+  /** Prefix-stack groups inside the group. */
+  readonly groups: ReadonlyMap<string, WrapperGroup>;
+  /** `Use`-style methods, with their variadic parameter. */
+  readonly uses: ReadonlyMap<string, number>;
+  /** Methods of the group, and functions of its package, returning a compiled pattern. */
+  readonly compilers: ReadonlyMap<string, DispatchCompiler>;
+  readonly functions: ReadonlyMap<string, DispatchCompiler>;
+  /** Methods that change what the group matches but could not be followed, with the reason. */
+  readonly unproven: ReadonlyMap<string, string>;
+}
+
+export type WrapperMethod = WrapperRoute | WrapperMount | WrapperGroup | WrapperChild | WrapperUse | WrapperCombo | WrapperDispatch;
 
 /** A combo method: a route at the combo's path, with the combo's handlers first when `keepsHandlers`. */
 export interface ComboMethod {
@@ -106,6 +168,8 @@ export interface WrapperProof {
   readonly combos: ReadonlySet<string>;
   /** `dir\0FunctionName` of functions returning a new wrapper around a new router → the wrapper's key. */
   readonly constructors: ReadonlyMap<string, string>;
+  /** `dir\0TypeName` of every group type a proven dispatch method hands to its callback. */
+  readonly dispatches: ReadonlyMap<string, DispatchSpec>;
 }
 
 /** A struct holding exactly one router in a named field: the type the proof examines. */

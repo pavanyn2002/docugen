@@ -1,3 +1,5 @@
+import { clusterModules, moduleGraph } from '../../render/module-clusters.js';
+import { clusterName } from '../../render/module-graph.js';
 import type { DepsResult } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
@@ -410,6 +412,7 @@ function listed(items: readonly string[], limit: number): readonly string[] {
  */
 function moduleSummary(deps: DepsResult | undefined): string {
   if (deps === undefined || deps.entries.length === 0) return '';
+  if (deps.entries.some((entry) => entry.language !== undefined)) return clusterSummary(deps);
 
   const edges = new Map<string, number>();
   const areas = new Map<string, number>();
@@ -435,6 +438,30 @@ function moduleSummary(deps: DepsResult | undefined): string {
 
   return joinFacts([
     factBlock('Code areas (JavaScript/TypeScript module graph)', areaLines),
+    factBlock('Imports between areas', edgeLines),
+  ]);
+}
+
+/**
+ * The same facts where other languages take part. Their directories nest
+ * deeper than the top-level areas above, so the areas are the clusters of the
+ * module diagram.
+ */
+function clusterSummary(deps: DepsResult): string {
+  const graph = moduleGraph(deps.entries);
+  const { clusters, edges } = clusterModules(graph, { maxClusters: 24, maxEdges: 60, splitFiles: false });
+  const nameOf = new Map(clusters.map((cluster) => [cluster.id, clusterName(cluster)]));
+  const areaLines = [...clusters]
+    .sort((a, b) => b.modules.length - a.modules.length || compareStrings(a.id, b.id))
+    .slice(0, 12)
+    .map((cluster) => `- ${clusterName(cluster)}: ${cluster.modules.length} module(s)`);
+  const edgeLines = [...edges]
+    .sort((a, b) => b.count - a.count || compareStrings(a.from, b.from) || compareStrings(a.to, b.to))
+    .slice(0, 12)
+    .map((edge) => `- ${nameOf.get(edge.from)} → ${nameOf.get(edge.to)}: ${edge.count} import(s)`);
+  const languages = (deps.coverage ?? []).filter((item) => item.status === 'read').map((item) => item.language);
+  return joinFacts([
+    factBlock(`Code areas (module graph of ${languages.join(', ')})`, areaLines),
     factBlock('Imports between areas', edgeLines),
   ]);
 }

@@ -77,6 +77,14 @@ export interface Gap {
   /** Human-readable explanation of what could not be determined, and why. */
   readonly message: string;
   readonly source?: SourceRef;
+  /** Framework whose construct could not be read, e.g. 'nestjs', 'fastapi', 'go'. */
+  readonly framework?: string;
+  /** The source expression that could not be evaluated, or the line it is on (whitespace collapsed, secrets masked). */
+  readonly expression?: string;
+  /** Certainty of the entries this gap affects; 'low' when they were still emitted. */
+  readonly certainty?: Certainty;
+  /** What the gap affects: handler names, `METHOD /path` rows or other entry labels. */
+  readonly affects?: readonly string[];
 }
 
 /** A technology an extractor looked for and did not find. Not an error. */

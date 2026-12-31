@@ -54,14 +54,15 @@ describe('per-page evidence fingerprints', () => {
     await runExtractCommand({ cwd: root, dryRun: false, json: false, logger: quiet });
     const before = await pages(root);
 
-    // Drop the guard from one endpoint: api.md and the snapshot change; the
+    // Drop the guard from one endpoint: api.md, the snapshot and the
+    // behavioural evidence change; the
     // schema, jobs and configuration pages state exactly what they did.
     await fs.writeFile(path.join(root, 'src/routes.ts'), ROUTES.replace(', auth, remove', ', remove'));
     await runSyncCommand({ cwd: root, json: false, logger: quiet });
     const after = await pages(root);
 
     const changed = [...after.keys()].filter((file) => after.get(file) !== before.get(file)).sort();
-    expect(changed).toEqual(['docs/generated/api.md', 'docs/generated/snapshot.json']);
+    expect(changed).toEqual(['docs/generated/api.md', 'docs/generated/evidence.json', 'docs/generated/snapshot.json']);
     await expect(runCheckCommand({ cwd: root, json: false, logger: quiet })).resolves.toBeUndefined();
   });
 

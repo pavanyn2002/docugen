@@ -5,7 +5,7 @@
  * omit and record a Gap rather than guess. Nothing here has a default value
  * that could be mistaken for an observation.
  */
-import type { EntryBase, ExtractResult, SourceRef } from './core.js';
+import type { Certainty, EntryBase, ExtractResult, SourceRef } from './core.js';
 
 // ── routes ───────────────────────────────────────────────────────────────────
 
@@ -149,6 +149,53 @@ export interface EndpointEntry extends EntryBase {
   readonly protocol?: EndpointProtocol;
   /** gRPC only: the direction of a streaming method. Absent for a unary call. */
   readonly streaming?: StreamingMode;
+  /**
+   * What the code shows about who may call this endpoint. Set by readers that
+   * classify each dependency from its source (FastAPI); absent elsewhere, where
+   * `middleware` is all that is known.
+   */
+  readonly access?: EndpointAccess;
+}
+
+/**
+ * `guarded`     a dependency is shown to reject callers that are not allowed
+ * `optional`    credentials are read, but a request without them is let through
+ * `unresolved`  something runs whose purpose could not be established, so the
+ *               endpoint may or may not need authentication
+ * `none-found`  no guard was found; not a claim that the endpoint is public
+ */
+export type AccessStatus = 'guarded' | 'optional' | 'unresolved' | 'none-found';
+
+export interface EndpointAccess {
+  readonly status: AccessStatus;
+  /** Why the status is `unresolved`, when no single dependency explains it. */
+  readonly reason?: string;
+  /**
+   * Dependencies with a bearing on access, plus every one run only for its
+   * effect. An ordinary parameter dependency (a database session) is left out.
+   */
+  readonly dependencies: readonly EndpointDependency[];
+}
+
+/** A dependency of an endpoint and what its code shows it does. */
+export interface EndpointDependency {
+  /** As written in the code: `get_admin_user`, `auth.get_user`, `require_role("admin")`. A label, never evidence. */
+  readonly name: string;
+  readonly kind: 'authentication' | 'authorization' | 'ordinary' | 'unresolved';
+  /** Declared in a handler parameter, in a `dependencies=[...]` list, or on the handler's class. */
+  readonly via: 'parameter' | 'dependencies' | 'class';
+  /** True for authentication that lets a request without credentials through. */
+  readonly optional?: true;
+  /** What an authorization check looks at: `role`, `permission`, `scope`, `user attribute`. */
+  readonly checks?: readonly string[];
+  /** Scopes given to `Security(..., scopes=[...])`. */
+  readonly scopes?: readonly string[];
+  readonly evidence?: readonly { readonly text: string; readonly source: SourceRef }[];
+  /** Why the purpose could not be established. */
+  readonly reason?: string;
+  readonly definition?: SourceRef;
+  /** Where the dependency is declared. */
+  readonly source: SourceRef;
 }
 
 /**
@@ -241,6 +288,15 @@ export interface SchemaEntry extends EntryBase {
   readonly fields: readonly SchemaField[];
   readonly indexes: readonly SchemaIndex[];
   readonly relations: readonly SchemaRelation[];
+  /**
+   * What the reader knows about each relation beyond its field and target: key
+   * columns, the inverse navigation, the join table. Input to
+   * `SchemaResult.relationships`; a relation with no reference here is read
+   * from `relations` alone.
+   */
+  readonly references?: readonly SchemaReference[];
+  /** Column sets declared unique (or a key) that `fields` and `indexes` do not show. */
+  readonly uniqueKeys?: readonly (readonly string[])[];
 }
 
 export interface SchemaField {
@@ -258,30 +314,177 @@ export interface SchemaIndex {
   readonly name?: string;
   readonly fields: readonly string[];
   readonly unique?: boolean;
+  /** Covers only the rows matching a condition, so `unique` does not hold for the whole table. */
+  readonly partial?: boolean;
 }
 
+/** One declaration of a relation, exactly as one table states it. */
 export interface SchemaRelation {
   readonly field: string;
   readonly targetModel: string;
   readonly cardinality?: 'one-to-one' | 'one-to-many' | 'many-to-one' | 'many-to-many';
 }
 
-export type SchemaResult = ExtractResult<SchemaEntry>;
+/**
+ * One declaration that two tables are related, with what the reader could
+ * read about it. Several declarations can describe one association (a foreign
+ * key, the navigation over it, and the inverse navigation); the schema
+ * extractor merges them into `SchemaRelationship`.
+ */
+export interface SchemaReference {
+  /** The column, attribute or navigation that declares it. */
+  readonly field: string;
+  /** Table or model it points at. */
+  readonly target: string;
+  /** `foreign-key`: a stored key. `navigation`: an ORM property over a key declared somewhere. */
+  readonly kind: 'foreign-key' | 'navigation';
+  /** The key's columns, named as the entry that stores them lists them. */
+  readonly columns?: readonly string[];
+  readonly targetColumns?: readonly string[];
+  /** Which table stores the key; unset when the declaration does not say. */
+  readonly keySide?: 'source' | 'target' | 'join-table';
+  /** The navigation implies a key column of its own whose name was not read. */
+  readonly ownsUnnamedKey?: boolean;
+  /** The navigation holds many rows (`true`) or at most one (`false`). */
+  readonly collection?: boolean;
+  /** The property on the target that is the other end of this navigation. */
+  readonly inverse?: string;
+  /** An inverse the ORM adds to the target without the target declaring it (`related_name`, `backref`). */
+  readonly impliedInverse?: string;
+  /** Name shared by the two ends of one relation (Prisma `@relation("name")`). */
+  readonly pair?: string;
+  /** Table or model of the association table. */
+  readonly through?: string;
+  /** Whether the ORM says the related row may be absent. */
+  readonly optional?: boolean;
+  /** Nullability of the key where it differs from, or is missing in, `fields`; `unknown` when it could not be read. */
+  readonly nullable?: boolean | 'unknown';
+  /**
+   * The ORM itself makes the key unique (`OneToOneField`, an owning
+   * `@OneToOne`), or allows a target only once in the association table.
+   */
+  readonly unique?: boolean;
+  /** Foreign-key constraint name. */
+  readonly constraint?: string;
+  readonly source?: SourceRef;
+}
+
+/** One end of an association. */
+export interface SchemaRelationshipEnd {
+  readonly workspace?: string;
+  readonly table: string;
+  /** Key columns on this end; empty when no key was read. */
+  readonly columns: readonly string[];
+  /** False when no extracted table matches the name the source gives. */
+  readonly resolved: boolean;
+}
+
+/** A declaration that contributed to a relationship. */
+export interface SchemaRelationshipDeclaration {
+  readonly workspace?: string;
+  readonly table: string;
+  readonly field: string;
+  readonly kind: 'foreign-key' | 'navigation';
+  readonly source: SourceRef;
+}
+
+/**
+ * One association between two tables, whatever number of declarations describe
+ * it. `from` stores the foreign key and `to` is the table it references, so a
+ * parent/child pair always reads many-to-one or one-to-one from `from`.
+ */
+export interface SchemaRelationship {
+  readonly id: string;
+  readonly from: SchemaRelationshipEnd;
+  readonly to: SchemaRelationshipEnd;
+  /** Read from `from` to `to`; unset when the declarations do not settle it. */
+  readonly cardinality?: 'one-to-one' | 'many-to-one' | 'many-to-many';
+  /**
+   * Whether a `from` row may have no `to` row. Unset when it could not be read
+   * or the declarations disagree. Nothing is ever claimed in the other
+   * direction: a NOT NULL key does not mean that every parent has a child.
+   */
+  readonly nullable?: boolean;
+  /** Whether the key columns are unique in `from`. Unset when no key was read. */
+  readonly unique?: boolean;
+  /** Foreign-key constraint name, when one is declared. */
+  readonly constraint?: string;
+  /** Association table of a many-to-many. */
+  readonly through?: string;
+  readonly declarations: readonly SchemaRelationshipDeclaration[];
+  readonly certainty: Certainty;
+  /**
+   * Keys this navigation could belong to when nothing in the source says which.
+   * The relationship is then kept apart rather than merged into a guess.
+   */
+  readonly ambiguous?: readonly string[];
+  /** Disagreements between the declarations, each also reported as a gap. */
+  readonly conflicts?: readonly string[];
+}
+
+export interface SchemaResult extends ExtractResult<SchemaEntry> {
+  /** Every association once, sorted. Absent only in results built before it existed. */
+  readonly relationships?: readonly SchemaRelationship[];
+}
 
 // ── deps ─────────────────────────────────────────────────────────────────────
 
+/** Languages whose imports are read besides JavaScript and TypeScript. */
+export type ModuleLanguage = 'python' | 'java' | 'kotlin' | 'go' | 'csharp';
+
+/**
+ * One node of the module graph.
+ *
+ * A node is what the language's import statement names: a file for JavaScript,
+ * TypeScript, Python, Java and Kotlin; a package directory for Go; a project
+ * file for .NET, whose `ProjectReference` is the declared dependency.
+ */
 export interface ModuleEntry extends EntryBase {
-  /** Repo-relative module path; doubles as the node id in modules.mmd. */
+  /** Repo-relative module path; doubles as the node id in modules.mmd. The repository root's Go package is `.`. */
   readonly module: string;
   /** Repo-relative paths of internal modules this one imports. */
   readonly imports: readonly string[];
-  /** Bare specifiers of external packages, e.g. 'axios'. */
+  /**
+   * Bare specifiers of external packages, e.g. 'axios'. Filled for JavaScript
+   * and TypeScript only: other languages name packages differently from the
+   * distribution that provides them, so their count is kept in `coverage`.
+   */
   readonly externals: readonly string[];
+  /** Absent for JavaScript and TypeScript. */
+  readonly language?: ModuleLanguage;
+  /** Absent when the module is one file. */
+  readonly unit?: 'package' | 'project';
+  /** The source files a package or project is made of, when it is not one file. */
+  readonly files?: readonly SourceRef[];
+  /** Where each of `imports` is written, in the same order. Absent for JavaScript and TypeScript. */
+  readonly importSources?: readonly SourceRef[];
+  /** Those of `imports` resolved through a convention and not a declaration (a Nuxt alias, a Java `.*` import). */
+  readonly inferredImports?: readonly string[];
+}
+
+/** What the module graph covers for one language present in the repository. */
+export interface ModuleCoverage {
+  /** Display name, e.g. `Python`. */
+  readonly language: string;
+  /** `unsupported`: files of this language exist and their imports were not read. */
+  readonly status: 'read' | 'unsupported';
+  readonly files: number;
+  readonly modules: number;
+  /** Dependencies between modules of this repository. */
+  readonly internal: number;
+  /** Import statements that name something outside the repository. */
+  readonly external: number;
+  /** Import statements that point inside the repository and match nothing in it. */
+  readonly unresolved: number;
+  /** What the reader leaves out, when a reader of the graph needs to know. */
+  readonly note?: string;
 }
 
 export interface DepsResult extends ExtractResult<ModuleEntry> {
   /** Each cycle as an ordered list of module paths. Empty when acyclic. */
   readonly cycles: readonly (readonly string[])[];
+  /** One row per language found, most files first. */
+  readonly coverage?: readonly ModuleCoverage[];
 }
 
 // ── jobs ─────────────────────────────────────────────────────────────────────

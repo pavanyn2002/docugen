@@ -1,3 +1,4 @@
+import { openAccess } from '../analysis/access.js';
 import type { RunResult } from '../pipeline.js';
 import type { ConfigResult, EndpointsResult, JobsResult, SchemaResult } from '../types/entries.js';
 import { compareStrings } from '../util/sort.js';
@@ -31,7 +32,7 @@ export function buildRepoFacts(run: RunResult, repo: RepoReferences): FactsBlock
 
   const endpoints = (run.results.get('endpoints') as EndpointsResult | undefined)?.entries ?? [];
   for (const [index, entry] of take('endpoint', endpoints, LIMITS.endpoints).entries()) {
-    const guards = entry.middleware.length === 0 ? 'no guard declared on the route' : `guards: ${entry.middleware.join(', ')}`;
+    const guards = entry.middleware.length === 0 ? openAccess(entry) ?? 'no guard declared on the route' : `guards: ${entry.middleware.join(', ')}`;
     facts.push({
       id: `E${index + 1}`,
       kind: 'endpoint',

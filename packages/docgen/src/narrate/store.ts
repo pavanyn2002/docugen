@@ -53,7 +53,8 @@ const storedUnitSchema = z
           .default([]),
       })
       .strict(),
-    sources: z.array(z.object({ file: z.string().min(1), hash: z.string().min(1) }).strict()).default([]),
+    sources: z.array(z.object({ file: z.string().min(1), hash: z.string().min(1), logic: z.string().optional() }).strict()
+      .transform(({ logic, ...source }) => ({ ...source, ...(logic === undefined ? {} : { logic }) }))).default([]),
     sections: z
       .array(
         z
@@ -199,7 +200,7 @@ export function unitDigest(unit: DocUnit): string {
     unit.inputHash,
     unit.verification.status,
     unit.verification.removed.map((item) => [item.sectionId, item.text, item.stage, item.reason]),
-    unit.sources.map((source) => [source.file, source.hash]),
+    unit.sources.map((source) => [source.file, source.hash, ...(source.logic === undefined ? [] : [source.logic])]),
     unit.sections.map((section) => [
       section.id,
       section.heading,

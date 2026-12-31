@@ -11,9 +11,13 @@ import { buildSurfaceContext } from './context.js';
 import type { ContextLimits } from './context.js';
 import type { ExtractionBundleLike } from './facts.js';
 import { featureCardSchema } from './types.js';
-import type { CardFailure, FeatureCard, InferenceResult } from './types.js';
+import { checkConsistency, checkStated, consistencyFacts } from './consistency.js';
+import type { EndpointFacts, GuideClaim } from '../narrate/types.js';
+import { answersDigest, cardFreshness, claimsOf, codeUsedBy, recordCardEvidence, relocateCitations } from './freshness.js';
+import type { RunLogic } from '../logic/evidence.js';
+import type { CardFailure, Claim, FeatureCard, InferenceResult, RejectedClaim, Unknown } from './types.js';
 import { renderAnswersForPrompt } from '../questions/store.js';
-import type { SurfaceAnswers } from '../questions/store.js';
+import type { Answer, SurfaceAnswers } from '../questions/store.js';
 import { redactSecrets } from '../privacy/redact.js';
 import type { EvidenceExcerpt } from './context.js';
 import type { FeatureCardBody } from './types.js';
@@ -46,6 +50,12 @@ export interface InferOptions {
    * On by default; `bootstrap --no-verify` turns it off.
    */
   readonly verify?: boolean;
+  /**
+   * The code's logic and each surface's endpoints and jobs. With it, the code
+   * behind every statement is recorded on the card, and only surfaces whose
+   * code changed are written again. Without it, cards are reused by input hash.
+   */
+  readonly evidence?: { readonly logic: RunLogic; readonly entries: ReadonlyMap<string, readonly string[]>; readonly endpoints?: EndpointFacts };
 }
 
 /**
@@ -74,6 +84,7 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       ...(options.graph === undefined ? {} : { graph: options.graph }),
       limits: options.limits,
       redact: options.redactSecrets !== false,
+      ...(options.evidence === undefined ? {} : { used: await codeUsedBy(options.evidence.logic, options.evidence.entries.get(surface.id) ?? []) }),
     });
 
     const inputHash = hashInputs(context.contentHash, surfaceAnswers.map((a) => a.questionId + a.answer));
@@ -82,15 +93,13 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
     // surface whose code and answers are unchanged produces the same card, so
     // there is nothing to gain from paying for it again.
     const previous = options.previous?.get(surface.id);
-    if (
-      options.force !== true &&
-      previous !== undefined &&
-      previous.inputHash === inputHash &&
-      previous.promptVersion === cardPromptVersion(options.verify !== false)
-    ) {
-      cards.push({ ...previous, answered: surfaceAnswers.map((answer) => answer.questionId) });
-      reused.push(surface.id);
-      continue;
+    if (options.force !== true && previous !== undefined && previous.promptVersion === cardPromptVersion(options.verify !== false)) {
+      const kept = await reusable(previous, inputHash, surfaceAnswers, options);
+      if (kept !== undefined) {
+        cards.push({ ...kept, inputHash, answered: surfaceAnswers.map((answer) => answer.questionId) });
+        reused.push(surface.id);
+        continue;
+      }
     }
 
     options.logger.info(
@@ -153,11 +162,26 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       continue;
     }
 
+    // What the code states exactly is checked first, without a model, so the
+    // checker is never asked to overrule arithmetic.
+    let body = parsed.body;
+    const rejected: RejectedClaim[] = [];
+    const factual = await checkFacts(body, surface.id, surfaceAnswers, options);
+    if (factual.rejected.length > 0) {
+      const kept = keepClaims(body, (claim) => !factual.rejected.some((item) => item.claim === claim));
+      rejected.push(...factual.rejected.map(({ claim, reason }) => ({ text: claim.text, stage: 'consistency' as const, reason })));
+      options.logger.info(`    consistency: ${factual.rejected.length} statement(s) removed because the code states otherwise`);
+      if (kept === undefined) {
+        failures.push({ surfaceId: surface.id, slug: surface.slug, title: surface.title, reason: `Every statement disagreed with the code it cites. The first: ${rejected[0]?.reason ?? ''}` });
+        continue;
+      }
+      body = { ...kept, unknowns: mergeUnknowns(kept.unknowns, factual.questions) };
+    }
+
     // The second pass. On mealie, an independent review of 40 published card
     // statements found 5 that overstated the code (a merge the code does not
     // do, a 404 "with no detail" that has one, a field list missing a field it
     // was shown). Cards never had the check the guide's units have.
-    let body = parsed.body;
     if (options.verify !== false) {
       const checked = await verifyCard(body, context, options);
       if (!checked.ok) {
@@ -165,8 +189,9 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
         continue;
       }
       body = checked.body;
-      if (checked.removed > 0) {
-        options.logger.info(`    verification: ${checked.removed} statement(s) removed as not supported by the excerpts`);
+      rejected.push(...checked.rejected);
+      if (checked.rejected.length > 0) {
+        options.logger.info(`    verification: ${checked.rejected.length} statement(s) removed as not supported by the excerpts`);
       }
     }
 
@@ -180,6 +205,8 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
       inputHash,
       promptVersion: cardPromptVersion(options.verify !== false),
       answered: surfaceAnswers.map((answer) => answer.questionId),
+      ...(rejected.length === 0 ? {} : { rejected }),
+      ...(await evidenceField(body, surface.id, surfaceAnswers, options)),
     });
   }
 
@@ -189,6 +216,45 @@ export async function inferCards(options: InferOptions): Promise<InferenceResult
     reused,
     backendId: options.backend.id,
   };
+}
+
+async function evidenceField(body: FeatureCardBody, surfaceId: string, answers: readonly Answer[], options: InferOptions): Promise<Pick<FeatureCard, 'evidence'>> {
+  if (options.evidence === undefined) return {};
+  return {
+    evidence: await recordCardEvidence({
+      logic: options.evidence.logic,
+      body,
+      entries: options.evidence.entries.get(surfaceId) ?? [],
+      answers,
+      ...(options.model === undefined ? {} : { model: options.model }),
+    }),
+  };
+}
+
+/**
+ * The stored card when it still stands, or undefined when it has to be written
+ * again.
+ *
+ * Three cases keep it. Its recorded evidence is unchanged, even if other code
+ * in the same files is not. Or its inputs are identical and it is older than
+ * evidence recording, in which case the evidence is added now: the same input
+ * means the same code. An unchanged input is not enough on its own, because a
+ * helper the excerpts did not show may have changed.
+ */
+async function reusable(previous: FeatureCard, inputHash: string, answers: readonly Answer[], options: InferOptions): Promise<FeatureCard | undefined> {
+  const sameInput = previous.inputHash === inputHash;
+  if (options.evidence === undefined) return sameInput ? previous : undefined;
+  const entries = options.evidence.entries.get(previous.surfaceId) ?? [];
+  if (previous.evidence === undefined) {
+    if (!sameInput) return undefined;
+    const { state } = await cardFreshness({ logic: options.evidence.logic, card: previous, entries, answers });
+    return state === 'contradictory' ? undefined : { ...previous, ...(await evidenceField(previous.body, previous.surfaceId, answers, options)) };
+  }
+  const { state } = await cardFreshness({ logic: options.evidence.logic, card: previous, entries, answers });
+  if (state !== 'current') return undefined;
+  if (!sameInput && (entries.length === 0 || previous.evidence.answers !== answersDigest(answers))) return undefined;
+  // Statements that only moved keep working line links.
+  return sameInput ? previous : relocateCitations(options.evidence.logic, previous);
 }
 
 /**
@@ -210,7 +276,7 @@ async function verifyCard(
   body: FeatureCardBody,
   context: { readonly facts: string; readonly code: string },
   options: InferOptions,
-): Promise<{ ok: true; body: FeatureCardBody; removed: number } | { ok: false; reason: string }> {
+): Promise<{ ok: true; body: FeatureCardBody; rejected: readonly RejectedClaim[] } | { ok: false; reason: string }> {
   const lists = [body.userVisibleBehaviour, body.states, body.edgeCases];
   const statements = [body.summary, ...lists.flat()];
   const outcome = await verifyStatements({
@@ -225,41 +291,62 @@ async function verifyCard(
   });
   if (!outcome.ok) return { ok: false, reason: `Verification could not run: ${outcome.reason}` };
 
-  const supported = (n: number): boolean => outcome.verdicts.get(n)?.verdict === 'supported';
-  let n = 1;
-  const summaryKept = supported(n);
-  n += 1;
-  const keptLists = lists.map((list) =>
-    list.filter(() => {
-      const keep = supported(n);
-      n += 1;
-      return keep;
-    }),
-  );
-  const [behaviour = [], states = [], edgeCases = []] = keptLists;
-  const removed = statements.length - (summaryKept ? 1 : 0) - keptLists.reduce((sum, list) => sum + list.length, 0);
-
-  let summary = body.summary;
-  let userVisibleBehaviour = behaviour;
-  if (!summaryKept) {
-    const replacement = behaviour[0] ?? states[0] ?? edgeCases[0];
-    if (replacement === undefined) {
-      return { ok: false, reason: 'No statement on the card was confirmed by the verification pass.' };
-    }
-    summary = replacement;
-    if (behaviour[0] === replacement) userVisibleBehaviour = behaviour.slice(1);
-  }
+  const verdictOf = new Map(statements.map((claim, index) => [claim, outcome.verdicts.get(index + 1)]));
+  const kept = keepClaims(body, (claim) => verdictOf.get(claim)?.verdict === 'supported');
+  if (kept === undefined) return { ok: false, reason: 'No statement on the card was confirmed by the verification pass.' };
   return {
     ok: true,
-    removed,
-    body: {
-      ...body,
-      summary,
-      userVisibleBehaviour,
-      states: summaryKept || behaviour.length > 0 ? states : states.filter((state) => state !== summary),
-      edgeCases: summaryKept || behaviour.length > 0 || states.length > 0 ? edgeCases : edgeCases.filter((edge) => edge !== summary),
-    },
+    body: kept,
+    rejected: statements.flatMap((claim) => {
+      const verdict = verdictOf.get(claim);
+      if (verdict?.verdict === 'supported') return [];
+      return [{ text: claim.text, stage: 'verification' as const, reason: verdict === undefined ? 'The checker gave no verdict for it, so it was not confirmed.' : `Judged ${verdict.verdict}: ${verdict.reason}` }];
+    }),
   };
+}
+
+/**
+ * A card with only the statements that passed. A rejected summary is replaced
+ * by the first one that did; undefined when none did.
+ */
+function keepClaims(body: FeatureCardBody, passes: (claim: Claim) => boolean): FeatureCardBody | undefined {
+  const userVisibleBehaviour = body.userVisibleBehaviour.filter(passes);
+  const states = body.states.filter(passes);
+  const edgeCases = body.edgeCases.filter(passes);
+  if (passes(body.summary)) return { ...body, userVisibleBehaviour, states, edgeCases };
+  const summary = userVisibleBehaviour[0] ?? states[0] ?? edgeCases[0];
+  if (summary === undefined) return undefined;
+  const others = (claims: readonly Claim[]): Claim[] => claims.filter((claim) => claim !== summary);
+  return { ...body, summary, userVisibleBehaviour: others(userVisibleBehaviour), states: others(states), edgeCases: others(edgeCases) };
+}
+
+/** Statements that disagree with the extracted endpoints or with the code they cite. */
+async function checkFacts(body: FeatureCardBody, surfaceId: string, answers: readonly Answer[], options: InferOptions): Promise<{ readonly rejected: readonly { readonly claim: Claim; readonly reason: string }[]; readonly questions: readonly Unknown[] }> {
+  if (options.evidence === undefined) return { rejected: [], questions: [] };
+  const endpoints = options.evidence.endpoints ?? [];
+  const facts = consistencyFacts(endpoints, answers);
+  // "Requires a signed-in user" is about this surface. It can be checked when
+  // the surface is one endpoint, or when none of its endpoints has a guard.
+  const own = (options.evidence.entries.get(surfaceId) ?? []).flatMap((entry) => endpoints.filter((endpoint) => `${endpoint.method} ${endpoint.path}` === entry));
+  const subject = own.length === 1 || own.every((endpoint) => endpoint.middleware.length === 0) ? own[0] : undefined;
+  const rejected: { claim: Claim; reason: string }[] = [];
+  const questions: Unknown[] = [];
+  for (const [, claim] of claimsOf(body)) {
+    const stated = await checkStated(options.evidence.logic, claim as GuideClaim, endpoints, subject);
+    const [removed] = stated.removed;
+    if (removed !== undefined) {
+      rejected.push({ claim, reason: removed.reason });
+      questions.push(...stated.questions);
+      continue;
+    }
+    const checked = await checkConsistency({ logic: options.evidence.logic, claim, facts });
+    if (checked.verdict !== 'consistent') rejected.push({ claim, reason: checked.reason });
+  }
+  return { rejected, questions };
+}
+
+function mergeUnknowns(own: readonly Unknown[], raised: readonly Unknown[]): Unknown[] {
+  return [...own, ...raised.filter((item) => !own.some((known) => known.id === item.id))].slice(0, Math.max(own.length, 8));
 }
 
 /** Reject citations to source that was not present in the transmitted prompt. */

@@ -1,7 +1,11 @@
+import { extractionCoverage } from '../analysis/coverage.js';
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { runExtraction } from '../pipeline.js';
-import { computeExpectedFiles, findDrift } from '../verify/expected.js';
+import { computeExpected, findDrift } from '../verify/expected.js';
+import type { DescriptionFreshness } from '../verify/expected.js';
+import { describeState } from '../infer/freshness.js';
+import { splitKey } from '../logic/record.js';
 import { loadCards } from '../infer/store.js';
 import { activeCards } from '../infer/active.js';
 import { loadAnswers } from '../questions/store.js';
@@ -56,11 +60,14 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
     cache: options.cache === true ? 'read-write' : 'off',
     includeSymbols: (await loadFeatureRecords(config.root)).length > 0,
   });
-  const expected = await computeExpectedFiles(run);
-  const drift = await findDrift(config.root, toPosix(config.outDir), expected);
+  const { files: expected, freshness } = await computeExpected(run);
+  const found = await findDrift(config.root, toPosix(config.outDir), expected);
+  const drift = found.filter((item) => item.kind !== 'moved');
+  const moved = found.filter((item) => item.kind === 'moved').map((item) => item.file);
   // What changed, not only which file: compared only when pages are stale, so
   // a clean check does no extra work.
-  const semantic = drift.length === 0 ? undefined : await semanticDrift(config.root, toPosix(config.outDir), expected);
+  const semantic = drift.length === 0 ? undefined : await semanticDrift(config.root, toPosix(config.outDir), expected, run);
+  const outdated = outdatedDescriptions(freshness);
 
   const cards = activeCards([...(await loadCards(config.root)).values()], run.graph);
   const answers = await loadAnswers(config.root);
@@ -78,9 +85,16 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
     options.logger.output(
       JSON.stringify(
         {
-          ok: drift.length === 0 && governance.ok && !(options.strict === true && (openQuestions > 0 || untriaged > 0)),
+          ok: drift.length === 0 && governance.ok && !(options.strict === true && (openQuestions > 0 || untriaged > 0 || outdated > 0)),
           drift,
+          // Pages whose source links point at old line numbers and nothing else.
+          ...(moved.length === 0 ? {} : { moved }),
           ...(semantic === undefined ? {} : { semantic: semanticJson(semantic) }),
+          behaviour: freshnessJson(freshness),
+          extractionCoverage: await extractionCoverage(run, {
+            files: expected, cards, freshness: freshness.cards,
+            answered: [...answers.values()].reduce((total, surface) => total + surface.answers.length, 0),
+          }),
           openQuestions,
           untriagedAnswers: untriaged,
           checkedFiles: expected.length,
@@ -93,6 +107,8 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
   } else {
     report(drift, expected.length, openQuestions, untriaged, governance, options);
     if (semantic !== undefined) reportSemantic(semantic, options);
+    reportFreshness(freshness, options);
+    if (moved.length > 0) options.logger.info(`\n  ${colors().dim(`${moved.length} page(s) link to lines that have moved; \`docgen sync\` refreshes them.`)}`);
   }
 
   if (drift.length > 0) {
@@ -113,6 +129,16 @@ export async function runCheckCommand(options: CheckCommandOptions): Promise<voi
       remedy:
         'Run `docgen ask --mine` to answer, then `docgen triage` to classify. Drop --strict ' +
         'if this gate should only check that the generated files are current.',
+    });
+  }
+
+  if (options.strict === true && outdated > 0) {
+    throw new DocgenError({
+      code: 'stale-behaviour-documentation',
+      message: `--strict: ${outdated} description(s) or answer(s) may no longer match the code.`,
+      remedy:
+        'Run `docgen bootstrap` (and `docgen document` for the guide) to rewrite what is affected; surfaces whose ' +
+        'code is unchanged cost nothing. Confirm or replace a flagged developer answer with `docgen answer`.',
     });
   }
 
@@ -166,6 +192,53 @@ function report(
         'page, because nothing about it looks wrong.',
     )}`,
   );
+}
+
+/** Descriptions and answers a reader should not rely on until someone looks. */
+export function outdatedDescriptions(freshness: DescriptionFreshness): number {
+  return freshness.cards.filter((card) => card.state !== 'current').length +
+    freshness.cards.reduce((total, card) => total + card.answersToReview.length, 0) +
+    freshness.guide.length;
+}
+
+export function freshnessJson(freshness: DescriptionFreshness): unknown {
+  return {
+    descriptions: freshness.cards.length,
+    outdated: outdatedDescriptions(freshness),
+    cards: freshness.cards.filter((card) => card.state !== 'current' || card.answersToReview.length > 0).map((card) => ({
+      surface: card.surfaceId,
+      slug: card.slug,
+      state: card.state,
+      claims: card.claims.filter((claim) => claim.state !== 'current'),
+      entries: card.entries,
+      answersToReview: card.answersToReview,
+      regenerate: 'docgen bootstrap',
+    })),
+    guide: freshness.guide.map((unit) => ({ ...unit, regenerate: 'docgen document' })),
+  };
+}
+
+export function reportFreshness(freshness: DescriptionFreshness, options: { readonly logger: Logger }): void {
+  const cards = freshness.cards.filter((card) => card.state !== 'current');
+  const answers = freshness.cards.flatMap((card) => card.answersToReview.map((answer) => ({ card, answer })));
+  if (cards.length + answers.length + freshness.guide.length === 0) return;
+  const { logger } = options;
+  const c = colors();
+  logger.heading(`Descriptions to review (${cards.length + answers.length + freshness.guide.length})`);
+  for (const card of cards.slice(0, 20)) {
+    const affected = card.claims.filter((claim) => claim.state !== 'current');
+    logger.info(`  ${c.yellow(card.state)}  ${card.title}: ${describeState(card.state)}`);
+    if (card.state === 'verification-required') continue;
+    for (const claim of affected.slice(0, 3)) logger.info(`    ${c.dim(claim.state)} "${claim.text.length > 110 ? `${claim.text.slice(0, 107)}…` : claim.text}"${claim.reason === undefined ? '' : ` ${claim.reason}`}`);
+    if (affected.length > 3) logger.info(`    ${c.dim(`… and ${affected.length - 3} more statement(s)`)}`);
+    const units = [...new Set(affected.flatMap((claim) => claim.changed))].slice(0, 4).map((unit) => { const { file, symbol } = splitKey(unit); return symbol === '' ? file : `${file} (${symbol})`; });
+    if (units.length > 0) logger.info(`    ${c.dim(`evidence: ${units.join(', ')}`)}`);
+    for (const { entry, change } of card.entries.slice(0, 3)) logger.info(`    ${c.dim(`${entry} ${change}`)}`);
+  }
+  if (cards.length > 20) logger.info(`  ${c.dim(`… and ${cards.length - 20} more`)}`);
+  for (const { card, answer } of answers.slice(0, 10)) logger.info(`  ${c.yellow('answer')}  ${card.slug} ${answer.questionId}: answered by ${answer.answeredBy} before the code changed`);
+  for (const unit of freshness.guide.slice(0, 10)) logger.info(`  ${c.yellow('guide')}  ${unit.title}: ${unit.changed.slice(0, 3).join(', ')} changed`);
+  logger.info(`  ${c.dim('No model was called. Whether a statement is now wrong is for a reviewer; `docgen bootstrap` and `docgen document` rewrite only what is affected.')}`);
 }
 
 function semanticJson(semantic: SemanticDrift): unknown {

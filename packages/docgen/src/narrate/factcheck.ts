@@ -1,3 +1,4 @@
+import { openAccess } from '../analysis/access.js';
 import type { EndpointFacts, GuideClaim, GuideUnknown, RemovedClaim } from './types.js';
 
 /**
@@ -57,10 +58,15 @@ const ASSERTS_PUBLIC: readonly RegExp[] = [
   // plainly the request itself ("does not check the request body") and no access word appears later
   // in the sentence. "does not check the request for authentication" is still a claim.
   new RegExp(
-    String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:require|need|enforce|check)\w*\b` +
+    String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+(?:require|need|enforce)\w*\b` +
       String.raw`(?!\s+(?:(?:the|its|any|an?|that|this|whether|if)\s+)*${VALIDATION_OBJECT}s?\b(?![^.]*\b${ACCESS_WORD}\b))[^.]*`,
     'i',
   ),
+  // "does not check" says what a handler leaves out, which is about access only when it names who
+  // calls or what they present: "does not check the booking's status" is a rule about bookings.
+  new RegExp(String.raw`\b(?:does|do|did|is|are|was|were)(?:n't|\s+not)\s+check\w*\b(?=[^.]*(?<![/\w])(?:${ACCESS_WORD}|who|anything|users?)\b)[^.]*`, 'i'),
+  // The same, said the other way round: "permissions are not checked".
+  new RegExp(String.raw`(?<![/\w])${ACCESS_WORD}\s+(?:[\w-]+\s+){0,3}?(?:is|are|was|were)(?:n't|\s+not)\s+checked\b[^.]*`, 'i'),
   /\b(?:needn't|need\s+not|doesn't\s+need|don't\s+need)\b[^.]*/i,
   /\b(?:requires?|needs?|has|have|with|performs?|applies|enforces?)\s+no\s+(?:auth\w*|log[- ]?in|login|tokens?|credentials?|guards?|session|api[- ]?keys?|permission\w*|access\s+control)\w*/i,
   /\bno\s+(?:auth\w*|log[- ]?in|login|tokens?|credentials?|guards?|session|api[- ]?keys?|permissions?)\s+(?:is\s+|are\s+)?(?:required|needed|necessary|enforced|checked|applied|declared)\b/i,
@@ -105,6 +111,8 @@ export function factCheckClaims(
   endpoints: EndpointFacts,
   /** The endpoint the section is about, when it is about one. */
   subject?: EndpointRef,
+  /** `access: false` checks only that named endpoints exist. */
+  options: { readonly access?: boolean } = {},
 ): FactCheckResult {
   const kept: GuideClaim[] = [];
   const removed: Omit<RemovedClaim, 'sectionId'>[] = [];
@@ -133,7 +141,7 @@ export function factCheckClaims(
       continue;
     }
 
-    const assertion = classify(claim.text);
+    const assertion = options.access === false ? 'none' : classify(claim.text);
     if (assertion !== 'none') {
       const verdict = checkAccess(assertion, claim.text, mentions, endpoints, subject);
       if (verdict !== undefined) {
@@ -227,11 +235,23 @@ function clauseAround(text: string, index: number): { text: string; offset: numb
   return { text: text.slice(start, end), offset: index - start, startsSentence };
 }
 
+/** A caller without credentials is refused. */
+const TURNED_AWAY = (() => {
+  const missing = String.raw`\b(?:without|has\s+no|have\s+no|with\s+no|lacks?|lacking|missing)\s+(?:any\s+|a\s+|an\s+|the\s+)?(?:valid\s+)?(?:auth\w*|tokens?|credentials?|log[- ]?in|login|session|api[- ]?key|signing\s+in|logging\s+in)\b`;
+  const refused = String.raw`\b(?:40[13]|reject\w*|refus\w*|den(?:y|ies|ied)|turned\s+away|unauthori[sz]ed|forbidden|fails?)\b`;
+  return new RegExp(`${missing}[^.]*?${refused}|${refused}[^.]*?${missing}`, 'i');
+})();
+
 /** What a claim says about access, sentence by sentence. */
-function classify(text: string): Assertion {
+export function classify(text: string): Assertion {
   let isPublic = false;
   let isProtected = false;
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    // "Without a token it answers 401" says the opposite of "works without a token".
+    if (TURNED_AWAY.test(sentence)) {
+      isProtected = true;
+      continue;
+    }
     let rest = sentence;
     for (const pattern of ASSERTS_PUBLIC) {
       if (pattern.test(rest)) {
@@ -318,16 +338,19 @@ function checkAccess(
         : undefined;
   if (claimedProtected !== undefined) {
     const { method, path } = claimedProtected;
+    const open = candidates(endpoints, claimedProtected).map((endpoint) => openAccess(endpoint)).find((text) => text !== undefined);
     // No guard on the route does not prove there is none: it may be applied
     // globally. So this is neither published nor denied. It is asked.
     return {
-      reason: `It says ${method} ${path} is protected, but no guard is declared on that route. Raised as a question instead.`,
+      reason: `It says ${method} ${path} is protected, but ${open ?? 'no guard is declared on that route'}. Raised as a question instead.`,
       question: {
         id: `guard-${slugify(`${method}-${path}`)}`,
         question: `Is ${method} ${path} protected by authentication or authorisation?`,
         why:
-          'The generated description said it is, but static analysis found no guard declared on ' +
-          'the route itself. A guard applied globally would not be visible there.',
+          open !== undefined
+            ? `The generated description said it is, but static analysis could not confirm it: ${open}.`
+            : 'The generated description said it is, but static analysis found no guard declared on ' +
+              'the route itself. A guard applied globally would not be visible there.',
         options: ['Yes, a global guard covers it', 'No, it is public', 'Neither of these'],
       },
     };
@@ -355,6 +378,22 @@ function checkAccess(
           `The generated description said it is, but the route declares ${guards.length === 1 ? 'the guard' : 'the guards'} ` +
           `${guards.slice(0, 5).join(', ')}.`,
         options: ['No, the guard restricts it', 'Yes, that guard does not restrict access', 'Neither of these'],
+      },
+    };
+  }
+
+  // Nothing contradicts the claim, but something nobody could read runs before the handler.
+  const unread = assertion === 'public' ? targets.find((target) => candidates(endpoints, target).some((endpoint) => endpoint.access?.status === 'unresolved')) : undefined;
+  if (unread !== undefined) {
+    const { method, path } = unread;
+    const open = candidates(endpoints, unread).map((endpoint) => openAccess(endpoint)).find((text) => text !== undefined);
+    return {
+      reason: `It says ${method} ${path} needs no authentication, but static analysis left that open: ${open ?? 'authentication status unresolved'}. Raised as a question instead.`,
+      question: {
+        id: `public-${slugify(`${method}-${path}`)}`,
+        question: `Is ${method} ${path} really open without authentication?`,
+        why: `The generated description said it is, but static analysis could not establish what runs before it: ${open ?? 'authentication status unresolved'}.`,
+        options: ['No, it needs authentication', 'Yes, it is public', 'Neither of these'],
       },
     };
   }

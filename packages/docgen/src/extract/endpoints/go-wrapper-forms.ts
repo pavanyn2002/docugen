@@ -25,7 +25,7 @@ export type MethodSource =
   | { readonly kind: 'fixed'; readonly method: string }
   | { readonly kind: 'param'; readonly param: number; readonly separator?: string };
 
-interface Assignment {
+export interface Assignment {
   readonly value?: GoExpr;
   readonly range?: GoExpr;
   readonly operator: string;
@@ -102,7 +102,7 @@ function stdPackage(context: MethodContext, expr: GoExpr): string | undefined {
 }
 
 /** `strings.F` / `path.F`: the package and function a call names. */
-function stdCall(context: MethodContext, expr: GoExpr): { pkg: string; name: string } | undefined {
+export function stdCall(context: MethodContext, expr: GoExpr): { pkg: string; name: string } | undefined {
   if (expr.kind !== 'call' || expr.callee.kind !== 'selector') return undefined;
   const pkg = stdPackage(context, expr.callee.operand);
   return pkg === undefined ? undefined : { pkg, name: expr.callee.field };
@@ -205,7 +205,7 @@ function callForm(context: MethodContext, expr: Extract<GoExpr, { kind: 'call' }
   return undefined;
 }
 
-const SPLITTERS: ReadonlySet<string> = new Set(['Split', 'SplitSeq']);
+export const SPLITTERS: ReadonlySet<string> = new Set(['Split', 'SplitSeq']);
 const METHOD_NORMALISERS: ReadonlySet<string> = new Set(['TrimSpace', 'ToUpper']);
 
 /**
@@ -260,19 +260,16 @@ function splitOf(context: MethodContext, expr: GoExpr): { param: number; separat
 }
 
 /**
- * The names and receiver fields an argument is built from, following locals
- * through their assignments (and loop variables through what they range
- * over): `handlerFunc` from `wrap(r.afterRouting, r.curMiddlewares, h)`
- * reaches `h`, `afterRouting` and `curMiddlewares`.
+ * Visit every expression a value is built from, following locals through their
+ * assignments (and loop variables through what they range over). `enter`
+ * returns false to stop at an expression.
  */
-export function sourcesOf(context: MethodContext, exprs: readonly GoExpr[]): { names: ReadonlySet<string>; fields: ReadonlySet<string> } {
-  const names = new Set<string>();
-  const fields = new Set<string>();
+export function visitSources(context: MethodContext, exprs: readonly GoExpr[], enter: (expr: GoExpr) => boolean): void {
   const seen = new Set<string>();
   const visit = (expr: GoExpr): void => {
+    if (!enter(expr)) return;
     switch (expr.kind) {
-      case 'ident': {
-        names.add(expr.name);
+      case 'ident':
         if (seen.has(expr.name)) return;
         seen.add(expr.name);
         for (const assignment of context.assignments.get(expr.name) ?? []) {
@@ -280,13 +277,9 @@ export function sourcesOf(context: MethodContext, exprs: readonly GoExpr[]): { n
           if (assignment.range !== undefined) visit(assignment.range);
         }
         return;
-      }
-      case 'selector': {
-        const field = receiverField(context, expr);
-        if (field !== undefined) fields.add(field);
-        else visit(expr.operand);
+      case 'selector':
+        visit(expr.operand);
         return;
-      }
       case 'call':
         visit(expr.callee);
         expr.args.forEach(visit);
@@ -309,6 +302,22 @@ export function sourcesOf(context: MethodContext, exprs: readonly GoExpr[]): { n
     }
   };
   exprs.forEach(visit);
+}
+
+/**
+ * The names and receiver fields an argument is built from: `handlerFunc` from
+ * `wrap(r.afterRouting, r.curMiddlewares, h)` reaches `h`, `afterRouting` and
+ * `curMiddlewares`.
+ */
+export function sourcesOf(context: MethodContext, exprs: readonly GoExpr[]): { names: ReadonlySet<string>; fields: ReadonlySet<string> } {
+  const names = new Set<string>();
+  const fields = new Set<string>();
+  visitSources(context, exprs, (expr) => {
+    if (expr.kind === 'ident') names.add(expr.name);
+    const field = receiverField(context, expr);
+    if (field !== undefined) fields.add(field);
+    return field === undefined;
+  });
   return { names, fields };
 }
 

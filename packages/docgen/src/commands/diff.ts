@@ -1,10 +1,11 @@
 import { loadConfig } from '../config/load.js';
-import { snapshotAtRevision, snapshotFromFile } from '../drift/compare.js';
+import { behaviourSince, evidenceAtRevision, snapshotAtRevision, snapshotFromFile } from '../drift/compare.js';
 import { diffSnapshots, parseFailOn } from '../drift/diff.js';
 import type { ChangeImpact } from '../drift/diff.js';
 import { renderSemanticChanges } from '../drift/report.js';
 import { buildSnapshot } from '../drift/snapshot.js';
 import type { Snapshot } from '../drift/snapshot.js';
+import type { EvidenceComparison } from '../logic/record.js';
 import { runExtraction } from '../pipeline.js';
 import { projectRenderResults } from '../render/projection.js';
 import { DocgenError } from '../util/errors.js';
@@ -42,7 +43,7 @@ export async function runDiffCommand(options: DiffCommandOptions): Promise<void>
     throw new DocgenError({
       code: 'diff-fail-on-invalid',
       message: `Unknown --fail-on value(s): ${(error as Error).message}.`,
-      remedy: 'Use a comma list of breaking, security, additive, info, or any / none.',
+      remedy: 'Use a comma list of breaking, security, behaviour, additive, info, or any / none.',
     });
   }
   if (options.to !== undefined && options.from === undefined) {
@@ -65,14 +66,16 @@ export async function runDiffCommand(options: DiffCommandOptions): Promise<void>
   const beforeLabel = options.from ?? base;
 
   let after: Snapshot;
+  let behaviour: EvidenceComparison | undefined;
   if (options.to !== undefined) after = await snapshotFromFile(options.to);
   else if (config !== undefined) {
     const run = await runExtraction({ config, logger: options.logger });
     after = buildSnapshot(projectRenderResults(run.graph, run.results));
+    if (options.from === undefined) behaviour = await behaviourSince(run, await evidenceAtRevision(config.root, base, toPosix(config.outDir)));
   } else throw new Error('internal: no comparison source');
   const afterLabel = options.to ?? 'working tree';
 
-  const comparison = diffSnapshots(before, after);
+  const comparison = diffSnapshots(before, after, behaviour);
   const blocking = comparison.changes.filter((change) => failOn.includes(change.impact));
 
   if (options.json === true) {

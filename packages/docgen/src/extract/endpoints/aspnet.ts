@@ -7,6 +7,7 @@ import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { CSHARP_TREE_IGNORE_GLOBS } from '../csharp-tree.js';
 import { isAuthorizationLabel, readAuthorization } from './aspnet-auth.js';
+import { expandCustomAttributes } from './aspnet-custom-attributes.js';
 import { analyseControllers } from './aspnet-controllers.js';
 import { analyseMinimalApis } from './aspnet-minimal.js';
 import { buildModel } from './aspnet-model.js';
@@ -66,7 +67,7 @@ export function analyseAspNetSources(files: ReadonlyMap<string, string>): AspNet
   const sources = sorted.filter(([file]) => file.endsWith('.cs'));
   const relevant = sources.filter(([, contents]) => RELEVANT.test(contents));
   if (relevant.length === 0) return EMPTY;
-  const parsed = withMappedClasses(relevant.map(([file, contents]) => readCsFile(file, contents)), sources);
+  const parsed = expandCustomAttributes(withBaseControllers(withMappedClasses(relevant.map(([file, contents]) => readCsFile(file, contents)), sources), sources), sources);
   const protos: ProtoFile[] = sorted.filter(([file]) => file.endsWith('.proto')).map(([file, text]) => ({ file, text }));
   const projects = sorted.filter(([file]) => file.endsWith('.csproj')).map(([file]) => path.posix.dirname(file)).map((dir) => (dir === '.' ? '' : dir));
 
@@ -130,6 +131,32 @@ function withMappedClasses(parsed: readonly CsFile[], sources: readonly (readonl
       done.add(file.file);
       files.push(file);
       for (const type of file.types) for (const base of type.bases) needed.add(base.simple);
+    }
+  }
+  return files.sort((a, b) => compareStrings(a.file, b.file));
+}
+
+/**
+ * A controller's base class need not match the pre-filter either
+ * (`abstract class OrderControllerBase<T> : RestController<T>`): the bases of
+ * every controller are parsed on demand, so their routes and actions are read.
+ */
+function withBaseControllers(parsed: readonly CsFile[], sources: readonly (readonly [string, string])[]): CsFile[] {
+  const files = [...parsed];
+  const done = new Set(files.map((file) => file.file));
+  const declared = new Set(files.flatMap((file) => file.types.map((type) => type.name)));
+  let fresh: readonly CsFile[] = files;
+  for (let round = 0; round < 6; round += 1) {
+    const names = [...new Set(fresh.flatMap((file) => file.types).flatMap((type) => type.bases.map((base) => base.simple)))]
+      .filter((name) => /Controller\w*$/.test(name) && /^[A-Za-z_]\w*$/.test(name) && !declared.has(name)).sort(compareStrings);
+    if (names.length === 0) break;
+    const declares = new RegExp(`\\bclass\\s+(?:${names.join('|')})\\b`);
+    fresh = sources.filter(([file, contents]) => !done.has(file) && declares.test(contents)).map(([file, contents]) => readCsFile(file, contents));
+    if (fresh.length === 0) break;
+    for (const file of fresh) {
+      done.add(file.file);
+      files.push(file);
+      for (const type of file.types) declared.add(type.name);
     }
   }
   return files.sort((a, b) => compareStrings(a.file, b.file));

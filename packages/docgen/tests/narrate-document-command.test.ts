@@ -298,7 +298,11 @@ describe('docgen document', () => {
     await runDocumentCommand({ cwd: root, pages: ['security'], logger: quiet });
     expect(await drift(root)).toEqual([]);
 
-    await fs.appendFile(path.join(root, 'src/auth.ts'), '// loosened' + String.fromCharCode(10), 'utf8');
+    // A comment changes nothing the description could be about.
+    await fs.appendFile(path.join(root, 'src/auth.ts'), '// loosened\n');
+    expect(await drift(root)).toEqual([]);
+
+    await fs.appendFile(path.join(root, 'src/auth.ts'), 'export const loosened = true;\n');
     expect(await drift(root)).toEqual(expect.arrayContaining(['changed docs/generated/guide/security.md']));
 
     const config = await loadConfig({ root });

@@ -846,6 +846,28 @@ describe('access claims are checked in both directions', () => {
     expect(check('Only administrators can call it.', guarded).kept).toHaveLength(1);
   });
 
+  it.each(["It does not check the order's current status.", 'It does not check for an existing id, so the earlier order is replaced.'])(
+    'reads "%s" as a rule about data, not about access',
+    (text) => {
+      const result = check(text, guarded);
+      expect(result.kept).toHaveLength(1);
+      expect(result.questions).toEqual([]);
+    },
+  );
+
+  it.each(['It does not check who is calling.', 'It does not check the caller at all.', 'It does not check the token.'])(
+    'still questions "%s" on a guarded route',
+    (text) => { expect(check(text, guarded).kept).toEqual([]); },
+  );
+
+  it.each(['Without a token it answers 401.', 'Requests without a valid token are rejected.', 'It returns 403 to a caller without credentials.', 'It answers 401 when the request has no authorization header.'])(
+    'reads "%s" as a restriction, not as open access',
+    (text) => {
+      expect(check(text, guarded).kept).toHaveLength(1);
+      expect(check(text, { method: 'GET', path: '/health' }).kept).toHaveLength(0);
+    },
+  );
+
   it.each(['Every endpoint requires a valid JWT.', 'All routes are protected by authentication middleware.'])(
     'questions the universal claim "%s" when some routes declare no guard',
     (text) => {

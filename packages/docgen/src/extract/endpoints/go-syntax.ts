@@ -336,6 +336,34 @@ function block(node: SyntaxNode): GoStmt[] {
   return out;
 }
 
+/** A loop over a longer literal list is read once, like any other loop. */
+const MAX_UNROLLED = 16;
+
+/**
+ * `for _, g := range []*echo.Group{e.Group("/a"), e.Group("/b")} { register(g) }`:
+ * the elements are written in the loop itself, so its body is read once for
+ * each. Only where the body uses the element; otherwise once says it all.
+ */
+function unrolled(node: SyntaxNode, out: GoStmt[]): boolean {
+  const clause = namedChildren(node).find((child) => child.type === 'range_clause');
+  const body = namedChildren(node).find((child) => child.type === 'block');
+  const left = clause === undefined ? undefined : field(clause, 'left');
+  const right = clause === undefined ? undefined : field(clause, 'right');
+  if (body === undefined || left === undefined || right?.type !== 'composite_literal') return false;
+  const targets = listOf(left);
+  const element = targets[1];
+  if (targets.length !== 2 || element?.kind !== 'ident' || element.name === '_') return false;
+  const list = expression(right);
+  if (list.kind !== 'composite' || !list.type.startsWith('[]')) return false;
+  if (list.elements.length === 0 || list.elements.length > MAX_UNROLLED || list.elements.some((item) => item.key !== undefined)) return false;
+  if (!new RegExp(`\\b${element.name}\\b`).test(body.text)) return false;
+  for (const { value } of list.elements) {
+    out.push({ kind: 'assign', targets: [element], values: [value], operator: ':=', line: lineOf(node) });
+    statement(body, out);
+  }
+  return true;
+}
+
 function statement(node: SyntaxNode, out: GoStmt[]): void {
   switch (node.type) {
     case 'statement_list':
@@ -364,8 +392,10 @@ function statement(node: SyntaxNode, out: GoStmt[]): void {
       });
       return;
     }
+    // `const base = "/api/agent"` inside a function is a local like any other.
+    case 'const_declaration':
     case 'var_declaration':
-      for (const spec of specsOf(node, 'var_spec')) {
+      for (const spec of specsOf(node, node.type === 'const_declaration' ? 'const_spec' : 'var_spec')) {
         const typeNode = field(spec, 'type');
         out.push({
           kind: 'var',
@@ -386,6 +416,7 @@ function statement(node: SyntaxNode, out: GoStmt[]): void {
       optionalStatement(field(node, 'alternative'), out);
       return;
     case 'for_statement':
+      if (unrolled(node, out)) return;
       for (const child of namedChildren(node)) {
         if (child.type === 'for_clause') {
           optionalStatement(field(child, 'initializer'), out);
@@ -477,8 +508,22 @@ function shortText(node: SyntaxNode): string {
   return text.length <= MAX_TEXT ? text : `${text.slice(0, MAX_TEXT)}…`;
 }
 
+/** Expressions nested deeper than this are kept as text: generated code joins thousands of strings with `+`. */
+const MAX_NESTING = 200;
+let nesting = 0;
+
 /** Convert one expression node. */
 export function expression(node: SyntaxNode): GoExpr {
+  if (nesting >= MAX_NESTING) return { line: lineOf(node), column: columnOf(node), kind: 'other', text: shortText(node), parts: [] };
+  nesting += 1;
+  try {
+    return convertExpression(node);
+  } finally {
+    nesting -= 1;
+  }
+}
+
+function convertExpression(node: SyntaxNode): GoExpr {
   const pos = { line: lineOf(node), column: columnOf(node) };
   switch (node.type) {
     case 'identifier':

@@ -1,8 +1,11 @@
 import { compareStrings } from '../util/sort.js';
 import { compareShapes } from './shape-diff.js';
+import type { EvidenceComparison, LogicEdit } from '../logic/record.js';
 import type {
+  AccessFacts,
   ColumnFacts,
   ConfigFacts,
+  DependencyFacts,
   EndpointFacts,
   JobFacts,
   RouteFacts,
@@ -16,6 +19,8 @@ import type {
  *   breaking  an existing caller or deployment can stop working
  *             (endpoint or column removed, parameter or type changed)
  *   security  access control became weaker (a guard was removed)
+ *   behaviour the logic behind an endpoint or job changed; whether that matters is
+ *             for a reviewer, because the tool only knows that the code differs
  *   additive  something new exists; nothing existing changed
  *   info      worth knowing, not a contract change (file moved, default changed,
  *             extraction coverage changed)
@@ -24,10 +29,10 @@ import type {
  * a guard renamed from `auth` to `requireAuth` is reported as one removed and
  * one added, because the extractor cannot prove the two are equivalent.
  */
-export type ChangeImpact = 'breaking' | 'security' | 'additive' | 'info';
-export const CHANGE_IMPACTS: readonly ChangeImpact[] = ['breaking', 'security', 'additive', 'info'];
+export type ChangeImpact = 'breaking' | 'security' | 'behaviour' | 'additive' | 'info';
+export const CHANGE_IMPACTS: readonly ChangeImpact[] = ['breaking', 'security', 'behaviour', 'additive', 'info'];
 
-export type ChangeCategory = 'endpoint' | 'shape' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage';
+export type ChangeCategory = 'endpoint' | 'shape' | 'route' | 'table' | 'column' | 'config' | 'job' | 'package' | 'coverage' | 'behaviour';
 
 export interface SemanticChange {
   readonly category: ChangeCategory;
@@ -47,6 +52,9 @@ export interface SemanticChange {
    * another shape, sorted. A change is reported once per shape, not per endpoint.
    */
   readonly endpoints?: readonly string[];
+  /** Behaviour changes only: the file the changed code is in, and what differs in its text. */
+  readonly evidence?: string;
+  readonly edits?: readonly LogicEdit[];
 }
 
 export interface SnapshotComparison {
@@ -60,7 +68,7 @@ export interface SnapshotComparison {
 }
 
 /** Compare two snapshots. Pure and deterministic. */
-export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotComparison {
+export function diffSnapshots(before: Snapshot, after: Snapshot, behaviour?: EvidenceComparison): SnapshotComparison {
   const changes: SemanticChange[] = [];
   const incomparable: string[] = [];
 
@@ -128,15 +136,42 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): SnapshotCompar
       { field: 'unresolved', before: String(was), after: String(now) });
   }
 
+  // A guard edited on a route's own registration line is already reported as a
+  // guard change; the same line as behaviour would say it twice.
+  const guarded = new Set(changes.filter((change) => change.category === 'endpoint' && change.field === 'guards').map((change) => change.subject));
+  for (const change of behaviour?.changes ?? []) {
+    if (change.registration && change.entries.every((entry) => guarded.has(entry))) continue;
+    changes.push(behaviourChange(change));
+  }
+
   const sorted = changes.sort((x, y) =>
     CHANGE_IMPACTS.indexOf(x.impact) - CHANGE_IMPACTS.indexOf(y.impact) ||
     compareStrings(x.category, y.category) ||
     compareStrings(x.subject, y.subject) ||
     compareStrings(x.field ?? '', y.field ?? '') ||
     compareStrings(x.change, y.change));
-  const counts: Record<ChangeImpact, number> = { breaking: 0, security: 0, additive: 0, info: 0 };
+  const counts: Record<ChangeImpact, number> = { breaking: 0, security: 0, behaviour: 0, additive: 0, info: 0 };
   for (const change of sorted) counts[change.impact] += 1;
   return { changes: sorted, incomparable: incomparable.sort(compareStrings), counts };
+}
+
+function behaviourChange(change: EvidenceComparison['changes'][number]): SemanticChange {
+  const { entries } = change;
+  const reach = entries.length === 0 ? '' : ` Used by ${entries.slice(0, 3).join(', ')}${entries.length > 3 ? ` and ${entries.length - 3} more` : ''}.`;
+  const { edits } = change;
+  const what = edits.slice(0, 3).map((edit) => edit.message).join('; ') + (edits.length > 3 ? `; and ${edits.length - 3} more difference(s)` : '');
+  return {
+    category: 'behaviour',
+    change: 'changed',
+    subject: change.symbol,
+    impact: 'behaviour',
+    message: `Behavioural evidence changed in ${change.symbol} (${change.file}). ${what}.${reach} Review required.`,
+    evidence: change.file,
+    endpoints: entries,
+    edits,
+    ...(edits.length === 1 && edits[0]?.before !== undefined ? { before: edits[0].before } : {}),
+    ...(edits.length === 1 && edits[0]?.after !== undefined ? { after: edits[0].after } : {}),
+  };
 }
 
 function keyedDiff<T>(
@@ -178,14 +213,49 @@ function compareGuards(
   subject: string,
   before: readonly string[],
   after: readonly string[],
+  access: { readonly before?: AccessFacts | undefined; readonly after?: AccessFacts | undefined } = {},
 ): void {
   const now = new Set(after);
   const was = new Set(before);
-  const removed = before.filter((guard) => !now.has(guard));
-  const added = after.filter((guard) => !was.has(guard));
+  let removed = before.filter((guard) => !now.has(guard));
+  let added = after.filter((guard) => !was.has(guard));
+  if (access.before === undefined && access.after !== undefined) {
+    // The baseline is from a docgen that listed every `dependencies=[...]` entry
+    // as a guard and did not read handler parameters. What it could not tell
+    // apart is a difference in reading, not a change in the code.
+    const read = access.after.dependencies ?? [];
+    const notGuards = removed.filter((guard) => read.some((item) => item.name === guard && (item.kind === 'ordinary' || item.optional === true)));
+    // `require_role` is now `require_role("admin")`: the same guard, told apart by its arguments.
+    const renamed = removed.filter((guard) => added.some((name) => name.startsWith(`${guard}(`)));
+    const newlyRead = added.filter((guard) => !renamed.some((name) => guard.startsWith(`${name}(`)) && read.some((item) => item.name === guard && item.via === undefined));
+    const relabelled = added.filter((name) => renamed.some((guard) => name.startsWith(`${guard}(`)));
+    removed = removed.filter((guard) => !notGuards.includes(guard) && !renamed.includes(guard));
+    added = added.filter((guard) => !newlyRead.includes(guard) && !relabelled.includes(guard));
+    if (renamed.length > 0) {
+      push(out, category, 'changed', subject, 'info',
+        `${subject} lists ${quoted(renamed)} with its arguments: ${quoted(relabelled)}.`,
+        { field: 'guards', before: list(before), after: list(after) });
+    }
+    if (notGuards.length > 0) {
+      push(out, category, 'changed', subject, 'info',
+        `${subject} still runs ${quoted(notGuards)}, no longer listed as a guard because its code does not turn callers away.`,
+        { field: 'guards', before: list(before), after: list(after) });
+    }
+    if (newlyRead.length > 0) {
+      push(out, category, 'changed', subject, 'info',
+        `${subject} runs ${quoted(newlyRead)}. The baseline was written by a docgen version that did not read handler parameters, so this may not be new.`,
+        { field: 'guards', before: list(before), after: list(after) });
+    }
+  }
   if (removed.length > 0) {
+    const still = removed.filter((guard) => access.after?.dependencies?.some((item) => item.name === guard));
+    const left = after.length > 0 ? ''
+      : access.after?.status === 'unresolved' ? ' and its authentication status is now unresolved'
+      : ' and now has no guard or middleware';
     push(out, category, 'changed', subject, 'security',
-      `${subject} lost ${removed.map((guard) => `\`${guard}\``).join(', ')}${after.length === 0 ? ' and now has no guard or middleware' : ''}.`,
+      still.length === removed.length
+        ? `${subject} still runs ${quoted(removed)}, but the code no longer shows that it turns callers away${left}.`
+        : `${subject} lost ${quoted(removed)}${left}.`,
       { field: 'guards', before: list(before), after: list(after) });
   }
   if (added.length > 0) {
@@ -194,9 +264,52 @@ function compareGuards(
       `${subject} now also runs ${added.map((guard) => `\`${guard}\``).join(', ')}.`,
       { field: 'guards', before: list(before), after: list(after) });
   }
-  if (removed.length === 0 && added.length === 0 && before.join('\0') !== after.join('\0')) {
+  if (before.length === after.length && before.every((guard) => now.has(guard)) && before.join('\0') !== after.join('\0')) {
     push(out, category, 'changed', subject, 'info', `${subject} runs its middleware in a different order.`,
       { field: 'guards', before: list(before), after: list(after) });
+  }
+}
+
+const quoted = (names: readonly string[]): string => names.map((name) => `\`${name}\``).join(', ');
+
+/** How much a dependency is shown to protect: a role check more than a login, a login more than nothing. */
+function strength(item: DependencyFacts): number {
+  return item.kind === 'authorization' ? 2 : item.kind === 'authentication' && item.optional !== true ? 1 : 0;
+}
+
+/**
+ * What stands behind the guard names. A guard that keeps its name but no longer
+ * checks the role protects less, and so does one whose required scopes shrank.
+ */
+function compareAccess(out: SemanticChange[], subject: string, before: EndpointFacts, after: EndpointFacts): void {
+  if (before.access === undefined || after.access === undefined) return;
+  const find = (facts: AccessFacts, name: string): DependencyFacts | undefined => facts.dependencies?.find((item) => item.name === name);
+  const describe = (item: DependencyFacts): string =>
+    `${item.optional === true ? 'optional ' : ''}${item.kind}${item.checks === undefined ? '' : ` (${item.checks.join(', ')})`}${item.scopes === undefined ? '' : ` with scopes ${item.scopes.join(', ')}`}`;
+  const listed = new Set([...before.guards, ...after.guards]);
+  const names = [...new Set([...(before.access.dependencies ?? []), ...(after.access.dependencies ?? [])].map((item) => item.name))].sort(compareStrings);
+  for (const name of names) {
+    const was = find(before.access, name);
+    const now = find(after.access, name);
+    if (was !== undefined && now !== undefined) {
+      const detail = { field: 'access', before: describe(was), after: describe(now) };
+      if (detail.before === detail.after) continue;
+      // Losing or gaining the guard itself is already reported from the guard lists.
+      if (before.guards.includes(name) !== after.guards.includes(name)) continue;
+      const lost = [...(was.checks ?? []).filter((item) => !(now.checks ?? []).includes(item)), ...(was.scopes ?? []).filter((item) => !(now.scopes ?? []).includes(item))];
+      const weaker = strength(now) < strength(was) || (strength(now) === strength(was) && lost.length > 0);
+      push(out, 'endpoint', 'changed', subject, weaker ? 'security' : strength(now) > 0 ? 'breaking' : 'info',
+        `\`${name}\` on ${subject} changed from ${detail.before} to ${detail.after}.`, detail);
+      continue;
+    }
+    if (listed.has(name)) continue;
+    // Not listed as a guard on either side: unresolved, optional, or declared on the handler's class.
+    const item = (was ?? now) as DependencyFacts;
+    if (item.kind === 'ordinary') continue;
+    const guarding = strength(item) > 0;
+    push(out, 'endpoint', 'changed', subject, was === undefined ? (guarding ? 'breaking' : 'info') : item.optional === true ? 'info' : 'security',
+      `${subject} ${was === undefined ? 'now declares' : 'no longer declares'} the dependency \`${name}\` (${describe(item)}).`,
+      { field: 'access', before: was === undefined ? '(none)' : describe(was), after: now === undefined ? '(none)' : describe(now) });
   }
 }
 
@@ -247,7 +360,8 @@ function protobufRequalified(before: string | undefined, after: string | undefin
 }
 
 function compareEndpoint(out: SemanticChange[], key: string, before: EndpointFacts, after: EndpointFacts): void {
-  compareGuards(out, 'endpoint', key, before.guards, after.guards);
+  compareGuards(out, 'endpoint', key, before.guards, after.guards, { before: before.access, after: after.access });
+  compareAccess(out, key, before, after);
   compareProtocol(out, key, before, after);
   if (before.params.join('\0') !== after.params.join('\0')) {
     push(out, 'endpoint', 'changed', key, 'breaking', `${key} path parameters changed from ${list(before.params)} to ${list(after.params)}.`,

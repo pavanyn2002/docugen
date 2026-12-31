@@ -6,7 +6,8 @@ import { compareStrings } from '../util/sort.js';
 import { toPosix } from '../util/paths.js';
 import type { ResolvedConfig } from '../config/schema.js';
 import type { Logger } from '../util/logger.js';
-import { computeExpectedFiles, findDrift } from './expected.js';
+import { computeExpected, findDrift } from './expected.js';
+import type { DescriptionFreshness } from './expected.js';
 import { loadFeatureRecords } from '../features/store.js';
 import { writeFileAtomically } from '../util/atomic.js';
 import { assertGeneratedTargets } from '../util/generated.js';
@@ -15,6 +16,8 @@ export interface SyncReport {
   readonly written: readonly string[];
   readonly deleted: readonly string[];
   readonly unchanged: number;
+  /** Stored descriptions whose code changed. Marked on their pages, never rewritten here. */
+  readonly freshness: DescriptionFreshness;
 }
 
 /**
@@ -45,7 +48,7 @@ export async function syncGenerated(args: {
     cache: args.cache !== true ? 'off' : args.dryRun === true ? 'read' : 'read-write',
     includeSymbols: (await loadFeatureRecords(config.root)).length > 0,
   });
-  const expected = await computeExpectedFiles(run);
+  const { files: expected, freshness } = await computeExpected(run);
   const drift = await findDrift(config.root, outDir, expected);
 
   const toWrite = expected.filter((file) =>
@@ -70,5 +73,6 @@ export async function syncGenerated(args: {
     written: toWrite.map((file) => file.path).sort(compareStrings),
     deleted: [...toDelete].sort(compareStrings),
     unchanged: expected.length - toWrite.length,
+    freshness,
   };
 }

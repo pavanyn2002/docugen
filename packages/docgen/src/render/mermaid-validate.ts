@@ -55,9 +55,9 @@ export function validateMermaid(source: string): readonly MermaidProblem[] {
   // if identical `}` lines are ever deduplicated away.
   let depth = 0;
   for (const { text, line } of meaningful.slice(1)) {
-    // ER cardinality tokens contain braces (`}o--||`, `}o--o{`) and are not
+    // ER cardinality tokens contain braces (`}o--||`, `}o..o{`) and are not
     // block delimiters. Quoted labels can contain them too.
-    if (/--/.test(text)) continue;
+    if (/--|[|o]\.\.[|o]/.test(text)) continue;
     const withoutLabels = text.replace(/"[^"]*"/g, '""');
 
     for (const character of withoutLabels) {

@@ -1,6 +1,6 @@
 # Known limitations
 
-These limits hold at 2.0.0. Limits of an individual framework reader (for
+These limits hold at 2.1 (unreleased). Limits of an individual framework reader (for
 example, which Spring or Rails constructs become gaps) are listed in
 [supported-stacks.md § Known limits of the readers](../supported-stacks.md#known-limits-of-the-readers)
 and are not repeated here. This page covers limits that cut across readers.
@@ -41,7 +41,12 @@ worse than a reported one.
 | **FastAPI routes registered on an app passed in as a function parameter** (polar's `app.add_api_route("/openapi.json", ...)` inside a setup function) are not documented. | Partly: an `include_router` of a parameter is a gap; a route on one is not. |
 | **Laravel without an `artisan` file**: routes are read only from an application root (where `artisan` is). A package that ships routes, or an unusual application layout, is not read. | Yes: a `laravel-app-root-not-found` gap names the route file. |
 | **Configuration is names only.** Values from `.env` files are never read. Defaults are recorded only when they are literal fallbacks in code and the name is not secret-shaped. | Not applicable. |
-| **The module graph covers JavaScript and TypeScript only.** | Yes: `modules.mmd` is empty for other languages. |
+| **The module graph covers JavaScript, TypeScript, Python, Java, Kotlin, Go and .NET.** Vue, Svelte, Astro, Ruby and PHP files are not read as importers. .NET is read at project level, from project references. A Java wildcard import is drawn to the classes of that package whose names the file uses (klaw: 355 edges); those edges were not part of the comparison with independent truth. | Partly: `modules.md` says which languages were read. |
+| **Relationships: some facts are shown less precisely than the diagram.** The column table of `schema.md` says `Nullable: yes` for a key behind a `Mapped` alias. Options on Rails associations (`optional:`, `class_name:`) are not read; Rails relations come from the schema file. Tables with the same name in different services share a node in `erd.mmd`. | Yes for the alias (`sqlalchemy-nullability-through-wrapper`) and for sources that disagree (`schema-relation-*-conflict`, `schema-relation-ambiguous`). |
+| **Who may call an endpoint is stated for FastAPI only.** For other stacks the guards are listed and no conclusion is drawn. `none-found` means that no guard was found in what the reader reads. It does not mean the endpoint is public: middleware, a check inside the handler or a proxy may still refuse. | Yes: `api.md` says what was not looked at. |
+| **Go wrappers that dispatch by hand** are followed only for patterns written at the call. A loop over a table, a pattern in a package variable, a method-only group and a compile step docgen does not recognise are not. | Yes: `go-route-group-unresolved`. |
+| **Flask-AppBuilder is not read.** Superset's API is therefore missing. | Yes: `flask-appbuilder-not-extracted`. |
+| **Scripts over 5 MB are not read.** They are compiler or bundler output. | Yes: `source-file-too-large`. |
 
 ## Drift detection
 
@@ -54,6 +59,17 @@ worse than a reported one.
 | Shape fields are compared only when both snapshots read them. A snapshot from before 2.0 has none, so the first diff after upgrading shows no field changes. When either side's fields were not all read, a change that would be `breaking` is reported as `info`. A removed request field is `info`: docgen does not read whether the server rejects unknown fields. One type used as both a request and a response is recorded once, with a field optional if it may be absent either way, so tightening only one direction can go unreported. | Yes: the message says why it is not `breaking`. |
 | Consumers outside the repository (other services calling a removed endpoint) are not known. | No. |
 | Classifications such as `breaking` are rules over the extracted facts (see `src/drift/diff.ts`), not proof of client impact. | Not applicable. |
+
+## Changed logic and descriptions
+
+| Limit | Reported? |
+|---|---|
+| **An equivalent rewrite is reported as a change.** Inverting a condition and swapping its branches changes the digest. In the mutation suites 4 of 24 harmless rewrites were reported; none of 50 real changes was missed. Those cases were written for docgen, on four small applications. | The report says "review required", never "broken". |
+| **Calls that cannot be followed are not watched**: dynamic dispatch, reflection, a container bound at run time, anything more than three calls from a handler. | Partly: an entry whose handler cannot be read is counted in `extractionCoverage`. |
+| **Screens and page routes are not covered**, only endpoints and jobs. | No. |
+| **A rotated hard-coded secret is not reported**, because values that look like credentials are masked before they are compared. | No, by design. |
+| **`rules.md` states what the code decides, not why**, and only for conditions it can put into words; others are shown as code. | Yes, on the page. |
+| **The check of a statement against its code covers what code states exactly.** A sentence without a number, status, name or condition is not tested by it. See [How written descriptions are verified](../ai-verification.md). | No. |
 
 ## Security
 
@@ -68,6 +84,7 @@ worse than a reported one.
 
 | Limit | Reported? |
 |---|---|
+| **Reading handler code costs time.** A first run, or a run after an edit, takes 1.5 to 2.5 times as long as 2.0.0, and peak memory is higher (see BENCHMARKS.md). A run with nothing changed is close to 2.0.0. Any edit to a file that handlers reach reads all handlers again. `evidence.enabled: false` turns it off. | No. |
 | The whole repository is held in memory during a run. On getsentry/sentry (about 23,000 files), `extract` completes within a 1 GB heap and runs out under 640 MB, as 1.x did; `index --no-symbols` completes within 3 GB both fresh and incremental (see BENCHMARKS.md). A run keeps file text it has read in memory, up to 192 M characters or a sixteenth of the heap limit, whichever is smaller. Larger repositories may need `NODE_OPTIONS=--max-old-space-size=…`. | Progress is shown per phase and extractor on a terminal. Memory is not reported. |
 | `extract`, `check` and `sync` walk the tree once per run and reuse an extractor's previous result when nothing it read changed (`.docgen/cache/extract/`, `--no-cache` to turn off). Any file added, deleted or renamed in the scanned tree recomputes every extractor, and an extractor that scans every source file of a language is recomputed by any edit to one. When most extractors rerun, recording their inputs can cost more than the reuse saves (a sentry `urls.py` edit: 74.7 s against 68.7 s uncached). | Per extractor with `--verbose`: reused, or the reason it was recomputed. |
 | On a repository whose `.gitignore` has `!` negations, configuration loading walks the tree separately (2 to 3 s on large repositories), and adding or removing an ignored file recomputes every extractor. | No. |

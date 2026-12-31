@@ -1,6 +1,6 @@
-import type { SchemaRelation } from '../../types/entries.js';
 import { snakeCase } from './jpa-scan.js';
 import type { JpaColumn, JpaEmbedded, JpaImplicitJoin, JpaJoinTable, JpaType } from './jpa-scan.js';
+import type { KeyedRelation } from './types.js';
 
 /**
  * What a JPA class contributes once the classes around it are known: the
@@ -12,7 +12,7 @@ export type JpaIndex = ReadonlyMap<string, JpaType>;
 
 export interface Resolved {
   readonly fields: readonly JpaColumn[];
-  readonly relations: readonly SchemaRelation[];
+  readonly relations: readonly KeyedRelation[];
   readonly embedded: readonly JpaEmbedded[];
   readonly elementCollections: readonly string[];
   readonly joinTables: readonly JpaJoinTable[];
@@ -94,7 +94,7 @@ export function hierarchyRoot(parent: JpaType, byName: JpaIndex): { readonly roo
 
 export interface Expanded {
   readonly fields: readonly JpaColumn[];
-  readonly relations: readonly SchemaRelation[];
+  readonly relations: readonly KeyedRelation[];
   /** Embedded values whose class is not an @Embeddable in this repository. */
   readonly unexpanded: readonly string[];
 }
@@ -106,7 +106,7 @@ export interface Expanded {
  */
 export function expandEmbedded(embedded: readonly JpaEmbedded[], byName: JpaIndex, depth = 0): Expanded {
   const fields: JpaColumn[] = [];
-  const relations: SchemaRelation[] = [];
+  const relations: KeyedRelation[] = [];
   const unexpanded: string[] = [];
   for (const value of embedded) {
     const embeddable = byName.get(value.type);

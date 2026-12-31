@@ -380,6 +380,7 @@ export async function extractFlaskEndpoints(args: {
   if (files.length === 0) return EMPTY;
 
   const fileSet = new Set(files);
+  const builder: Gap[] = [];
   const analyses = new Map<string, FlaskFileAnalysis>();
   for (const relative of files) {
     let contents: string;
@@ -388,6 +389,7 @@ export async function extractFlaskEndpoints(args: {
     } catch {
       continue;
     }
+    builder.push(...appBuilderGap(relative, contents));
     // A routes module may import nothing from flask but its blueprint, so the
     // flask import cannot be the filter; a decorator or a registration is.
     if (!/flask|register_blueprint|^[ \t]*@\w+\.\w+[ \t]*\(/m.test(contents)) continue;
@@ -397,7 +399,7 @@ export async function extractFlaskEndpoints(args: {
   const declaresOwner = [...analyses.values()].some(
     (analysis) => analysis.importsFlask && analysis.owners.size > 0,
   );
-  if (!declaresOwner) return EMPTY;
+  if (!declaresOwner) return builder.length === 0 ? EMPTY : { found: true, entries: [], gaps: builder };
 
   /** Follow a name such as `bp`, `api_bp` or `users.bp` to the owner it names. */
   const resolveOwner = (analysis: FlaskFileAnalysis, name: string): OwnerRef | undefined => {
@@ -430,7 +432,7 @@ export async function extractFlaskEndpoints(args: {
   const ownerOf = (ref: OwnerRef): FlaskOwner =>
     analyses.get(ref.file)?.owners.get(ref.variable) as FlaskOwner;
 
-  const gaps: Gap[] = [];
+  const gaps: Gap[] = [...builder];
 
   /** Where each blueprint is registered: its parent, and the prefix given there. */
   const registeredAt = new Map<
@@ -687,6 +689,27 @@ export async function extractFlaskEndpoints(args: {
         (a.source?.line ?? 0) - (b.source?.line ?? 0),
     ),
   };
+}
+
+/**
+ * Flask-AppBuilder classes serve routes of their own: `@expose` methods, plus
+ * the ones `ModelRestApi` generates. They are not read, so each file that has
+ * them says so; without this the page would look complete with none of them.
+ */
+function appBuilderGap(file: string, contents: string): readonly Gap[] {
+  if (!/^[ \t]*(?:from|import)[ \t]+flask_appbuilder\b/m.test(contents)) return [];
+  const source = stripPythonComments(contents);
+  const exposed = [...source.matchAll(/^[ \t]+@expose[ \t]*\(/gm)];
+  const first = exposed[0];
+  if (first === undefined) return [];
+  return [{
+    extractor: 'endpoints',
+    kind: 'flask-appbuilder-not-extracted',
+    message:
+      `${exposed.length} route(s) are declared with Flask-AppBuilder's @expose here. docgen does not read Flask-AppBuilder, ` +
+      'so neither they nor the routes it generates for the same classes are documented.',
+    source: { file, line: lineOf(source, first.index + (first[0].length - first[0].trimStart().length)) },
+  }];
 }
 
 /**

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { RunResult } from '../pipeline.js';
 import type {
@@ -16,7 +17,9 @@ import { renderReadme } from './pages/readme.js';
 import { renderRoutesPage } from './pages/routes.js';
 import { renderSchemaPage } from './pages/schema.js';
 import { renderTechStackPage, TECH_STACK_FILE } from './pages/tech-stack.js';
-import { renderErd, renderIntegrations, renderModules, renderSitemap } from './diagrams.js';
+import { renderModulesPage, MODULES_PAGE } from './pages/modules.js';
+import { renderErd, renderIntegrations, renderSitemap } from './diagrams.js';
+import { buildModuleGraphView } from './module-graph.js';
 import { chunkSurfaces } from '../surface/chunk.js';
 import { REQUIREMENTS_DIR } from '../config/paths.js';
 import { compareStrings } from '../util/sort.js';
@@ -28,6 +31,8 @@ import { projectRenderResults } from './projection.js';
 import { scopePageFingerprints } from './markdown.js';
 import { assertGeneratedPath, assertGeneratedTargets, isGeneratedFile } from '../util/generated.js';
 import { computeWalkthroughFiles } from '../walkthrough/render.js';
+import { evidenceFile } from '../logic/record.js';
+import { rulesPage } from './pages/rules.js';
 import { buildSnapshot, serialiseSnapshot, SNAPSHOT_FILE } from '../drift/snapshot.js';
 
 /** A file to write: repo-relative POSIX path and its full contents. */
@@ -78,8 +83,11 @@ export function renderAll(
     apiBasePaths: run.config.surfaces.apiBasePaths,
   });
 
+  const maxNodes = run.config.diagrams.maxNodes;
+  const modules = buildModuleGraphView(deps, maxNodes);
+
   const files: RenderedFile[] = [
-    { path: `${outDir}/README.md`, contents: renderReadme(projectedRun, findings, lanes) },
+    { path: `${outDir}/README.md`, contents: renderReadme(projectedRun, findings, lanes, modules) },
   ];
 
   // A section whose extractor did not run is omitted rather than written empty:
@@ -134,14 +142,22 @@ export function renderAll(
   // page would change.
   files.push({ path: `${outDir}/${SNAPSHOT_FILE}`, contents: serialiseSnapshot(buildSnapshot(projectedResults)) });
 
-  const maxNodes = run.config.diagrams.maxNodes;
+  // Only a graph too large for one diagram needs a page to explain the grouping.
+  if (deps !== undefined && modules.clustered !== undefined) {
+    files.push({
+      path: `${outDir}/${MODULES_PAGE}`,
+      contents: renderModulesPage({ deps, view: { ...modules, clustered: modules.clustered }, context, outDir }),
+    });
+    for (const detail of modules.details) files.push({ path: `${outDir}/${detail.file}`, contents: detail.contents });
+  }
+
   files.push(
     { path: `${outDir}/diagrams/sitemap.mmd`, contents: renderSitemap(routes, maxNodes) },
     { path: `${outDir}/diagrams/erd.mmd`, contents: renderErd(schema, maxNodes) },
-    { path: `${outDir}/diagrams/modules.mmd`, contents: renderModules(deps, maxNodes) },
+    { path: `${outDir}/diagrams/modules.mmd`, contents: modules.overview },
     {
       path: `${outDir}/diagrams/integrations.mmd`,
-      contents: renderIntegrations({ deps, config, projectName: path.basename(run.config.root) }),
+      contents: renderIntegrations({ deps, config, projectName: projectName(run.config.root) }),
     },
   );
 
@@ -161,10 +177,31 @@ export interface WriteReport {
  * whatever the platform prefers, which would make the same repo produce
  * different bytes on different machines and defeat the whole point.
  */
+/**
+ * The name the project gives itself. Never the name of the directory it is
+ * checked out in: the same commit must give the same pages everywhere.
+ */
+function projectName(root: string): string {
+  try {
+    const { name } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { name?: unknown };
+    if (typeof name === 'string' && name.trim() !== '') return name.trim();
+  } catch { /* no manifest, or not one that can be read */ }
+  try {
+    const module = /^module\s+(\S+)/m.exec(readFileSync(path.join(root, 'go.mod'), 'utf8'))?.[1];
+    if (module !== undefined) return module.split('/').at(-1) as string;
+  } catch { /* not a Go module */ }
+  return 'this project';
+}
+
 export async function writeAll(run: RunResult): Promise<WriteReport> {
   const findings = await computeFindings(run);
   const walkthroughFiles = await computeWalkthroughFiles(run);
+  const outDir = run.config.outDir.split(path.sep).join('/').replace(/\/+$/, '');
+  const evidence = await evidenceFile(run, outDir);
+  const rules = await rulesPage(run, outDir);
   const files = [
+    ...(evidence === undefined ? [] : [evidence]),
+    ...(rules === undefined ? [] : [rules]),
     ...renderAll(run, findings, {
       behaviour: run.graph.nodes.some((node) => node.kind === 'surface') &&
         await hasGeneratedPage(run.config.root, `${run.config.outDir}/behaviour.md`),

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExtractResult, ExtractorId } from '../../types/core.js';
+import type { ExtractResult } from '../../types/core.js';
 import type { ResolvedConfig } from '../../config/schema.js';
 import type { Workspace } from '../../detect/workspaces.js';
 import { ensureDefaultGraphCacheIgnored } from '../../graph/store.js';
@@ -38,8 +38,12 @@ import { InputFingerprints, type InputRecord } from './inputs.js';
  * entry, other schema, a trace that saw an untraceable call, a result JSON
  * cannot reproduce exactly), recomputes. Results are stored only as values
  * JSON gives back identically (encode.ts), so a hit renders the same bytes.
- * Entries hold what `snapshot.json` already holds plus paths, sizes, times
- * and digests; no file contents and no configuration values.
+ * Entries hold what the generated files (`snapshot.json`, `rules.md`, the
+ * behaviour evidence) already hold plus paths, sizes, times and digests; no
+ * whole files and no configuration values.
+ *
+ * `logic` is stored the same way: the evidence and rules read from handlers
+ * (logic/evidence.ts), keyed also by the endpoints and jobs they start from.
  */
 
 export const EXTRACT_CACHE_SCHEMA_VERSION = 1 as const;
@@ -53,7 +57,7 @@ interface StoredGlob {
 
 interface CacheEntry {
   readonly schemaVersion: typeof EXTRACT_CACHE_SCHEMA_VERSION;
-  readonly extractor: ExtractorId;
+  readonly extractor: string;
   readonly key: string;
   readonly universe: string;
   readonly inputs: readonly InputRecord[];
@@ -69,8 +73,8 @@ export type CacheMissReason =
   | 'input-changed'
   | 'glob-changed';
 
-export type CacheLookup =
-  | { readonly hit: true; readonly result: ExtractResult }
+export type CacheLookup<T> =
+  | { readonly hit: true; readonly result: T }
   | { readonly hit: false; readonly reason: CacheMissReason };
 
 export interface ExtractCacheOptions {
@@ -208,17 +212,22 @@ export class ExtractCache {
           );
   }
 
-  private keyFor(extractor: ExtractorId): string | undefined {
-    return this.baseKey === undefined ? undefined : sha256(`${this.baseKey}\u0000${extractor}`);
+  private keyFor(extractor: string, basis: unknown): string | undefined {
+    if (basis === undefined || this.baseKey === undefined) return this.baseKey === undefined ? undefined : sha256(`${this.baseKey}\u0000${extractor}`);
+    const given = encodeFaithfully(basis);
+    return given === undefined ? undefined : sha256(`${this.baseKey}\u0000${extractor}\u0000${given}`);
   }
 
-  private entryFile(extractor: ExtractorId): string {
+  private entryFile(extractor: string): string {
     return path.join(this.dir, `${extractor}.json`);
   }
 
-  /** A stored result whose every recorded input is unchanged, or the reason it cannot be used. */
-  async lookup(extractor: ExtractorId): Promise<CacheLookup> {
-    const key = this.keyFor(extractor);
+  /**
+   * A stored result whose every recorded input is unchanged, or the reason it cannot be used.
+   * `basis` is what the result was made from besides files, such as another extractor's entries.
+   */
+  async lookup<T = ExtractResult>(extractor: string, basis?: unknown): Promise<CacheLookup<T>> {
+    const key = this.keyFor(extractor, basis);
     const universe = this.files.universeFingerprint();
     if (key === undefined || universe === undefined) return { hit: false, reason: 'key' };
     let entry: CacheEntry;
@@ -244,7 +253,7 @@ export class ExtractCache {
       return { hit: false, reason: 'unreadable' };
     }
     try {
-      return { hit: true, result: decodeFaithfully(entry.result) as ExtractResult };
+      return { hit: true, result: decodeFaithfully(entry.result) as T };
     } catch {
       return { hit: false, reason: 'unreadable' };
     }
@@ -257,28 +266,29 @@ export class ExtractCache {
    * stored; a failed write is ignored (the cache is an optimisation, never a
    * reason for a run to fail).
    */
-  async compute(
-    extractor: ExtractorId,
-    run: () => Promise<ExtractResult>,
-  ): Promise<{ readonly result: ExtractResult; readonly stored: string }> {
+  async compute<T>(
+    extractor: string,
+    run: () => Promise<T>,
+    basis?: unknown,
+  ): Promise<{ readonly result: T; readonly stored: string }> {
     const globs: GlobCall[] = [];
     const stopGlobs = this.files.observeGlobs((call) => {
       if (!call.bounded) globs.push(call);
     });
-    let traced: Awaited<ReturnType<typeof traceFs<ExtractResult>>>;
+    let traced: Awaited<ReturnType<typeof traceFs<T>>>;
     try {
       traced = await traceFs(run);
     } finally {
       stopGlobs();
     }
     const result = traced.value;
-    return { result, stored: await this.store(extractor, result, traced.trace, globs) };
+    return { result, stored: await this.store(extractor, basis, result, traced.trace, globs) };
   }
 
-  private async store(extractor: ExtractorId, result: ExtractResult, trace: FsTrace, globs: readonly GlobCall[]): Promise<string> {
+  private async store(extractor: string, basis: unknown, result: unknown, trace: FsTrace, globs: readonly GlobCall[]): Promise<string> {
     if (this.readOnly) return 'not stored: read-only run';
     if (trace.untraceable.length > 0) return `not stored: untraceable ${trace.untraceable[0] ?? ''}`;
-    const key = this.keyFor(extractor);
+    const key = this.keyFor(extractor, basis);
     const universe = this.files.universeFingerprint();
     if (key === undefined || universe === undefined) return 'not stored: no key';
     const inputs: InputRecord[] = [];

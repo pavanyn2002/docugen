@@ -1,9 +1,13 @@
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
+import { DocgenError } from '../util/errors.js';
 import { runExtraction } from '../pipeline.js';
 import { chunkSurfaces } from '../surface/chunk.js';
 import { resolveBackend } from '../agents/registry.js';
 import { assertInferenceAllowed, assertSomethingWasProduced, reportBackends } from './inference-policy.js';
+import { entriesBySurface } from '../infer/freshness.js';
+import { logicOf } from '../logic/evidence.js';
+import { buildPlanContext, endpointFacts } from '../narrate/plan.js';
 import { inferCards } from '../infer/cards.js';
 import { loadCards, saveCards } from '../infer/store.js';
 import { syncGenerated } from '../verify/write.js';
@@ -26,6 +30,8 @@ export interface BootstrapCommandOptions {
   readonly force?: boolean;
   /** Bound a first run so a team can see the output before paying for all of it. */
   readonly limit?: number;
+  /** Only these surfaces, by slug or id, to rewrite one page without paying for the rest. */
+  readonly only?: readonly string[];
   /** Show what would run, and what it would cost, without calling a model. */
   readonly dryRun?: boolean;
   /** Skip the second pass that re-checks every card statement. */
@@ -82,16 +88,27 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     return;
   }
 
+  const selected = options.only === undefined ? surfaceSet.surfaces : surfaceSet.surfaces.filter((surface) => options.only?.includes(surface.slug) === true || options.only?.includes(surface.id) === true);
+  const unknown = (options.only ?? []).filter((name) => !surfaceSet.surfaces.some((surface) => surface.slug === name || surface.id === name));
+  if (unknown.length > 0) {
+    throw new DocgenError({
+      code: 'unknown-surface',
+      message: `No surface is called ${unknown.map((name) => `'${name}'`).join(', ')}.`,
+      remedy: `Known surfaces: ${surfaceSet.surfaces.slice(0, 30).map((surface) => surface.slug).join(', ')}${surfaceSet.surfaces.length > 30 ? ', …' : ''}.`,
+    });
+  }
+
   const previous = await loadCards(config.root);
   const answers = await loadAnswers(config.root);
 
   const targetCount =
     options.limit === undefined
-      ? surfaceSet.surfaces.length
-      : Math.min(options.limit, surfaceSet.surfaces.length);
+      ? selected.length
+      : Math.min(options.limit, selected.length);
 
   options.logger.heading('Surfaces');
   options.logger.info(`  found     ${surfaceSet.surfaces.length}`);
+  if (options.only !== undefined) options.logger.info(`  selected  ${selected.length}`);
   options.logger.info(`  cached    ${previous.size}`);
   options.logger.info(`  answers   ${[...answers.values()].reduce((n, s) => n + s.answers.length, 0)} on record`);
   if (options.limit !== undefined) {
@@ -116,7 +133,7 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
 
   const result = await inferCards({
     root: config.root,
-    surfaces: surfaceSet.surfaces,
+    surfaces: selected,
     bundle,
     graph: run.graph,
     answers,
@@ -133,13 +150,14 @@ export async function runBootstrapCommand(options: BootstrapCommandOptions): Pro
     ...(options.force === undefined ? {} : { force: options.force }),
     ...(options.limit === undefined ? {} : { maxSurfaces: options.limit }),
     verify: options.noVerify !== true,
+    evidence: { logic: await logicOf(run), entries: entriesBySurface(run, surfaceSet.surfaces), endpoints: endpointFacts(buildPlanContext(run)) },
     logger: options.logger,
   });
 
   // A bounded run replaces only its targets. Untargeted live cards survive,
   // while failed targets and deleted surfaces must not be resurrected from disk.
   const liveIds = new Set(surfaceSet.surfaces.map((surface) => surface.id));
-  const targetIds = new Set(surfaceSet.surfaces.slice(0, targetCount).map((surface) => surface.id));
+  const targetIds = new Set(selected.slice(0, targetCount).map((surface) => surface.id));
   const cards = [
     ...[...previous.values()].filter((card) => liveIds.has(card.surfaceId) && !targetIds.has(card.surfaceId)),
     ...result.cards,

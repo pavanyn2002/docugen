@@ -9,6 +9,10 @@ import { diffSnapshots } from './diff.js';
 import type { SnapshotComparison } from './diff.js';
 import { parseSnapshot, SNAPSHOT_FILE, SnapshotFormatError } from './snapshot.js';
 import type { Snapshot } from './snapshot.js';
+import { compareEvidence, EVIDENCE_FILE, EvidenceFormatError, parseRecord } from '../logic/record.js';
+import type { EvidenceComparison, EvidenceRecord } from '../logic/record.js';
+import { logicOf } from '../logic/evidence.js';
+import type { RunResult } from '../pipeline.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -28,8 +32,37 @@ export function expectedSnapshot(outDir: string, expected: readonly RenderedFile
   return parseSnapshot(file.contents);
 }
 
+/** The evidence committed in the working tree, or undefined when there is none that can be read. */
+async function committedEvidence(root: string, outDir: string): Promise<EvidenceRecord | undefined> {
+  const file = `${outDir.replace(/\/+$/, '')}/${EVIDENCE_FILE}`;
+  await assertGeneratedPath(root, file);
+  try {
+    return parseRecord(await fs.readFile(path.join(root, file), 'utf8'));
+  } catch (error) {
+    if (error instanceof EvidenceFormatError || (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/** The evidence committed at a revision; undefined when that revision has none. */
+export async function evidenceAtRevision(root: string, revision: string, outDir: string): Promise<EvidenceRecord | undefined> {
+  try {
+    const { stdout } = await execFileAsync('git', ['show', `${revision}:./${outDir.replace(/\/+$/, '')}/${EVIDENCE_FILE}`], {
+      cwd: root, timeout: 15_000, windowsHide: true, maxBuffer: 256 * 1024 * 1024,
+    });
+    return parseRecord(stdout);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What changed in the logic since the evidence was recorded, or undefined without a baseline. */
+export async function behaviourSince(run: RunResult, before: EvidenceRecord | undefined): Promise<EvidenceComparison | undefined> {
+  return before === undefined || !run.config.evidence.enabled ? undefined : compareEvidence(before, (await logicOf(run)).evidence);
+}
+
 /** Compare the snapshot committed in the working tree with the current one. */
-export async function semanticDrift(root: string, outDir: string, expected: readonly RenderedFile[]): Promise<SemanticDrift> {
+export async function semanticDrift(root: string, outDir: string, expected: readonly RenderedFile[], run?: RunResult): Promise<SemanticDrift> {
   const file = snapshotPath(outDir);
   await assertGeneratedPath(root, file);
   let text: string;
@@ -40,7 +73,7 @@ export async function semanticDrift(root: string, outDir: string, expected: read
     return { status: 'missing', file, reason: 'no committed snapshot; run `docgen sync` once to start recording one' };
   }
   try {
-    return { status: 'compared', file, comparison: diffSnapshots(parseSnapshot(text), expectedSnapshot(outDir, expected)) };
+    return { status: 'compared', file, comparison: diffSnapshots(parseSnapshot(text), expectedSnapshot(outDir, expected), run === undefined ? undefined : await behaviourSince(run, await committedEvidence(root, outDir))) };
   } catch (error) {
     if (error instanceof SnapshotFormatError) return { status: 'invalid', file, reason: error.message };
     throw error;

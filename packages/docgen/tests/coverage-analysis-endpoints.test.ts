@@ -272,7 +272,8 @@ describe('framework endpoint boundary declarations', () => {
       'POST /a',
       'POST /b',
       'GET /health',
-      'GET /x',
+      // An unresolved prefix is kept as its expression, never dropped (BUG-001).
+      'GET /${BASE}/x',
       'GET /one',
       'GET /two',
     ]);

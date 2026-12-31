@@ -183,6 +183,8 @@ export interface DocUnit {
 export interface UnitSource {
   readonly file: string;
   readonly hash: string;
+  /** Digest without formatting and comments, so reformatting a file does not make its sections stale. */
+  readonly logic?: string;
 }
 
 export interface UnitFailure {
@@ -198,4 +200,4 @@ export interface UnitFailure {
 }
 
 /** The endpoint facts the deterministic check compares claims against. */
-export type EndpointFacts = readonly Pick<EndpointEntry, 'method' | 'path' | 'middleware'>[];
+export type EndpointFacts = readonly Pick<EndpointEntry, 'method' | 'path' | 'middleware' | 'access'>[];

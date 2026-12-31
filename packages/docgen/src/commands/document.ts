@@ -11,6 +11,7 @@ import { cacheSalt, generateUnits, prepareUnit, UNIT_PROMPT_VERSION } from '../n
 import { buildPlanContext, endpointFacts, estimateTokens, planUnits } from '../narrate/plan.js';
 import { loadUnits, saveUnits } from '../narrate/store.js';
 import { GUIDE_PAGE_TITLES } from '../narrate/types.js';
+import { logicOf } from '../logic/evidence.js';
 import type { DocUnit, GuidePageId, UnitSpec } from '../narrate/types.js';
 import { GUIDE_DIR } from '../narrate/render.js';
 import { assertInferenceAllowed, assertSomethingWasProduced, reportBackends } from './inference-policy.js';
@@ -155,6 +156,7 @@ export async function runDocumentCommand(options: DocumentCommandOptions): Promi
       root: config.root,
       specs: targets.map((item) => item.spec),
       endpoints: endpointFacts(context),
+      logic: await logicOf(run),
       answers,
       backend,
       limits,

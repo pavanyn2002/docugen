@@ -3,6 +3,7 @@ import { baseTypeName, dottedName } from './go-syntax.js';
 import type { GoExpr, GoFunctionModel, GoParam, GoStmt } from './go-syntax.js';
 import { auditCall } from './go-audit.js';
 import { builderCall, routerCall } from './go-register.js';
+import { auditDispatch, compiledPattern, dispatchCall, dispatchEscapes, dispatchNotFollowed } from './go-dispatch-calls.js';
 import { comboCall } from './go-wrapper-calls.js';
 import { typeKey } from './go-wrapper-types.js';
 import { calleeTouchingShared, fnKey, MAX_DEPTH, MAX_EVALUATIONS, sharedKey } from './go-routes.js';
@@ -188,18 +189,22 @@ function singleAssignedOf(fn: GoFunctionModel): ReadonlySet<string> {
   let found = singleAssignedCache.get(fn);
   if (found !== undefined) return found;
   const counts = new Map<string, number>();
-  const count = (name: string): void => {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+  // An unrolled loop repeats its statements: one written assignment counts once.
+  const written = new Set<string>();
+  const count = (name: string, line: number): void => {
+    const site = `${line} ${name}`;
+    if (!written.has(site)) counts.set(name, (counts.get(name) ?? 0) + 1);
+    written.add(site);
   };
   visitStatements(
     fn.body,
     (stmt) => {
-      if (stmt.kind === 'assign') for (const target of stmt.targets) if (target.kind === 'ident') count(target.name);
-      if (stmt.kind === 'var') stmt.names.forEach(count);
+      if (stmt.kind === 'assign') for (const target of stmt.targets) if (target.kind === 'ident') count(target.name, stmt.line);
+      if (stmt.kind === 'var') for (const name of stmt.names) count(name, stmt.line);
     },
     () => undefined,
   );
-  for (const param of fn.params) count(param.name);
+  for (const param of fn.params) count(param.name, -1);
   found = new Set([...counts].filter(([, value]) => value === 1).map(([name]) => name));
   singleAssignedCache.set(fn, found);
   return found;
@@ -406,7 +411,7 @@ function lookupName(graph: RouteGraph, frame: Frame, name: string): AnyValue | u
 
 function funcValue(graph: RouteGraph, target: Located): FuncValue {
   funcIds += 1;
-  const takesRouter = target.fn.params.some((param) => graph.carriesRouter(target.analysis, param.type));
+  const takesRouter = target.fn.params.some((param) => graph.carriesRouter(target.analysis, param.type) || graph.isDispatchType(target.analysis, param.type));
   return { kind: 'func', id: funcIds, target, walked: !takesRouter, invoked: false };
 }
 
@@ -478,7 +483,7 @@ export function evaluateExpression(graph: RouteGraph, frame: Frame, expr: GoExpr
  */
 function literalValue(graph: RouteGraph, frame: Frame, expr: FuncExpr): FuncValue {
   funcIds += 1;
-  const takesRouter = expr.params.some((param) => graph.routerTypeFramework(frame.analysis, param.type) !== undefined);
+  const takesRouter = expr.params.some((param) => graph.routerTypeFramework(frame.analysis, param.type) !== undefined || graph.isDispatchType(frame.analysis, param.type));
   if (!takesRouter) evaluateLiteral(graph, frame, expr, new Map());
   return { kind: 'func', id: funcIds, literal: expr, closure: frame, walked: !takesRouter, invoked: false };
 }
@@ -505,7 +510,7 @@ function evaluateComposite(graph: RouteGraph, frame: Frame, expr: Extract<GoExpr
     graph.shared.set(key, stored);
   }
   if (expr.type === '') return undefined;
-  if (expr.type === '[]string') return { kind: 'slice', elements: expr.elements.map((element) => element.value) };
+  if (expr.type.startsWith('[]')) return { kind: 'slice', elements: expr.elements.map((element) => element.value) };
   return { kind: 'typed', type: graph.typeRef(frame.analysis, expr.type) };
 }
 
@@ -532,6 +537,7 @@ function evaluateCall(graph: RouteGraph, frame: Frame, call: CallExpr): AnyValue
     if (router !== undefined) return routerCall(graph, frame, call, router, callee.field);
     if (receiver?.kind === 'route') return builderCall(graph, frame, call, receiver, callee.field);
     if (receiver?.kind === 'combo') return comboCall(graph, frame, call, receiver, callee.field);
+    if (receiver?.kind === 'dispatch') return dispatchCall(graph, frame, call, receiver, callee.field);
     return methodCall(graph, frame, call, callee.field, receiver);
   }
   if (callee.kind === 'ident') return functionCall(graph, frame, call, callee.name);
@@ -594,6 +600,7 @@ function packageCall(graph: RouteGraph, frame: Frame, call: CallExpr, alias: str
       );
     }
   }
+  dispatchEscapes(graph, frame, call, `${alias}.${name}`, values);
   walkUninvoked(graph, frame, values, `${alias}.${name}`, call);
   return undefined;
 }
@@ -615,6 +622,7 @@ function functionCall(graph: RouteGraph, frame: Frame, call: CallExpr, name: str
 function methodCall(graph: RouteGraph, frame: Frame, call: CallExpr, name: string, receiver: AnyValue | undefined): AnyValue | undefined {
   const values = evaluateArgs(graph, frame, call.args);
   if (REGISTRATION_NAMES.has(name)) auditCall(graph, frame, call, name, receiver);
+  auditDispatch(graph, frame, call, name, receiver);
   const receiverType = receiver?.kind === 'typed' ? receiver.type : undefined;
   const targets = graph.methodsNamed(frame.analysis.dir, name, receiverType);
   const callee = call.callee as Extract<GoExpr, { kind: 'selector' }>;
@@ -684,7 +692,7 @@ function callRepositoryFunction(
   values: readonly (AnyValue | undefined)[],
   receiver: AnyValue | undefined,
 ): AnyValue | undefined {
-  const passesRouter = values.some((value) => value?.kind === 'router' || value?.kind === 'route' || (value?.kind === 'func' && !value.walked && value.deferred !== true));
+  const passesRouter = values.some((value) => value?.kind === 'router' || value?.kind === 'route' || value?.kind === 'dispatch' || (value?.kind === 'func' && !value.walked && value.deferred !== true));
   if (passesRouter) {
     const result = followRegistration(graph, frame, call, targets, label, values, receiver);
     walkUninvoked(graph, frame, values, label, call);
@@ -692,6 +700,9 @@ function callRepositoryFunction(
   }
   const only = targets.length === 1 ? targets[0] : undefined;
   if (only !== undefined) {
+    // `web.PatternRegexp("/<name>")`: a matcher's pattern, compiled by a function of the wrapper's package.
+    const compiler = only.fn.receiverType === undefined ? graph.patternCompiler(only.analysis.dir, only.fn.name) : undefined;
+    if (compiler !== undefined) return compiledPattern(graph, frame, call, compiler);
     // `web.NewRouter()`: a proven wrapper constructor gives a new router at every call.
     const constructed = graph.wrappers.constructors.get(typeKey(only.analysis.dir, only.fn.name));
     const constructedSpec = constructed === undefined ? undefined : graph.wrappers.wrappers.get(constructed);
@@ -746,9 +757,10 @@ function followRegistration(
   values: readonly (AnyValue | undefined)[],
   receiver: AnyValue | undefined,
 ): AnyValue | undefined {
+  if (targets.length !== 1) dispatchEscapes(graph, frame, call, label, values);
   if (targets.length === 0) return undefined;
   if (targets.length > 1) {
-    graph.gap(
+    if (values.some((value) => value?.kind !== 'dispatch' && value !== undefined)) graph.gap(
       'go-route-group-unresolved',
       `${label}(...) matches ${targets.length} functions (${targets.map((item) => item.analysis.file).sort().join(', ')}), ` +
         'so docgen cannot tell which one receives this router; their routes are documented without its prefix.',
@@ -777,9 +789,9 @@ function follow(
       child.set(param.name, value);
       signature.push(`${index}:${graph.rootId(graph.find(value.root))}:${value.prefix}:${value.stackPrefix ?? ''}`);
       bound += 1;
-    } else if (value.kind === 'func' || value.kind === 'route') {
+    } else if (value.kind === 'func' || value.kind === 'route' || value.kind === 'dispatch') {
       child.set(param.name, value as Value);
-      signature.push(`${index}:${value.kind === 'func' ? `f${value.id}` : 'route'}`);
+      signature.push(`${index}:${value.kind === 'func' ? `f${value.id}` : value.kind}`);
       bound += 1;
     } else child.set(param.name, value);
   });
@@ -787,7 +799,10 @@ function follow(
   // registers nothing new, and without this a self-recursive registrar
   // multiplies its work at every level.
   const key = `${fnKey(target)}|${signature.join(',')}`;
-  if (bound === 0 || frame.depth >= MAX_DEPTH || frame.stack.has(key)) return undefined;
+  if (bound === 0 || frame.depth >= MAX_DEPTH || frame.stack.has(key)) {
+    dispatchNotFollowed(graph, target, values);
+    return undefined;
+  }
   graph.followed.add(fnKey(target));
   return evaluateFunction(graph, target, child, { entry: frame.entry, depth: frame.depth + 1, stack: new Set([...frame.stack, key]) });
 }

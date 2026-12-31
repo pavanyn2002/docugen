@@ -121,7 +121,7 @@ export function parseNestController(
   contents: string,
   /**
    * Prefixes already evaluated for controllers whose argument is not a literal,
-   * keyed by the `@Controller(...)` call's start offset (see resolveControllerPrefixes).
+   * keyed by the `@Controller(...)` or verb decorator call's start offset (see resolveControllerPrefixes).
    */
   resolvedPrefixes: ReadonlyMap<number, readonly string[]> = new Map(),
   /** Names of decorator factories that call `SetMetadata` (see scanRouteMetadata). */
@@ -144,15 +144,22 @@ export function parseNestController(
 
     const literal = controllerPrefixes(controller.arguments[0]);
     const resolved = literal.computed ? resolvedPrefixes.get(controller.getStart(source)) : undefined;
-    const { prefixes, computed } = resolved === undefined ? literal : { prefixes: resolved, computed: false };
-    if (computed) {
+    // An unevaluated prefix is kept as its expression (`${RouteKey.ASSET}`), never
+    // dropped: an empty prefix would put the routes at wrong, plausible URLs.
+    const prefixExpression = literal.computed && resolved === undefined ? pathExpressionText(controller.arguments[0], source) : undefined;
+    const prefixes = prefixExpression !== undefined ? [unresolvedSegment(prefixExpression)] : resolved ?? literal.prefixes;
+    if (prefixExpression !== undefined) {
       gaps.push({
         extractor: 'endpoints',
         kind: 'controller-prefix-not-literal',
         message:
-          'A @Controller prefix is a computed expression, so the URLs of its routes are not ' +
-          'statically determined. Paths are shown without the prefix.',
+          `The @Controller prefix \`${prefixExpression}\` could not be evaluated statically, so the URLs of its ` +
+          `routes are not known. They are listed under \`${unresolvedSegment(prefixExpression)}\` and marked unresolved.`,
         source: positionOf(source, controller, file),
+        framework: 'nestjs',
+        expression: prefixExpression,
+        certainty: 'low',
+        ...(node.name === undefined ? {} : { affects: [node.name.text] }),
       });
     }
 
@@ -174,8 +181,26 @@ export function parseNestController(
         if (decorator === undefined) continue;
 
         const method = METHOD_DECORATORS[decoratorName] as HttpMethod;
-        const routePath = literalString(decorator.arguments[0]) ?? '';
-        for (const prefix of prefixes) {
+        const literalPaths = routePaths(decorator.arguments[0]);
+        const resolvedPaths = literalPaths.computed ? resolvedPrefixes.get(decorator.getStart(source)) : undefined;
+        const pathExpression = literalPaths.computed && resolvedPaths === undefined ? pathExpressionText(decorator.arguments[0], source) : undefined;
+        if (pathExpression !== undefined) {
+          gaps.push({
+            extractor: 'endpoints',
+            kind: 'route-path-not-literal',
+            message:
+              `The path \`${pathExpression}\` of @${decoratorName}() on ${node.name?.text ?? 'a controller'}.${member.name.text} could not be ` +
+              `evaluated statically. The route is listed under \`${unresolvedSegment(pathExpression)}\` and marked unresolved.`,
+            source: positionOf(source, decorator, file),
+            framework: 'nestjs',
+            expression: pathExpression,
+            certainty: 'low',
+            affects: [`${node.name?.text ?? ''}.${member.name.text}`],
+          });
+        }
+        const methodPaths = pathExpression !== undefined ? [unresolvedSegment(pathExpression)] : resolvedPaths ?? literalPaths.prefixes;
+        const unresolved = prefixExpression !== undefined || pathExpression !== undefined;
+        for (const [prefix, routePath] of prefixes.flatMap((prefix) => methodPaths.map((routePath) => [prefix, routePath] as const))) {
           const fullPath = joinPath(prefix, routePath);
           const position = positionOf(source, member, file);
           if (node.name !== undefined) controllers.set(endpointKey(file, position.line), node.name.text);
@@ -192,10 +217,11 @@ export function parseNestController(
             id: `endpoint:${method}:${fullPath}`,
             source: position,
             extractionMethod: 'ast',
-            certainty: 'high',
+            certainty: unresolved ? 'low' : 'high',
             method,
             path: fullPath,
             params: paramsOf(fullPath),
+            ...(unresolved ? { finalPathResolved: false } : {}),
             handler: position,
             middleware: [...new Set(middleware)].sort(),
             ...(controllerVersioned || findDecorator(member, 'Version') !== undefined
@@ -254,6 +280,28 @@ export function controllerPrefixes(argument: ts.Expression | undefined): {
   return { prefixes: [''], computed: true };
 }
 
+/** The paths a verb decorator declares: `@Get()`, `@Get(':id')`, `@Get([':a', ':b'])`. */
+function routePaths(argument: ts.Expression | undefined): { prefixes: readonly string[]; computed: boolean } {
+  if (argument === undefined || ts.isObjectLiteralExpression(argument)) return { prefixes: [''], computed: false };
+  return controllerPrefixes(argument);
+}
+
+/** Source text of the expression that names a path (the `path` of an options object). */
+function pathExpressionText(argument: ts.Expression | undefined, source: ts.SourceFile): string {
+  if (argument === undefined) return '';
+  const node = ts.isObjectLiteralExpression(argument) ? getProperty(argument, 'path') ?? argument : argument;
+  return node.getText(source).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * A path segment standing for an expression that could not be evaluated. It
+ * cannot be read as a path parameter (`{id}`, `:id`), so nothing matches or
+ * counts it as a known URL.
+ */
+function unresolvedSegment(expression: string): string {
+  return `\${${expression}}`;
+}
+
 function controllerDeclaresVersion(argument: ts.Expression | undefined): boolean {
   return (
     argument !== undefined &&
@@ -270,7 +318,7 @@ function endpointKey(file: string, line: number | undefined): string {
 function bodyShape(method: ts.MethodDeclaration, source: ts.SourceFile): ShapeRef | undefined {
   for (const parameter of method.parameters) {
     if (findDecorator(parameter, 'Body') === undefined) continue;
-    const type = parameter.type?.getText(source);
+    const type = parameter.type?.getText(source).replace(/\s+/g, ' ');
     if (type === undefined) continue;
     return { name: type, kind: 'typescript' };
   }
@@ -391,6 +439,14 @@ async function resolveControllerPrefixes(
     if (!ts.isClassDeclaration(node)) return;
     const call = findDecorator(node, 'Controller');
     if (call !== undefined && controllerPrefixes(call.arguments[0]).computed) calls.push(call);
+    // `@Get(ROUTES.byId)`: a verb decorator's path can be a constant too.
+    for (const member of node.members) {
+      if (!ts.isMethodDeclaration(member)) continue;
+      for (const name of Object.keys(METHOD_DECORATORS)) {
+        const verb = findDecorator(member, name);
+        if (verb !== undefined && routePaths(verb.arguments[0]).computed) calls.push(verb);
+      }
+    }
   });
   for (const call of calls) {
     let argument = call.arguments[0];

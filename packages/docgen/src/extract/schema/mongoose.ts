@@ -1,11 +1,11 @@
 import fg from '../../util/glob.js';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaIndex, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField, SchemaIndex } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { getProperty, literalString, parseSourceFile, positionOf, ts, walk } from '../../util/ts-ast.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 import { compareStrings } from '../../util/sort.js';
 import { readRepoText } from '../../util/repo-files.js';
 
@@ -133,7 +133,7 @@ export function parseMongooseFile(
     }
 
     const fields: SchemaField[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
     readFields(definition, '', fields, relations, source, file, gaps);
 
     const options = node.arguments?.[1];
@@ -173,7 +173,7 @@ export function parseMongooseFile(
       ...(variableName === undefined || variableName === name ? {} : { modelName: variableName }),
       fields: [...fields].sort((a, b) =>compareStrings(a.name, b.name)),
       indexes: variableName === undefined ? [] : (indexesByVariable.get(variableName) ?? []),
-      relations: [...relations].sort((a, b) =>compareStrings(a.field, b.field)),
+      ...relationsOf(relations),
     });
   });
 
@@ -185,10 +185,12 @@ function readFields(
   definition: ts.ObjectLiteralExpression,
   prefix: string,
   fields: SchemaField[],
-  relations: SchemaRelation[],
+  relations: KeyedRelation[],
   source: ts.SourceFile,
   file: string,
   gaps: Gap[],
+  /** Inside an array, so one document can hold several values. */
+  inList = false,
 ): void {
   for (const property of definition.properties) {
     if (!ts.isPropertyAssignment(property)) continue;
@@ -214,8 +216,8 @@ function readFields(
         continue;
       }
       if (element !== undefined && ts.isObjectLiteralExpression(element)) {
-        const inner = readNestedOrDescriptor(element, name, fields, relations, source, file, gaps);
-        if (!inner) readFields(element, name, fields, relations, source, file, gaps);
+        const inner = readNestedOrDescriptor(element, name, fields, relations, source, file, gaps, true);
+        if (!inner) readFields(element, name, fields, relations, source, file, gaps, true);
         continue;
       }
       fields.push({ name, type: '[unknown]', nullable: true });
@@ -223,8 +225,8 @@ function readFields(
     }
 
     if (ts.isObjectLiteralExpression(value)) {
-      const handled = readNestedOrDescriptor(value, name, fields, relations, source, file, gaps);
-      if (!handled) readFields(value, name, fields, relations, source, file, gaps);
+      const handled = readNestedOrDescriptor(value, name, fields, relations, source, file, gaps, inList);
+      if (!handled) readFields(value, name, fields, relations, source, file, gaps, inList);
       continue;
     }
 
@@ -245,10 +247,12 @@ function readNestedOrDescriptor(
   object: ts.ObjectLiteralExpression,
   name: string,
   fields: SchemaField[],
-  relations: SchemaRelation[],
+  relations: KeyedRelation[],
   source: ts.SourceFile,
   file: string,
   gaps: Gap[],
+  /** Inside an array, so one document can hold several values. */
+  inList = false,
 ): boolean {
   const typeNode = getProperty(object, 'type');
   if (typeNode === undefined) return false;
@@ -275,10 +279,13 @@ function readNestedOrDescriptor(
   const ref = literalString(getProperty(object, 'ref'));
 
   if (ref !== undefined) {
+    const collection = inList || type.startsWith('[');
     relations.push({
       field: name,
       targetModel: ref,
       cardinality: type.startsWith('[') ? 'one-to-many' : 'many-to-one',
+      // The ids are stored in this document, whether it holds one or a list.
+      key: { kind: 'foreign-key', columns: [name], collection, source: positionOf(source, object, file) },
     });
   }
 

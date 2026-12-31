@@ -1,7 +1,11 @@
+import { checkConsistency, checkStated } from '../infer/consistency.js';
+import type { RunLogic } from '../logic/evidence.js';
+import { normalisedSource } from '../logic/read.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openAccess } from '../analysis/access.js';
 import type { AgentBackend } from '../agents/types.js';
 import { extractJsonObject } from '../infer/cards.js';
 import { redactSecrets } from '../privacy/redact.js';
@@ -12,7 +16,6 @@ import { toPosix } from '../util/paths.js';
 import { compareStrings } from '../util/sort.js';
 import { buildEvidence } from './evidence.js';
 import type { BuiltEvidence, EvidenceLimits, EvidenceRange } from './evidence.js';
-import { factCheckClaims } from './factcheck.js';
 import { inlineText, safeId } from './sanitize.js';
 import { UNIT_LIMITS, unitBodySchema } from './types.js';
 import type {
@@ -39,6 +42,8 @@ export interface GenerateOptions {
   readonly root: string;
   readonly specs: readonly UnitSpec[];
   readonly endpoints: EndpointFacts;
+  /** The code's logic, to check statements against what they cite without a model. */
+  readonly logic?: RunLogic;
   readonly answers: ReadonlyMap<string, SurfaceAnswers>;
   readonly backend: AgentBackend;
   readonly limits: EvidenceLimits;
@@ -77,7 +82,7 @@ export interface PreparedUnit {
  */
 export function cacheSalt(endpoints: EndpointFacts, model: string | undefined): string {
   const facts = endpoints
-    .map((endpoint) => `${endpoint.method} ${endpoint.path} ${[...endpoint.middleware].sort(compareStrings).join(',')}`)
+    .map((endpoint) => `${endpoint.method} ${endpoint.path} ${[...endpoint.middleware].sort(compareStrings).join(',')}${openAccess(endpoint) ?? ''}`)
     .sort(compareStrings)
     .join('\n');
   return createHash('sha256').update(`${model ?? ''}\u0000${facts}`).digest('hex').slice(0, 16);
@@ -271,12 +276,20 @@ export async function generateUnits(options: GenerateOptions): Promise<GenerateR
         else removed.push({ sectionId: section.id, text: claim.text, stage: 'citation', reason: issue });
       }
 
-      const checked = factCheckClaims(cited, options.endpoints, subjectOf(spec, section.id));
-      removed.push(...checked.removed.map((item) => ({ sectionId: section.id, ...item })));
-      questions.push(...checked.questions);
-      if (checked.kept.length > 0) {
-        bySection.set(section.id, [...(bySection.get(section.id) ?? []), ...checked.kept]);
+      const agreeing: GuideClaim[] = [];
+      for (const claim of cited) {
+        const checked = options.logic === undefined ? undefined : await checkConsistency({ logic: options.logic, claim, facts: spec.facts });
+        if (checked === undefined || checked.verdict === 'consistent') agreeing.push(claim);
+        else removed.push({ sectionId: section.id, text: claim.text, stage: 'fact-check', reason: checked.reason });
       }
+      const kept: GuideClaim[] = [];
+      for (const claim of agreeing) {
+        const checked = await checkStated(options.logic, claim, options.endpoints, subjectOf(spec, section.id));
+        removed.push(...checked.removed.map((item) => ({ sectionId: section.id, ...item })));
+        questions.push(...checked.questions);
+        kept.push(...checked.kept);
+      }
+      if (kept.length > 0) bySection.set(section.id, [...(bySection.get(section.id) ?? []), ...kept]);
     }
 
     let status: UnitVerification['status'] = 'skipped';
@@ -363,21 +376,34 @@ export function compareUnits(a: Pick<DocUnit, 'page' | 'order' | 'id'>, b: Pick<
 
 /** Content hash of a source file, with line endings normalised so a checkout setting cannot change it. */
 export async function hashSource(root: string, file: string): Promise<string | undefined> {
+  const text = await readSource(root, file);
+  return text === undefined ? undefined : shortHash(text);
+}
+
+async function readSource(root: string, file: string): Promise<string | undefined> {
   try {
     const contents = await fs.readFile(path.join(root, file), 'utf8');
     // A byte-order mark is an editor setting too, not a change to the code.
-    const normalised = (contents.charCodeAt(0) === 0xfeff ? contents.slice(1) : contents).replace(/\r\n/g, '\n');
-    return createHash('sha256').update(normalised).digest('hex').slice(0, 16);
+    return (contents.charCodeAt(0) === 0xfeff ? contents.slice(1) : contents).replace(/\r\n/g, '\n');
   } catch {
     return undefined;
   }
 }
 
+const shortHash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+async function hashLogic(file: string, text: string): Promise<string | undefined> {
+  const normalised = await normalisedSource(file, text);
+  return normalised === undefined ? undefined : shortHash(normalised);
+}
+
 async function hashSources(root: string, files: readonly string[]): Promise<readonly UnitSource[]> {
   const sources: UnitSource[] = [];
   for (const file of [...files].sort(compareStrings)) {
-    const hash = await hashSource(root, file);
-    if (hash !== undefined) sources.push({ file, hash });
+    const text = await readSource(root, file);
+    if (text === undefined) continue;
+    const logic = await hashLogic(file, text);
+    sources.push({ file, hash: shortHash(text), ...(logic === undefined ? {} : { logic }) });
   }
   return sources;
 }
@@ -386,7 +412,11 @@ async function hashSources(root: string, files: readonly string[]): Promise<read
 export async function changedSources(root: string, unit: Pick<DocUnit, 'sources'>): Promise<readonly string[]> {
   const changed: string[] = [];
   for (const source of unit.sources) {
-    if ((await hashSource(root, source.file)) !== source.hash) changed.push(source.file);
+    const text = await readSource(root, source.file);
+    if (text !== undefined && shortHash(text) === source.hash) continue;
+    // Reformatted, or only its comments changed: it still says the same.
+    if (text !== undefined && source.logic !== undefined && await hashLogic(source.file, text) === source.logic) continue;
+    changed.push(source.file);
   }
   return changed;
 }

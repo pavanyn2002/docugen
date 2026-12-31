@@ -1,3 +1,4 @@
+import { openAccess } from '../../analysis/access.js';
 import { renderFacts } from '../../infer/facts.js';
 import type { Surface } from '../../surface/types.js';
 import type { EndpointEntry } from '../../types/entries.js';
@@ -93,6 +94,11 @@ async function planApiUnits(context: PlanContext): Promise<readonly UnitSpec[]> 
   return units;
 }
 
+function noGuard(endpoint: EndpointEntry): string {
+  const open = openAccess(endpoint);
+  return open === undefined ? 'No guard is declared on the route itself.' : `No guard is established for the route: ${plainText(open)}.`;
+}
+
 function guardList(endpoint: EndpointEntry): string {
   return endpoint.middleware.map((name) => codeSpan(name)).join(', ');
 }
@@ -106,10 +112,10 @@ function endpointSection(context: PlanContext, declarations: readonly EndpointEn
 
   const guards = sameGuards
     ? first.middleware.length === 0
-      ? 'No guard is declared on the route itself.'
+      ? noGuard(first)
       : `Guards declared on the route: ${guardList(first)}.`
     : `Its declarations differ in their guards: ${declarations
-        .map((endpoint, index) => `${sites[index]} declares ${endpoint.middleware.length === 0 ? 'none' : guardList(endpoint)}`)
+        .map((endpoint, index) => `${sites[index]} declares ${endpoint.middleware.length === 0 ? plainText(openAccess(endpoint) ?? 'none') : guardList(endpoint)}`)
         .join('; ')}.`;
 
   const shape = declarations.find((endpoint) => endpoint.requestShape !== undefined)?.requestShape;

@@ -2,7 +2,7 @@ import fg from '../../util/glob.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Gap } from '../../types/core.js';
-import type { SchemaEntry, SchemaField, SchemaRelation } from '../../types/entries.js';
+import type { SchemaEntry, SchemaField } from '../../types/entries.js';
 import { toPosix } from '../../util/paths.js';
 import { compareStrings } from '../../util/sort.js';
 import { loadJvmGrammars } from '../jvm-tree.js';
@@ -12,8 +12,8 @@ import { jpaTypesOf, readJpaFile, snakeCase } from './jpa-scan.js';
 import type { JpaColumn, JpaJoinTable, JpaType } from './jpa-scan.js';
 import { expandEmbedded, hierarchyRoot, implicitJoinColumn, keyColumns, mergeFields, resolve } from './jpa-resolve.js';
 import type { JpaIndex } from './jpa-resolve.js';
-import { EMPTY_RESULT } from './types.js';
-import type { SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
+import { EMPTY_RESULT, relationsOf } from './types.js';
+import type { KeyedRelation, SchemaProvider, SchemaProviderContext, SchemaProviderResult } from './types.js';
 
 export { scanJpaTypes } from './jpa-scan.js';
 export type { JpaType } from './jpa-scan.js';
@@ -161,7 +161,7 @@ interface Draft {
   readonly entity: JpaType;
   readonly tableName: string;
   fields: readonly JpaColumn[];
-  relations: readonly SchemaRelation[];
+  relations: readonly KeyedRelation[];
 }
 
 /**
@@ -265,7 +265,8 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
     }
 
     let fields: readonly JpaColumn[] = [...resolved.fields, ...expanded.fields];
-    let relations: readonly SchemaRelation[] = [...resolved.relations, ...expanded.relations];
+    let relations: readonly KeyedRelation[] = [...resolved.relations, ...expanded.relations];
+    const implicitColumns = new Map<string, string>();
 
     // Unnamed join columns, named after the key of the entity they point at.
     for (const join of resolved.implicitJoins) {
@@ -284,7 +285,21 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
         ...(join.isUnique ? { isUnique: true } : {}),
         derived: true,
       }];
+      implicitColumns.set(join.field, name);
     }
+    const storedIn = resolved.parentEntity === undefined ? undefined : hierarchyRoot(resolved.parentEntity, byName);
+    const ownerTable = tableOf(storedIn?.strategy === 'SINGLE_TABLE' ? storedIn.root : entity);
+    relations = relations.map((relation) => {
+      const column = implicitColumns.get(relation.field);
+      const joinTable = resolved.joinTables.find((candidate) => candidate.field === relation.field);
+      if (relation.key === undefined) return relation;
+      if (joinTable !== undefined && relation.key.keySide === 'join-table') {
+        return { ...relation, key: { ...relation.key, through: joinTableName(joinTable, ownerTable) } };
+      }
+      if (column === undefined || relation.key.ownsUnnamedKey !== true) return relation;
+      const { ownsUnnamedKey: _unnamed, ...key } = relation.key;
+      return { ...relation, key: { ...key, columns: [column] } };
+    });
 
     if (fields.length === 0 && relations.length === 0 && resolved.embedded.length === 0 && resolved.parentEntity === undefined) {
       gaps.push({
@@ -305,7 +320,12 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
           entity,
           tableName: tableOf(root),
           fields: fields.map(({ isPrimaryKey: _key, ...column }) => ({ ...column, nullable: true })),
-          relations,
+          // For the same reason the class's own "required" does not hold for the table.
+          relations: relations.map(({ key, ...relation }) => {
+            if (key === undefined) return relation;
+            const { optional: _optional, ...rest } = key;
+            return { ...relation, key: rest };
+          }),
         };
         singleTableChildren.set(keyOf(root), [...(singleTableChildren.get(keyOf(root)) ?? []), child]);
         for (const joinTable of resolved.joinTables) joinTables.push({ owner: entity, ownerTable: tableOf(root), joinTable });
@@ -409,13 +429,17 @@ export function buildJpaSchema(types: readonly JpaType[]): JpaParse {
   };
 }
 
+function joinTableName(joinTable: JpaJoinTable, ownerTable: string): string {
+  return joinTable.name ?? snakeCase(`${ownerTable}_${joinTable.field}`);
+}
+
 function entryOf(
   tableName: string,
   modelName: string | undefined,
   source: { file: string; line: number },
   columns: readonly JpaColumn[],
   indexes: SchemaEntry['indexes'],
-  relations: readonly SchemaRelation[],
+  relations: readonly KeyedRelation[],
 ): SchemaEntry {
   // Two embedded values can map an attribute to the same column; the table has it once.
   const seen = new Set<string>();
@@ -432,7 +456,7 @@ function entryOf(
     ...(modelName === undefined || tableName === modelName ? {} : { modelName }),
     fields: [...fields].sort((a, b) => compareStrings(a.name, b.name)),
     indexes,
-    relations: [...relations].sort((a, b) => compareStrings(a.field, b.field)),
+    ...relationsOf(relations),
   };
 }
 
@@ -452,7 +476,7 @@ function joinTableEntries(
   const entries: SchemaEntry[] = [];
   const unresolved: string[] = [];
   for (const { owner, ownerTable, joinTable } of joinTables) {
-    const name = joinTable.name ?? snakeCase(`${ownerTable}_${joinTable.field}`);
+    const name = joinTableName(joinTable, ownerTable);
     if (joinTable.name === undefined) derivedTables.push(name);
     const target = byName.get(joinTable.target);
     const ownerKeys = keyColumns(owner, byName);
@@ -467,7 +491,7 @@ function joinTableEntries(
       unresolved.push(`${name} (${owner.name}.${joinTable.field})`);
     }
     const columns: JpaColumn[] = [];
-    const relations: SchemaRelation[] = [];
+    const relations: KeyedRelation[] = [];
     if (ownerColumn !== undefined) {
       columns.push({ name: ownerColumn, type: owner.name, nullable: false, ...(joinTable.joinColumns[0] === undefined ? { derived: true } : {}) });
       relations.push({ field: ownerColumn, targetModel: owner.name, cardinality: 'many-to-one' });

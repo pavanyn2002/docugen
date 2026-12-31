@@ -57,6 +57,8 @@ export interface RawIndex {
   readonly name?: string;
   readonly keys: readonly string[];
   readonly unique: boolean;
+  /** `.where(...)`: unique over some rows only. */
+  readonly partial?: boolean;
 }
 
 export interface RawTable {
@@ -80,6 +82,10 @@ export interface RawRelation {
   readonly target: VariableRef;
   /** Keys of the owning table's columns named in `fields: [...]`. */
   readonly fieldKeys: readonly string[];
+  /** Keys of the other table's columns named in `references: [...]`. */
+  readonly referenceKeys: readonly string[];
+  /** `relationName`, which pairs two relations between the same tables. */
+  readonly name?: string;
   readonly source: SourceRef;
 }
 
@@ -632,6 +638,7 @@ function readExtras(context: FileContext, argument: ts.Expression | undefined, t
       const columnArgs = on === undefined ? [] : on.name === 'using' ? on.args.slice(1) : on.args;
       const keys = ownKeys(columnArgs);
       const name = literalString(options);
+      const partial = chain.calls.some((call) => call.name === 'where');
       if (keys === undefined) {
         context.gaps.push({
           extractor: 'schema',
@@ -643,7 +650,7 @@ function readExtras(context: FileContext, argument: ts.Expression | undefined, t
         });
         continue;
       }
-      extras.indexes.push({ ...(name === undefined ? {} : { name }), keys, unique: core !== 'index' });
+      extras.indexes.push({ ...(name === undefined ? {} : { name }), keys, unique: core !== 'index', ...(partial ? { partial } : {}) });
     } else if (core === 'primaryKey') {
       const keys =
         options !== undefined && ts.isObjectLiteralExpression(options)
@@ -731,14 +738,19 @@ function readRelations(
     if (kind === undefined || target === undefined) continue;
 
     const config = call.arguments[1];
-    const fieldKeys =
-      config !== undefined && ts.isObjectLiteralExpression(stripWrappers(config))
-        ? arrayElements(objectProperty(stripWrappers(config) as ts.ObjectLiteralExpression, 'fields'))
+    const options = config === undefined ? undefined : stripWrappers(config);
+    const settings = options !== undefined && ts.isObjectLiteralExpression(options) ? options : undefined;
+    const keysIn = (name: string): readonly string[] =>
+      settings === undefined
+        ? []
+        : arrayElements(objectProperty(settings, name))
             .map((element) => columnRefOf(element)?.column)
-            .filter((key): key is string => key !== undefined)
-        : [];
+            .filter((key): key is string => key !== undefined);
+    const fieldKeys = keysIn('fields');
+    const referenceKeys = keysIn('references');
+    const name = settings === undefined ? undefined : literalString(objectProperty(settings, 'relationName'));
 
-    relations.push({ field, kind, target, fieldKeys, source: positionOf(context.source, property, context.file) });
+    relations.push({ field, kind, target, fieldKeys, referenceKeys, ...(name === undefined ? {} : { name }), source: positionOf(context.source, property, context.file) });
   }
 
   return { owner, relations, source: positionOf(context.source, node, context.file) };

@@ -75,6 +75,7 @@ export function endpointFacts(context: PlanContext): EndpointFacts {
     method: entry.method,
     path: entry.path,
     middleware: entry.middleware,
+    ...(entry.access === undefined ? {} : { access: entry.access }),
   }));
 }
 

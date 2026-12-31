@@ -1,0 +1,361 @@
+{
+  "about": "Repositories docgen had not been developed against when they were first measured, in two sets. The first results, and what was fixed because of them, are in docs/engineering/BENCHMARKS.md; since those fixes they are regression checks, not unseen data. There are no minimums, and an OpenAPI document rarely lists every route, so precision here is a lower bound.",
+  "repositories": [
+    {
+      "name": "gotify",
+      "url": "https://github.com/gotify/server.git",
+      "commit": "7a747e80e8a82144920aa732bd947f799b39b17f",
+      "stack": "Go, Gin",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/spec.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "answer",
+      "url": "https://github.com/apache/answer.git",
+      "commit": "dc6589fbe1517b69c7624faa92dfa13555aaee41",
+      "stack": "Go, Gin",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "coder",
+      "url": "https://github.com/coder/coder.git",
+      "commit": "e5eba9b7ee0225007268f9edb56eef2bf0e03b6a",
+      "stack": "Go, chi",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "coderd/apidoc/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "radarr",
+      "url": "https://github.com/Radarr/Radarr.git",
+      "commit": "214e453efb4a88e269bf61332b511b98c760efba",
+      "stack": "ASP.NET Core controllers with custom route attributes",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "src/Radarr.Api.V3/openapi.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {},
+          "ignoreCase": true
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "coolify",
+      "url": "https://github.com/coollabsio/coolify.git",
+      "commit": "20e98d6d72dd94a107757539ae1afdb0adf996d2",
+      "stack": "Laravel",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "openapi.json",
+            "/api/v1"
+          ],
+          "endpointPaths": "/api/v1",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "flagsmith",
+      "url": "https://github.com/Flagsmith/flagsmith.git",
+      "commit": "657d37af1bd51993290e442e677bf0aa7edffab9",
+      "stack": "Django REST Framework",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_yaml_operations.py",
+            "openapi.yaml"
+          ],
+          "endpointPaths": "/api/",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "superset",
+      "url": "https://github.com/apache/superset.git",
+      "commit": "93bfde11c86aef3f7b1e7d677218d260b72242e9",
+      "stack": "Flask-AppBuilder",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/static/resources/openapi.json"
+          ],
+          "endpointPaths": "/api/v1",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "chatwoot",
+      "url": "https://github.com/chatwoot/chatwoot.git",
+      "commit": "c9204f1e8481c1b4268f26751048e1e8c897b675",
+      "stack": "Rails",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "swagger/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "netbox",
+      "url": "https://github.com/netbox-community/netbox.git",
+      "commit": "04bdbf464c380d2b4d1dc8d4f9c96fcc26f04981",
+      "stack": "Django REST Framework",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "contrib/openapi.json"
+          ],
+          "endpointPaths": "/api",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 1"
+    },
+    {
+      "name": "vikunja",
+      "url": "https://github.com/go-vikunja/vikunja.git",
+      "commit": "cbf190831d5e2c04e5051440b614a103db9a8eea",
+      "stack": "Go, Echo",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "pkg/swagger/swagger.json",
+            "/api/v1"
+          ],
+          "endpointPaths": "/api/v1",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "prefect",
+      "url": "https://github.com/PrefectHQ/prefect.git",
+      "commit": "9ffaa34e0f04a434a8379afed2017f6783ec3092",
+      "stack": "FastAPI",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/v3/api-ref/rest-api/server/schema.json",
+            "/api"
+          ],
+          "endpointPaths": "/api",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "nocodb",
+      "url": "https://github.com/nocodb/nocodb.git",
+      "commit": "0beb40877af8fde1079c61996ffeaf833f5f5d9e",
+      "stack": "NestJS",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "packages/nocodb/src/schema/swagger-v2.json"
+          ],
+          "endpointPaths": "/api/v2",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "invoiceninja",
+      "url": "https://github.com/invoiceninja/invoiceninja.git",
+      "commit": "40a67c46068791a36990b208e1f189a3cf83e392",
+      "stack": "Laravel",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_yaml_operations.py",
+            "openapi/api-docs.yaml"
+          ],
+          "endpointPaths": "/api/v1",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "solidus",
+      "url": "https://github.com/solidusio/solidus.git",
+      "commit": "1b847ce6b1a3a27d1402e0518bd91005f2fcb21c",
+      "stack": "Rails engine",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_yaml_operations.py",
+            "api/openapi/solidus-api.oas.yml",
+            "/api"
+          ],
+          "endpointPaths": "/api",
+          "optionalSegments": "omit",
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "kavita",
+      "url": "https://github.com/Kareadita/Kavita.git",
+      "commit": "7acdd6beb24dac96c775f9f88b48868234e19efe",
+      "stack": "ASP.NET Core controllers",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "openapi.json"
+          ],
+          "ignoreCase": true,
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "localai",
+      "url": "https://github.com/mudler/LocalAI.git",
+      "commit": "91f31e56f9e51b39bff1406c96aaca467c254a82",
+      "stack": "Go, Echo",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "swagger/swagger.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    },
+    {
+      "name": "formbricks",
+      "url": "https://github.com/formbricks/formbricks.git",
+      "commit": "55dc188a11c220ae7c99dbba8da8f89db674bbe8",
+      "stack": "Next.js route handlers",
+      "checks": [
+        {
+          "kind": "openapi-operations",
+          "truth": [
+            "openapi_operations.py",
+            "docs/api-reference/openapi.json"
+          ],
+          "measure": [
+            "endpoints"
+          ],
+          "minimum": {}
+        }
+      ],
+      "firstSeen": "set 2"
+    }
+  ]
+}

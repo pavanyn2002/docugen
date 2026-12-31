@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 2.0.0
-evidence_fingerprint: sha256:10cddd9096e923bce87f225d32c4eb37b6e101bbba43604058ff999f932d0ae8
+engine_version: 2.1.0
+evidence_fingerprint: sha256:a0526dffc651f34830f7db476e1d4e61e6475f59d2563c147d7eaf96648d32f4
 confidence: verified
 ---
 
@@ -19,10 +19,10 @@ The structural inventories below are derived from the code by static analysis. N
 | --- | --- | --- |
 | [Routes and screens](routes.md) | _not applicable_ | — |
 | [Database schema](schema.md) | _not applicable_ | — |
-| Module dependency graph | 454 | 1 |
-| [API endpoints](api.md) | 0 | — |
+| [Module dependency graph](modules.md) | 517 | 1 |
+| [API endpoints](api.md) | 7 | — |
 | [Background jobs](jobs.md) | _not applicable_ | — |
-| [Environment and configuration](config.md) | 2 | 1 |
+| [Environment and configuration](config.md) | 4 | 1 |
 
 ## Tech stack
 
@@ -44,10 +44,10 @@ Nothing has been triaged yet. Answer questions with `docgen ask`, then run `docg
 | --- | --- |
 | [Sitemap](diagrams/sitemap.mmd) | The route tree |
 | [ERD](diagrams/erd.mmd) | Tables and their relations |
-| [Modules](diagrams/modules.mmd) | Internal dependency graph |
+| [Modules](diagrams/modules.mmd) | Internal dependency graph: 517 modules in 18 clusters, explained in [modules.md](modules.md) |
 | [Integrations](diagrams/integrations.mmd) | External services this system talks to |
 
-## Findings (6)
+## Findings (11)
 
 These compare one extractor's output against another's. They are observations for a human to
 judge, not defects.
@@ -56,12 +56,15 @@ judge, not defects.
 
 _Not run: No routes were extracted from this repository._
 
-### Modules nothing imports (4)
+### Modules nothing imports (7)
 
 No other module in the repository imports these. Files another extractor proved are a route, an endpoint or a job are excluded, as are tests, entry points and config files — all of those are reached by a framework or a runner rather than by an import. A dynamic import built from a variable would still make a module reachable in a way this cannot see.
 
 | Item | Detail | Source |
 | --- | --- | --- |
+| `bench/ai/run.mjs` | — | — |
+| `bench/diagrams.mjs` | — | — |
+| `bench/module-edges.mjs` | — | — |
 | `bench/run.mjs` | — | — |
 | `packages/docgen/scripts/vendor-grammars.mjs` | — | — |
 | `packages/docgen/src/infer/write-behaviour.ts` | — | — |
@@ -77,7 +80,7 @@ Declared in a .env file, but nothing in the code reads them.
 
 _None found._
 
-### Environment variables read but never declared (2)
+### Environment variables read but never declared (4)
 
 Read by the code but present in no .env file. They may be supplied by the deployment environment, or they may be missing — this cannot tell which.
 
@@ -85,6 +88,8 @@ Read by the code but present in no .env file. They may be supplied by the deploy
 | --- | --- | --- |
 | `packages/docgen:COMSPEC` | read at 1 site(s) | [packages/docgen/src/agents/cli-backend.ts:145](../../packages/docgen/src/agents/cli-backend.ts#L145) |
 | `packages/docgen:DOCGEN_GLOB_VERIFY` | read at 1 site(s) | [packages/docgen/src/util/glob.ts:19](../../packages/docgen/src/util/glob.ts#L19) |
+| `repo root:DOCGEN_NO_CONFIG_EXEC` | read at 1 site(s) | [bench/module-edges.mjs:36](../../bench/module-edges.mjs#L36) |
+| `repo root:PYTHON` | read at 1 site(s) | [bench/module-edges.mjs:30](../../bench/module-edges.mjs#L30) |
 
 ## How to read this
 

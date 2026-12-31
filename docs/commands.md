@@ -626,7 +626,7 @@ docgen check --json
 |---|---|
 | `--base <ref>` | Git comparison base for change-scoped plan and handoff policies. |
 | `--as-of <timestamp>` | Override exception evaluation time for reproducible audits. |
-| `--strict` | Also fail on unanswered questions and untriaged answers. |
+| `--strict` | Also fail on unanswered questions, untriaged answers, and descriptions or answers that may no longer match the code (since 2.1). |
 | `--no-cache` | Recompute every extractor instead of reusing results whose inputs are unchanged. Output is identical either way. |
 | `--json` | Machine-readable output on stdout. |
 
@@ -640,9 +640,16 @@ Never calls a model, so it costs nothing per pull request and cannot be flaky. T
 
 When pages are stale, `check` also says *what* changed. It compares the
 committed `snapshot.json` with the one the code produces now, and lists each
-semantic change (see `docgen diff` below). With `--json`, the result has a
-`semantic` object holding `status` (`compared`, `missing` or `invalid`),
-`counts` and `changes`.
+semantic change (see `docgen diff` below). Since 2.1 it also lists changed
+handler logic and descriptions that may no longer match it; see
+[Changed logic and outdated descriptions](behaviour-drift.md). With `--json`,
+the result has:
+
+- `semantic`: `status` (`compared`, `missing` or `invalid`), `counts` and
+  `changes`;
+- `behaviour`: the state of each stored description;
+- `extractionCoverage`: how much was read and what could not be. These are
+  counts, not accuracy.
 
 Fix with `docgen sync` and commit the result.
 
@@ -669,7 +676,7 @@ docgen diff --json
 | `--base <ref>` | Git revision whose committed `docs/generated/snapshot.json` is the baseline. Default `HEAD`. |
 | `--from <file>` | Use this snapshot file as the baseline instead of Git. |
 | `--to <file>` | Compare against this snapshot file instead of the working tree. Needs `--from`. |
-| `--fail-on <impacts>` | Exit `1` when a change has one of these impacts: `breaking`, `security`, `additive`, `info`, or `any`. Default `none`. |
+| `--fail-on <impacts>` | Exit `1` when a change has one of these impacts: `breaking`, `security`, `behaviour`, `additive`, `info`, or `any`. Default `none`. |
 | `--json` | Machine-readable output: `ok`, `counts`, `changes[]` (`category`, `change`, `subject`, `field`, `before`, `after`, `impact`, `message`). |
 
 `sync` writes `docs/generated/snapshot.json` next to the pages. It is a
@@ -694,6 +701,7 @@ Each change is classified by a fixed rule:
 |---|---|
 | `breaking` | Endpoint, route, table, column, relation or job removed. Path parameters, column type or primary key changed. A request or response shape replaced by another named shape. Column became NOT NULL or unique. NOT NULL column added without a default. New middleware on an endpoint. Code default removed from a configuration value. Queue channel changed. |
 | `security` | An endpoint or route lost a guard or middleware. |
+| `behaviour` | The logic behind an endpoint or job changed: a threshold, status, comparison, validation rule or helper. Compared through `evidence.json`; not available with `--from`. |
 | `additive` | Endpoint, route, table, nullable column, relation, configuration value or job added. |
 | `info` | Handler moved to another file, middleware reordered, default changed, schedule changed, package imported or dropped, more or fewer undetermined constructs. A request or response shape that becomes known or can no longer be read (since 2.0). An endpoint newly hidden from, or included in, the generated API spec (`specExcluded`). Mount path became resolved or unresolved. |
 

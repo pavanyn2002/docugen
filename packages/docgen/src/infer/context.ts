@@ -45,6 +45,12 @@ export async function buildSurfaceContext(args: {
   limits: ContextLimits;
   graph?: EvidenceGraph;
   redact?: boolean;
+  /**
+   * Functions and constants the surface's endpoints use, nearest first. What is
+   * not already in an excerpt is added, so that a rule kept in another module
+   * (`STANDARD_WINDOW_DAYS`, `get_member`) is shown with its value.
+   */
+  used?: readonly EvidenceExcerpt[];
 }): Promise<SurfaceContext> {
   const { root, surface, bundle, limits } = args;
   const neighborhood = args.graph === undefined
@@ -102,15 +108,25 @@ export async function buildSurfaceContext(args: {
     chunks.push(`### ${relative}\n\n\`\`\`text\n${redacted.text}\n\`\`\`\n`);
   }
 
+  const own = chunks.length;
+  const extra = await usedCode(args.used ?? [], includedEvidence, limits, totalBytes, (file) => readSafeSource(root, file, args.redact !== false));
+  for (const { file, text, ranges, redactions, kinds } of extra) {
+    if (!included.includes(file)) {
+      redactionCount += redactions;
+      for (const kind of kinds) redactionKinds.add(kind);
+    }
+    includedEvidence.push(...ranges.map((range) => ({ file, ...range })));
+    chunks.push(`### ${file} (used by this surface)\n\n\`\`\`text\n${text}\n\`\`\`\n`);
+  }
+  const shown = new Set(extra.map((item) => item.file));
+
   const omissionNote = omitted.length === 0
     ? ''
     : `\n> Note: ${omitted.length} file(s) belonging to this graph neighborhood were not included ` +
       `(${omitted.slice(0, 5).join(', ')}${omitted.length > 5 ? ', …' : ''}). ` +
       'Do not describe behaviour that would live in them; record it as an unknown instead.\n';
-  const code = chunks.length === 0
-    ? '_No source files could be read for this surface._'
-    : chunks.join('\n');
-  const renderedCode = `${omissionNote}${code}`;
+  const joined = (parts: readonly string[]): string => (parts.length === 0 ? '_No source files could be read for this surface._' : parts.join('\n'));
+  const renderedCode = `${omissionNote}${joined(chunks)}`;
 
   return {
     surface,
@@ -119,13 +135,48 @@ export async function buildSurfaceContext(args: {
     graphNodeCount: neighborhood?.nodes.length ?? 0,
     graphEdgeCount: neighborhood?.edges.length ?? 0,
     code: renderedCode,
-    includedFiles: included,
-    omittedFiles: omitted,
+    includedFiles: [...new Set([...included, ...shown])],
+    omittedFiles: omitted.filter((file) => !shown.has(file)),
     includedEvidence,
-    contentHash: hashContext(surface, included, graph, renderedCode),
+    // Without the used code: a change there is found through the card's recorded
+    // evidence, and cards written before it was shown are not all paid for again.
+    contentHash: hashContext(surface, included, graph, `${omissionNote}${joined(chunks.slice(0, own))}`),
     redactions: redactionCount,
     redactionKinds: [...redactionKinds].sort(compareStrings),
   };
+}
+
+/** Bytes of used code added to one prompt; it supports the surface's own files and must not crowd them out. */
+const MAX_USED_BYTES = 24_000;
+
+async function usedCode(
+  used: readonly EvidenceExcerpt[],
+  shown: readonly EvidenceExcerpt[],
+  limits: ContextLimits,
+  spent: number,
+  read: (file: string) => ReturnType<typeof readSafeSource>,
+): Promise<readonly { file: string; text: string; ranges: readonly Omit<EvidenceExcerpt, 'file'>[]; redactions: number; kinds: readonly string[] }[]> {
+  let left = Math.min(MAX_USED_BYTES, limits.maxTotalBytes - spent);
+  const chosen = new Map<string, Omit<EvidenceExcerpt, 'file'>[]>();
+  const sources = new Map<string, Awaited<ReturnType<typeof readSafeSource>>>();
+  for (const { file, startLine, endLine } of used) {
+    if (shown.some((excerpt) => excerpt.file === file && excerpt.startLine <= startLine && excerpt.endLine >= endLine)) continue;
+    if (!sources.has(file)) sources.set(file, await read(file));
+    const source = sources.get(file);
+    if (source === undefined) continue;
+    const bytes = Buffer.byteLength(source.text.split(/\r?\n/).slice(startLine - 1, endLine).join('\n')) + 9 * (endLine - startLine + 1);
+    if (bytes > left) continue;
+    left -= bytes;
+    chosen.set(file, [...(chosen.get(file) ?? []), { startLine, endLine }]);
+  }
+  return [...chosen].sort(([a], [b]) => compareStrings(a, b)).flatMap(([file, ranges]) => {
+    const source = sources.get(file);
+    if (source === undefined) return [];
+    const lines = source.text.split(/\r?\n/);
+    const merged = mergeRanges(ranges);
+    const text = merged.map((range) => lines.slice(range.startLine - 1, range.endLine).map((line, index) => `${(range.startLine + index).toString().padStart(6, ' ')} | ${line}`).join('\n')).join('\n');
+    return [{ file, text, ranges: merged, redactions: source.redactions, kinds: source.kinds }];
+  });
 }
 
 function hashContext(surface: Surface, files: readonly string[], graph: string, code: string): string {

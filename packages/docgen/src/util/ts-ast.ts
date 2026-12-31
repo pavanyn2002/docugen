@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import type { SourceRef } from '../types/core.js';
 
@@ -12,6 +13,47 @@ import type { SourceRef } from '../types/core.js';
 
 /** Parse one file in isolation. Never throws: the TS parser recovers from syntax errors. */
 export function parseSourceFile(fileName: string, contents: string): ts.SourceFile {
+  const source = parse(fileName, contents);
+  const flat = withoutLongChains(source, contents);
+  return flat === undefined ? source : parse(fileName, flat);
+}
+
+/** Longer than anything written by hand, and far below what a recursive walk can follow. */
+const MAX_CHAIN = 1_000;
+
+/**
+ * Generated files join thousands of values with one operator, which parses to
+ * a tree as deep as the chain and overflows every recursive walk. Such a chain
+ * is replaced by one string literal that holds a digest of its text, so a
+ * change to it still shows, and by its line breaks, so lines stay where they are.
+ */
+function withoutLongChains(source: ts.SourceFile, contents: string): string | undefined {
+  if ((contents.match(/[+|&?,]/g)?.length ?? 0) < MAX_CHAIN) return undefined;
+  const chains: (readonly [start: number, end: number])[] = [];
+  const pending: ts.Node[] = [source];
+  while (pending.length > 0) {
+    const node = pending.pop() as ts.Node;
+    if (ts.isBinaryExpression(node)) {
+      let length = 0;
+      for (let left: ts.Node = node; ts.isBinaryExpression(left); left = left.left) length += 1;
+      if (length > MAX_CHAIN) {
+        chains.push([node.getStart(source), node.end]);
+        continue;
+      }
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+  if (chains.length === 0) return undefined;
+  let flat = contents;
+  for (const [start, end] of chains.sort((a, b) => b[0] - a[0])) {
+    const text = contents.slice(start, end);
+    const digest = createHash('sha256').update(text.replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
+    flat = `${flat.slice(0, start)}"${digest}"${text.replace(/[^\n]+/g, '')}${flat.slice(end)}`;
+  }
+  return flat;
+}
+
+function parse(fileName: string, contents: string): ts.SourceFile {
   return ts.createSourceFile(
     fileName,
     contents,

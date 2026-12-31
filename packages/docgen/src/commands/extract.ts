@@ -142,7 +142,15 @@ function serialiseRunResult(result: RunResult): unknown {
               ...(openApiSources === undefined ? {} : { openApiSources }),
             }];
           }),
-          gaps: value.gaps.map((gap) => ({ kind: gap.kind, message: gap.message, source: gap.source ?? null })),
+          gaps: value.gaps.map((gap) => ({
+            kind: gap.kind,
+            message: gap.message,
+            source: gap.source ?? null,
+            ...(gap.framework === undefined ? {} : { framework: gap.framework }),
+            ...(gap.expression === undefined ? {} : { expression: gap.expression }),
+            ...(gap.certainty === undefined ? {} : { certainty: gap.certainty }),
+            ...(gap.affects === undefined ? {} : { affects: [...gap.affects] }),
+          })),
           skips: value.skips.map((s) => ({ kind: s.kind, message: s.message })),
         },
       ]),

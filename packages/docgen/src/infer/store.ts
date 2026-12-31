@@ -2,12 +2,15 @@ import fg from 'fast-glob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
+import { z } from 'zod';
 import { DocgenError, describeUnknownError } from '../util/errors.js';
 import { toPosix } from '../util/paths.js';
 import { compareStrings } from '../util/sort.js';
 import { CARDS_DIR } from '../config/paths.js';
 import { featureCardSchema } from './types.js';
-import type { FeatureCard } from './types.js';
+import { CARD_EVIDENCE_FORMAT } from './freshness.js';
+import type { CardEvidence } from './freshness.js';
+import type { FeatureCard, RejectedClaim } from './types.js';
 import { assertGeneratedPath } from '../util/generated.js';
 
 /**
@@ -66,10 +69,44 @@ export async function loadCards(root: string): Promise<ReadonlyMap<string, Featu
       answered: Array.isArray(record['answered'])
         ? record['answered'].filter((value): value is string => typeof value === 'string')
         : [],
+      ...rejectedOf(record['rejected']),
+      ...evidenceOf(record['evidence']),
     });
   }
 
   return cards;
+}
+
+const rejectedSchema = z.array(z.object({ text: z.string(), stage: z.enum(['consistency', 'verification']), reason: z.string() }));
+function rejectedOf(value: unknown): { readonly rejected?: readonly RejectedClaim[] } {
+  const parsed = rejectedSchema.safeParse(value);
+  return parsed.success && parsed.data.length > 0 ? { rejected: parsed.data } : {};
+}
+
+const stringMap = z.record(z.string(), z.string());
+const cardEvidenceSchema = z.object({
+  format: z.literal(CARD_EVIDENCE_FORMAT),
+  engine: z.string(),
+  model: z.string().optional(),
+  claims: z.record(z.string(), z.object({
+    cites: z.array(z.object({ unit: z.string(), region: z.string() })),
+    uses: z.array(z.string()).default([]),
+  })),
+  units: stringMap,
+  entries: stringMap.default({}),
+  answers: z.string().default(''),
+});
+
+/**
+ * Evidence that is absent, from another format, or damaged is treated as not
+ * recorded, which reports the card as needing verification. It never makes a
+ * card look current.
+ */
+function evidenceOf(value: unknown): { readonly evidence?: CardEvidence } {
+  const parsed = cardEvidenceSchema.safeParse(value);
+  if (!parsed.success) return {};
+  const { model, ...evidence } = parsed.data;
+  return { evidence: { ...evidence, ...(model === undefined ? {} : { model }) } };
 }
 
 export async function saveCards(root: string, cards: readonly FeatureCard[], options: { readonly replace?: boolean } = {}): Promise<readonly string[]> {
@@ -119,6 +156,8 @@ export function renderCardFile(card: FeatureCard): string {
       inputHash: card.inputHash,
       answered: [...card.answered].sort(compareStrings),
       body: card.body,
+      ...(card.rejected === undefined || card.rejected.length === 0 ? {} : { rejected: card.rejected }),
+      ...(card.evidence === undefined ? {} : { evidence: card.evidence }),
     },
     { lineWidth: 100 },
   )}`;
