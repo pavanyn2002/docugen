@@ -59,6 +59,6 @@ it('the same code gives the same pages in a directory with another name', async 
     return found;
   };
   const [first, second] = [await pages('docgen-one-'), await pages('docgen-another-')];
-  expect(first['diagrams/integrations.mmd'] ?? '').toContain('Stripe');
+  expect(first[path.join('diagrams', 'integrations.mmd')] ?? '').toContain('Stripe');
   expect(second).toEqual(first);
 });
