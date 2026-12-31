@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { execGit } from './executable.js';
 import { DocgenError } from './errors.js';
 import { compareStrings } from './sort.js';
 import { toPosix } from './paths.js';
 import picomatch from 'picomatch';
 
-const execFileAsync = promisify(execFile);
 
 /** Canonical empty tree, used as the comparison base for a repository's first push. */
 export const EMPTY_GIT_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -95,10 +93,8 @@ export async function resolveCommitInfo(root: string): Promise<CommitInfo | unde
 /** Resolve HEAD without collapsing materially different Git failures. */
 export async function resolveGitHeadDiagnostic(root: string): Promise<GitHeadDiagnostic> {
   try {
-    const { stdout } = await execFileAsync('git', ['show', '-s', '--format=%H%n%cI', 'HEAD'], {
-      cwd: root,
+    const { stdout } = await execGit(root, ['show', '-s', '--format=%H%n%cI', 'HEAD'], {
       timeout: 5_000,
-      windowsHide: true,
     });
     const [sha, committedAt] = stdout.trim().split(/\r?\n/);
     if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha) || committedAt === undefined || committedAt.length === 0) {
@@ -164,10 +160,8 @@ async function requireGitRevision(root: string, ref: string): Promise<void> {
   try {
     // A tree is sufficient for `git diff` and permits EMPTY_GIT_TREE on the
     // first push, while commits, branches, and tags all resolve to their tree.
-    await execFileAsync('git', ['rev-parse', '--verify', `${ref}^{tree}`], {
-      cwd: root,
+    await execGit(root, ['rev-parse', '--verify', `${ref}^{tree}`], {
       timeout: 5_000,
-      windowsHide: true,
     });
   } catch (cause) {
     throw new DocgenError({
@@ -212,16 +206,12 @@ export async function resolveGitChanges(root: string, base = 'HEAD'): Promise<Gi
   validateGitRef(base);
   await requireGitRevision(root, base);
   const [{ stdout: tracked }, { stdout: untracked }] = await Promise.all([
-    execFileAsync('git', ['diff', '--name-status', '-z', '--find-renames', base, '--'], {
-      cwd: root,
+    execGit(root, ['diff', '--name-status', '-z', '--find-renames', base, '--'], {
       timeout: 15_000,
-      windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     }),
-    execFileAsync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
-      cwd: root,
+    execGit(root, ['ls-files', '--others', '--exclude-standard', '-z'], {
       timeout: 15_000,
-      windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     }),
   ]);
@@ -245,10 +235,8 @@ export async function resolveFileCommitHistory(
   file: string,
 ): Promise<FileCommitHistory | undefined> {
   try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['log', '--follow', '--format=%H%x09%cI', '--reverse', '--', file],
-      { cwd: root, timeout: 10_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+    const { stdout } = await execGit(root, ['log', '--follow', '--format=%H%x09%cI', '--reverse', '--', file],
+      { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
     );
     const commits = stdout
       .trim()
@@ -272,10 +260,8 @@ export async function resolveFileCommitHistory(
 /** Current Git identity used to attribute explicit human-owned records. */
 export async function resolveGitUserEmail(root: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync('git', ['config', 'user.email'], {
-      cwd: root,
+    const { stdout } = await execGit(root, ['config', 'user.email'], {
       timeout: 5_000,
-      windowsHide: true,
     });
     const email = stdout.trim();
     return email.length === 0 ? undefined : email;

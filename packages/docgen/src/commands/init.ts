@@ -1,14 +1,12 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { promisify } from 'node:util';
 import path from 'node:path';
+import { execGit } from '../util/executable.js';
 import { colors } from '../util/colors.js';
 import { loadConfig } from '../config/load.js';
 import { installAdapters } from '../adapters/install.js';
 import { ENGINE_VERSION } from '../util/version.js';
 import type { Logger } from '../util/logger.js';
 
-const execFileAsync = promisify(execFile);
 
 export interface InitCommandOptions {
   readonly cwd: string;
@@ -81,10 +79,8 @@ export async function runInitCommand(options: InitCommandOptions): Promise<void>
  */
 export async function resolveDefaultBranch(root: string): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
-      cwd: root,
+    const { stdout } = await execGit(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
       timeout: 5_000,
-      windowsHide: true,
     });
     const branch = stdout.trim().replace(/^origin\//, '');
     if (branch.length > 0) return branch;
@@ -93,10 +89,8 @@ export async function resolveDefaultBranch(root: string): Promise<string> {
   }
 
   try {
-    const { stdout } = await execFileAsync('git', ['branch', '--show-current'], {
-      cwd: root,
+    const { stdout } = await execGit(root, ['branch', '--show-current'], {
       timeout: 5_000,
-      windowsHide: true,
     });
     const branch = stdout.trim();
     if (branch.length > 0) return branch;

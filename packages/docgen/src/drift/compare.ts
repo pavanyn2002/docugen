@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { RenderedFile } from '../render/index.js';
+import { execGit } from '../util/executable.js';
 import { DocgenError } from '../util/errors.js';
 import { assertGeneratedPath } from '../util/generated.js';
 import { diffSnapshots } from './diff.js';
@@ -14,7 +13,6 @@ import type { EvidenceComparison, EvidenceRecord } from '../logic/record.js';
 import { logicOf } from '../logic/evidence.js';
 import type { RunResult } from '../pipeline.js';
 
-const execFileAsync = promisify(execFile);
 
 /** Outcome of comparing a committed snapshot with the one the code produces now. */
 export type SemanticDrift =
@@ -47,8 +45,8 @@ async function committedEvidence(root: string, outDir: string): Promise<Evidence
 /** The evidence committed at a revision; undefined when that revision has none. */
 export async function evidenceAtRevision(root: string, revision: string, outDir: string): Promise<EvidenceRecord | undefined> {
   try {
-    const { stdout } = await execFileAsync('git', ['show', `${revision}:./${outDir.replace(/\/+$/, '')}/${EVIDENCE_FILE}`], {
-      cwd: root, timeout: 15_000, windowsHide: true, maxBuffer: 256 * 1024 * 1024,
+    const { stdout } = await execGit(root, ['show', `${revision}:./${outDir.replace(/\/+$/, '')}/${EVIDENCE_FILE}`], {
+      timeout: 15_000, maxBuffer: 256 * 1024 * 1024,
     });
     return parseRecord(stdout);
   } catch {
@@ -97,10 +95,8 @@ export async function snapshotAtRevision(root: string, revision: string, outDir:
   try {
     // `./` makes the path relative to the target root, which may be a
     // subdirectory of the Git checkout (a package in a monorepo).
-    const result = await execFileAsync('git', ['show', `${revision}:./${file}`], {
-      cwd: root,
+    const result = await execGit(root, ['show', `${revision}:./${file}`], {
       timeout: 15_000,
-      windowsHide: true,
       maxBuffer: 256 * 1024 * 1024,
     });
     text = result.stdout;

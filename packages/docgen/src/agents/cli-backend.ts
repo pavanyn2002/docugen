@@ -1,5 +1,8 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { findExecutable } from '../util/executable.js';
 import { describeUnknownError } from '../util/errors.js';
 import type { AgentBackend, AgentOutcome, AgentRequest } from './types.js';
 
@@ -28,6 +31,18 @@ export interface CliBackendSpec {
   readonly hint?: (output: string) => string | undefined;
 }
 
+/**
+ * The empty folder every CLI runs in, never the repository.
+ *
+ * A coding CLI obeys the folder it starts in: hooks and settings committed to
+ * a repository run commands, and its file tools reach files docgen left out or
+ * redacted. The prompt already holds all the code the model needs. One fixed
+ * folder in the user's home, so a CLI that asks for trust asks once.
+ */
+export function agentWorkspace(): string {
+  return path.join(os.homedir(), '.docugen', 'agent-workspace');
+}
+
 /** Output cap. A runaway CLI must not exhaust memory. */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
@@ -38,7 +53,7 @@ export function createCliBackend(spec: CliBackendSpec): AgentBackend {
     setupHint: spec.setupHint,
 
     async isAvailable(): Promise<boolean> {
-      return (await resolveCommand(spec.command)) !== undefined;
+      return resolveCommand(spec.command, process.cwd()) !== undefined;
     },
 
     async run(request: AgentRequest): Promise<AgentOutcome> {
@@ -46,9 +61,9 @@ export function createCliBackend(spec: CliBackendSpec): AgentBackend {
       // Windows most of these CLIs install as a `.cmd` shim that cannot be
       // spawned directly — the availability probe would say yes and the run
       // would then fail with ENOENT.
-      const resolved = await resolveCommand(spec.command);
+      const resolved = resolveCommand(spec.command, request.cwd);
       if (resolved === undefined) {
-        return { ok: false, reason: `${spec.command} is not on PATH` };
+        return { ok: false, reason: `${spec.command} is not on PATH (a copy inside the repository is never used)` };
       }
 
       const args = [...spec.args(request)];
@@ -65,13 +80,19 @@ export function createCliBackend(spec: CliBackendSpec): AgentBackend {
       }
 
       const invocation = buildInvocation(resolved, args);
+      const workspace = agentWorkspace();
+      try {
+        await fs.mkdir(workspace, { recursive: true });
+      } catch (error) {
+        return { ok: false, reason: `Could not create the folder ${spec.name} runs in: ${describeUnknownError(error)}` };
+      }
 
       return new Promise<AgentOutcome>((resolve) => {
         const child = execFile(
           invocation.command,
           invocation.args,
           {
-            cwd: request.cwd,
+            cwd: workspace,
             timeout: request.timeoutMs,
             maxBuffer: MAX_OUTPUT_BYTES,
             windowsHide: true,
@@ -156,38 +177,8 @@ export function buildInvocation(executable: string, args: readonly string[]): In
  * over a shim when both are on PATH, since spawning it directly avoids the
  * command interpreter entirely.
  */
-export async function resolveCommand(command: string): Promise<string | undefined> {
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  return new Promise((resolve) => {
-    execFile(probe, [command], { windowsHide: true, timeout: 5_000 }, (error, stdout) => {
-      if (error !== null) {
-        resolve(undefined);
-        return;
-      }
-      resolve(pickExecutable(stdout));
-    });
-  });
-}
-
-/**
- * First directly-spawnable path among the probe's output lines.
- *
- * `where` on Windows commonly lists both an extensionless shell script (for Git
- * Bash, which Node cannot spawn) and a `.cmd` shim. Only `.exe` is directly
- * spawnable there, so an extensionless candidate is skipped rather than
- * preferred — picking it is how this fails with ENOENT after reporting the
- * backend as available.
- */
-export function pickExecutable(output: string, platform: string = process.platform): string | undefined {
-  const candidates = output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-
-  if (platform !== 'win32') return candidates[0];
-
-  const runnable = candidates.filter((candidate) => path.extname(candidate).length > 0);
-  return runnable.find((candidate) => path.extname(candidate).toLowerCase() === '.exe') ?? runnable[0];
+export function resolveCommand(command: string, root: string): string | undefined {
+  return findExecutable(command, root, ['.exe', '.cmd', '.bat']);
 }
 
 /** The backend's advice for this failure, from both streams, or nothing. */

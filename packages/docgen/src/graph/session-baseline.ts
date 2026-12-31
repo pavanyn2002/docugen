@@ -1,21 +1,19 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { z } from 'zod';
+import { execGit } from '../util/executable.js';
 import { writeFileAtomically } from '../util/atomic.js';
 import { DocgenError } from '../util/errors.js';
 import { DEFAULT_GRAPH_INDEX, parseEvidenceGraph, readEvidenceGraphIfExists } from './store.js';
 import type { EvidenceGraph } from './types.js';
 
-const execFileAsync = promisify(execFile);
 export const SESSION_BASELINE_FILE = '.docgen/cache/session-baseline.json';
 const recordSchema = z.object({ schemaVersion: z.literal(1), revision: z.string().regex(/^[a-f0-9]{40,64}$/), graph: z.unknown() }).strict();
 
 async function revision(root: string, base: string): Promise<string | undefined> {
   if (base.startsWith('-') || /[\r\n\0]/.test(base)) return undefined;
   try {
-    const result = await execFileAsync('git', ['rev-parse', '--verify', `${base}^{object}`], { cwd: root, timeout: 5_000, windowsHide: true });
+    const result = await execGit(root, ['rev-parse', '--verify', `${base}^{object}`], { timeout: 5_000 });
     const sha = result.stdout.trim();
     return /^[a-f0-9]{40,64}$/.test(sha) ? sha : undefined;
   } catch {
