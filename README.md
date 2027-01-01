@@ -1,6 +1,6 @@
 <h1 align="center">docugen</h1>
 
-<p align="center"><strong>Documentation that cannot lie.</strong></p>
+<p align="center"><strong>Documentation that shows its evidence, and says what it could not read.</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@pavanyn/docugen"><img alt="npm" src="https://img.shields.io/npm/v/@pavanyn/docugen?color=cb3837&logo=npm"></a>
@@ -92,6 +92,10 @@ warn  incomplete — an empty section does not mean the repo has nothing there.
 
 Every number is checked against something `docugen` did not produce, never against its own output.
 
+**On code it had never seen, expect less than the table below shows.** When 2.1 was first run on 17 repositories it had not been developed against, 5 had more than 95% of their documented endpoints listed exactly, 4 had 50 to 95%, 5 had under 30%, and 3 crashed. After fixes none crashes and 14 are at 88% or more, but only the first run says anything about *your* code. Every repository is listed in [Benchmarks](docs/engineering/BENCHMARKS.md#repositories-docgen-had-not-been-developed-against). Try `extract` on your own repository, which is free, and read the **Not determined** list on each page.
+
+The repositories in this table were used while the readers were being written:
+
 | Repository | Checked against | Result |
 |---|---|---|
 | [immich](https://github.com/immich-app/immich) (NestJS, 3,800 files) | The OpenAPI spec its running server generates | **291 of 291** operations at the exact path, none extra (routes hidden from the spec on purpose are marked as such); every route shows the global guard that protects it |
@@ -123,11 +127,11 @@ JavaScript and TypeScript are read from the compiler's syntax tree. Java, Kotlin
 ## Guarantees
 
 - **Deterministic.** Same evidence in, same bytes out. Sorting is locale-independent, paths are POSIX, line endings are LF, and generated pages carry an evidence fingerprint instead of a commit hash. The suite runs on Windows, Linux and macOS, and the packed CLI is exercised on the minimum supported Node 20.11.
-- **Never runs your code.** Docgen reads the repository; it never builds, installs or executes it. Since 2.0 that includes `docgen.config.ts`: it is read from its syntax tree, and executing it needs an explicit `--allow-config-exec`.
+- **Never runs your code.** Docgen reads the repository; it never builds, installs or executes it, starts `git` and coding CLIs only from outside it, and does not follow links that lead out of it. Since 2.0 that includes `docgen.config.ts`: it is read from its syntax tree, and executing it needs an explicit `--allow-config-exec`.
 - **Two lanes, never mixed.** Only `bootstrap`, `document` and `audit-docs` call a model. `audit-docs --no-model` sends nothing.
-- **Graph-grounded inference.** The model sees a bounded, extracted-only neighbourhood for one surface plus line-numbered excerpts. Citations to anything it was not shown are rejected.
-- **No secrets.** `.env` values are never read or recorded, only variable names and where they are used. Secret-like and credential-shaped literal defaults are discarded before anything is built.
-- **Never fabricates.** What static analysis cannot establish is recorded as a gap. What the model cannot establish becomes a question. Neither is filled with a plausible value.
+- **Graph-grounded inference.** The coding CLI runs in an empty folder, not in your repository; Claude Code gets no tools at all. The model sees a bounded, extracted-only neighbourhood for one surface plus line-numbered excerpts. Citations to anything it was not shown are rejected.
+- **No secrets.** `.env` values are never read or recorded, only variable names and where they are used. Values that look like secrets are redacted by pattern, which cannot catch every format. Secret-like and credential-shaped literal defaults are discarded before anything is built.
+- **Gaps, not guesses.** What static analysis can tell it cannot establish is recorded as a gap, and an empty page is marked `unknown`, not `verified`. A construct no reader recognises can still be missed without a gap ([known limitations](docs/engineering/KNOWN-LIMITATIONS.md)). What the model cannot establish becomes a question. Neither is filled with a plausible value.
 - **Diagrams parse.** Every generated `.mmd` is run through the real Mermaid parser in CI.
 
 ## Monorepos
@@ -162,6 +166,10 @@ Endpoints, OpenAPI specs, schemas and environment declarations belong to the nea
 | [Rolling out across repos](docs/rollout.md) | Handing this to a team and many repositories |
 | [Security threat model](docs/security/threat-model.md) | Assets, trust boundaries, controls, severity |
 | [Troubleshooting](docs/troubleshooting.md) | When something looks wrong |
+| [Privacy](docs/privacy.md) | What leaves your machine, and when |
+| [Security policy](SECURITY.md) | Reporting a vulnerability privately |
+
+Questions and bugs: [open an issue](https://github.com/pavanyn2002/docugen/issues). Support is best effort.
 
 ## Development
 

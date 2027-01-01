@@ -67,25 +67,28 @@ export const configExtractor: Extractor<ConfigEntry> = {
       for (const [name, value] of fileDefaults) defaults.set(identity(workspace, name), value);
     }
 
-    // ── reads, from Python ────────────────────────────────────────────────────
-    const pythonFiles = (
-      await fg(['**/*.py'], { cwd: context.root, ignore: [...exclude], onlyFiles: true })
+    // ── reads, from other languages ───────────────────────────────────────────
+    const otherFiles = (
+      await fg([`**/*.{${Object.keys(ENV_READS).join(',')}}`], { cwd: context.root, ignore: [...exclude], onlyFiles: true })
     )
       .map(toPosix)
       .sort();
 
-    for (const relative of pythonFiles) {
+    for (const relative of otherFiles) {
       let contents: string;
       try {
         contents = await readRepoText(path.join(context.root, relative));
       } catch {
         continue;
       }
-      if (!/os\.(?:environ|getenv)/.test(contents)) continue;
+      const language = ENV_READS[path.posix.extname(relative).slice(1)] as EnvLanguage;
+      if (!language.hint.test(contents)) continue;
 
-      detected.add('python');
       const fileReads = new Map<string, SourceRef[]>();
-      collectPythonEnvReads(relative, contents, fileReads);
+      collectOtherEnvReads(relative, contents, fileReads);
+      // `ENV` and `env` are ordinary words elsewhere; only Python's hint names the module.
+      if (fileReads.size === 0 && language.name !== 'python') continue;
+      detected.add(language.name);
       const workspace = owningWorkspace(relative, workspaces);
       for (const [name, refs] of fileReads) {
         const key = identity(workspace, name);
@@ -130,7 +133,8 @@ export const configExtractor: Extractor<ConfigEntry> = {
     if (detected.size === 0) {
       return inapplicable<ConfigEntry>(
         'config',
-        [skip('config', 'no-config-source-detected', 'No environment variable reads or .env files were found.')],
+        [skip('config', 'no-config-source-detected', 'No .env file was found, and no environment variable read by its literal name in JavaScript, TypeScript, ' +
+          'Python, Ruby, Go, Java, Kotlin, PHP, C# or Rust.')],
         Date.now() - startedAt,
       );
     }
@@ -263,22 +267,64 @@ function isEnvObject(node: ts.Expression): boolean {
   return false;
 }
 
-/** `os.environ['FOO']`, `os.environ.get('FOO')`, `os.getenv('FOO')`. */
-export function collectPythonEnvReads(
+interface EnvLanguage {
+  readonly name: string;
+  /** Cheap test that a file may hold a read at all. */
+  readonly hint: RegExp;
+  /** Each captures a variable name written as a literal. */
+  readonly reads: readonly RegExp[];
+  /** A line that is only a comment. */
+  readonly comment?: RegExp;
+}
+
+const SLASHES = /^\s*(?:\/\/|\/?\*)/;
+const RUBY: EnvLanguage = {
+  name: 'ruby',
+  hint: /\bENV\b/,
+  reads: [/\bENV\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g, /\bENV\.(?:fetch|key\?|has_key\?|include\?)[(\s]\s*["']([A-Z][A-Z0-9_]*)["']/g],
+  comment: /^\s*#/,
+};
+const JVM_READS = [/\bSystem\.getenv\(\s*"([A-Z][A-Z0-9_]*)"/g];
+
+/** Languages other than JavaScript whose environment reads are listed, by file extension. */
+const ENV_READS: Readonly<Record<string, EnvLanguage>> = {
+  py: {
+    name: 'python',
+    hint: /os\.(?:environ|getenv)/,
+    reads: [
+      /os\.environ\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g,
+      /os\.environ\.get\(\s*["']([A-Z][A-Z0-9_]*)["']/g,
+      /os\.getenv\(\s*["']([A-Z][A-Z0-9_]*)["']/g,
+    ],
+  },
+  rb: RUBY,
+  rake: RUBY,
+  ru: RUBY,
+  go: { name: 'go', hint: /\bos\.(?:Getenv|LookupEnv)\b/, reads: [/\bos\.(?:Getenv|LookupEnv)\(\s*["`]([A-Z][A-Z0-9_]*)["`]/g], comment: SLASHES },
+  java: { name: 'java', hint: /System\.getenv/, reads: JVM_READS, comment: SLASHES },
+  kt: { name: 'kotlin', hint: /System\.getenv/, reads: JVM_READS, comment: SLASHES },
+  php: {
+    name: 'php',
+    hint: /env\s*\(|\$_ENV/,
+    reads: [/(?<![\w>:$])(?:getenv|env)\(\s*["']([A-Z][A-Z0-9_]*)["']/g, /\$_ENV\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g],
+    comment: /^\s*(?:\/\/|#|\/?\*)/,
+  },
+  cs: { name: 'csharp', hint: /GetEnvironmentVariable/, reads: [/\bEnvironment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]*)"/g], comment: SLASHES },
+  rs: { name: 'rust', hint: /\benv\b/, reads: [/\benv::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]*)"/g, /\b(?:option_)?env!\(\s*"([A-Z][A-Z0-9_]*)"/g], comment: SLASHES },
+};
+
+/** Environment variables a file reads, in a language of {@link ENV_READS}. */
+export function collectOtherEnvReads(
   file: string,
   contents: string,
   reads: Map<string, SourceRef[]>,
 ): void {
-  const lines = contents.split(/\r?\n/);
+  const language = ENV_READS[path.posix.extname(file).slice(1)];
+  if (language === undefined) return;
 
-  lines.forEach((line, index) => {
-    const patterns = [
-      /os\.environ\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g,
-      /os\.environ\.get\(\s*["']([A-Z][A-Z0-9_]*)["']/g,
-      /os\.getenv\(\s*["']([A-Z][A-Z0-9_]*)["']/g,
-    ];
-
-    for (const pattern of patterns) {
+  contents.split(/\r?\n/).forEach((line, index) => {
+    if (language.comment?.test(line) === true) return;
+    for (const pattern of language.reads) {
       for (const match of line.matchAll(pattern)) {
         const name = match[1];
         if (name === undefined) continue;

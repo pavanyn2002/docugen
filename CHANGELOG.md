@@ -2,6 +2,52 @@
 
 All notable changes to Docugen are documented here.
 
+## 2.2.0 — 2027-01-01
+
+Fixes from a review of 2.1.0 on repositories it had not seen. **Two are security
+fixes: upgrade before running Docugen on code you do not trust.** Generated pages
+change once: run `docgen sync` and commit the result.
+
+### Security
+
+- **A program in the repository could run on Windows.** `git` and the coding CLIs
+  were started by name, and Windows looks in the current folder first, so a
+  committed `git.exe` ran on a plain `extract`. Programs are now found on PATH
+  only, never inside the repository.
+- **AI mode loaded the repository's own agent settings.** Claude Code was started
+  in the repository without asking for trust, so a committed hook ran. Every CLI
+  now runs in an empty folder in your home folder. Claude Code gets no tools, no
+  MCP servers and only your own settings; Codex gets no shell and a read-only
+  sandbox. **Cursor Agent users** have to trust that folder once.
+- Links that lead out of the repository are no longer followed.
+- Git no longer starts an `fsmonitor` program named in a repository's config.
+
+### Changed
+
+- **`bootstrap` prints an estimate**, as `document` does, and stops above
+  `document.confirmAboveTokens` unless `--yes` is passed. Scripts that run it on a
+  large repository need the flag.
+- A page that lists nothing is marked `confidence: unknown`, not `verified`, and
+  says that finding nothing is not proof.
+- An endpoint whose prefix could not be read says `path unresolved` on its row.
+
+### Added
+
+- NestJS queue consumers and schedules: `@Processor`, `@Cron`, `@Interval`,
+  `@Timeout`.
+- Environment variables read in Ruby, Go, Java, Kotlin, PHP, C# and Rust.
+- FastAPI prefixes kept in a pydantic settings class (`settings.API_V1_STR`). The
+  default is used, with a gap saying the environment can change it.
+- Kysely is named as not read, and its migrations are reported.
+- [Security policy](SECURITY.md) and [privacy](docs/privacy.md) pages.
+
+### Fixed
+
+- Express apps are found whatever the import is called, and with
+  `require('express')()`.
+- One file nested thousands of levels deep no longer ends the run, in any language.
+- `$&` and `$$` in source code reached the model altered in `bootstrap` prompts.
+
 ## 2.1.0 — 2026-12-31
 
 Docgen now reports a change in what a handler does, not only in its route, and

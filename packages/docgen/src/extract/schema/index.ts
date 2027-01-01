@@ -99,13 +99,14 @@ export const schemaExtractor: Extractor<SchemaEntry> = {
 
       if (result.entries.length === 0 && result.gaps.length === 0) continue;
 
-      detected.push(provider.id);
+      // A reader that only reported what it could not read is not a source of the page.
+      if (result.entries.length > 0) detected.push(provider.id);
       entries.push(...result.entries);
       gaps.push(...result.gaps);
       context.logger.debug(`schema: ${provider.id} found ${result.entries.length} entries`);
     }
 
-    if (detected.length === 0) {
+    if (entries.length === 0 && gaps.length === 0) {
       return inapplicable<SchemaEntry>(
         'schema',
         [

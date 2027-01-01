@@ -14,7 +14,7 @@ Generated documentation makes this worse at scale, not better, unless the genera
 
 Came from a parser reading real code, or from a named developer's recorded answer.
 
-Rendered without a badge on the structural pages (`routes.md`, `api.md`, `schema.md`, …) because those pages are entirely verified and say so at the top. Rendered with an explicit `verified` badge on behaviour pages, where it sits next to inferred content.
+Rendered without a badge on the structural pages (`routes.md`, `api.md`, `schema.md`, …) because those pages are entirely verified and say so at the top. Rendered with an explicit `verified` badge on behaviour pages, where it sits next to inferred content. A structural page that lists nothing says `unknown` at the top instead: finding nothing does not prove there is nothing.
 
 **What it guarantees:** every statement traces to a file and line, or to a person and a date. If a `verified` statement is wrong, either the code changed and the docs are stale (`docgen check` catches that), or a developer answered incorrectly (`docgen answer` again, and it is replaced).
 

@@ -43,6 +43,7 @@ export const knexProvider: SchemaProvider = {
     // have their own database, and their migrations must not be interleaved.
     const byDirectory = new Map<string, { file: string; steps: readonly Step[]; gaps: readonly Gap[] }[]>();
     const strayGaps: Gap[] = [];
+    const kysely: string[] = [];
 
     for (const relative of files) {
       let contents: string;
@@ -54,7 +55,10 @@ export const knexProvider: SchemaProvider = {
       if (!/\.schema\b/.test(contents)) continue;
       // Kysely migrations also export `up` and call `db.schema.createTable`,
       // through a different builder that this reader would misread.
-      if (/['"]kysely['"]/.test(contents)) continue;
+      if (/['"]kysely['"]/.test(contents)) {
+        if (/\.(?:createTable|alterTable)\s*\(/.test(contents)) kysely.push(relative);
+        continue;
+      }
 
       const migration = /\bup\b/.test(contents) ? readMigration(relative, contents) : undefined;
       if (migration === undefined) {
@@ -66,6 +70,17 @@ export const knexProvider: SchemaProvider = {
       }
       const directory = path.posix.dirname(relative);
       byDirectory.set(directory, [...(byDirectory.get(directory) ?? []), { file: relative, ...migration }]);
+    }
+
+    if (kysely.length > 0) {
+      strayGaps.push({
+        extractor: 'schema',
+        kind: 'kysely-migrations-not-read',
+        message:
+          `${kysely.length} file(s) create or change tables with Kysely, which docgen does not read. ` +
+          'Those tables are not listed.',
+        source: { file: kysely.sort(compareStrings)[0] as string },
+      });
     }
 
     const entries: SchemaEntry[] = [];

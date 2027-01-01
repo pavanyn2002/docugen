@@ -10,6 +10,7 @@ import { parseAmqpJobs } from './amqp.js';
 import { parseCodeJobs } from './code-jobs.js';
 import { extractManifestJobs } from './manifests.js';
 import { extractPythonJobs } from './python-jobs.js';
+import { extractNestJobs } from './nest-jobs.js';
 import { extractSpringJobs } from './spring-jobs.js';
 import { extractRailsJobs } from './rails-jobs.js';
 import { extractLaravelJobs } from './laravel-jobs.js';
@@ -80,6 +81,9 @@ export const jobsExtractor: Extractor<JobEntry> = {
       }
     }
 
+    const nest = await extractNestJobs({ root: context.root, exclude });
+    for (const entry of nest.entries) if (entry.channel !== undefined) workerQueues.add(entry.channel);
+
     // Queue producers and workers usually live in different modules. Evaluate
     // the repository as a whole before claiming that a consumer is external.
     for (const [queue, source] of declaredQueues) {
@@ -106,6 +110,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
     // Workers outside the JavaScript runtime. Without these a Python or Java
     // service showed an empty Background jobs page that read as "nothing runs".
     for (const other of [
+      nest,
       await extractPythonJobs({ root: context.root, exclude }),
       await extractSpringJobs({ root: context.root, exclude }),
       await extractRailsJobs({ root: context.root, exclude }),
@@ -128,7 +133,7 @@ export const jobsExtractor: Extractor<JobEntry> = {
           skip(
             'jobs',
             'no-job-source-detected',
-            'No queue consumer, cron schedule, scheduled workflow, Celery/RQ/APScheduler job, Spring ' +
+            'No queue consumer, cron schedule, scheduled workflow, Celery/RQ/APScheduler job, NestJS or Spring ' +
               'scheduled method or message listener, or Rails, Laravel, Symfony or .NET job was found.',
           ),
         ],

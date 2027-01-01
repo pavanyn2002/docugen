@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const processBoundary = vi.hoisted(() => ({ execFile: vi.fn() }));
 const sdk = vi.hoisted(() => ({ create: vi.fn(), construct: vi.fn(), loadError: false }));
@@ -9,51 +12,73 @@ vi.mock('@anthropic-ai/sdk', () => ({ default: class {
   messages = { create: sdk.create };
 } }));
 
-import { createCliBackend, resolveCommand, buildInvocation, pickExecutable } from '../src/agents/cli-backend.js';
+import { agentWorkspace, createCliBackend, resolveCommand, buildInvocation } from '../src/agents/cli-backend.js';
 import { createApiBackend } from '../src/agents/api.js';
 import { getBackends, getBackend, probeBackends, resolveBackend } from '../src/agents/registry.js';
 import type { AgentId, AgentRequest } from '../src/agents/types.js';
 
 const request: AgentRequest = { cwd: 'fixture-repo', prompt: 'Document this source.', timeoutMs: 100 };
-afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
+const NATIVE = process.platform === 'win32' ? '.exe' : '';
+const temporary: string[] = [];
+function temporaryFolder(): string {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'docgen-agents-'));
+  temporary.push(folder);
+  return folder;
+}
+beforeEach(() => { const home = temporaryFolder(); vi.spyOn(os, 'homedir').mockReturnValue(home); });
+afterEach(() => {
+  vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers();
+  for (const folder of temporary.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
+});
 
-function mockProcess(options: { path?: string; probeError?: Error; output?: string; stderr?: string; error?: Error; stdin?: boolean } = {}) {
+/** A folder on PATH holding the named programs, and a child process that answers as told. */
+function mockProcess(options: { extension?: string; missing?: boolean; output?: string; stderr?: string; error?: Error; stdin?: boolean } = {}) {
+  const bin = temporaryFolder();
+  for (const name of options.missing === true ? [] : ['tool', 'claude', 'codex', 'cursor-agent']) {
+    fs.writeFileSync(path.join(bin, name + (options.extension ?? NATIVE)), '', { mode: 0o755 });
+  }
+  vi.stubEnv('PATH', bin);
   const stdin = new EventEmitter() as EventEmitter & { end: ReturnType<typeof vi.fn> };
   stdin.end = vi.fn(() => stdin.emit('error', new Error('pipe closed')));
-  processBoundary.execFile.mockImplementation((command, _args, _options, callback) => {
-    if (command === 'where' || command === 'which') callback(options.probeError ?? null, options.path ?? 'tool.exe', '');
-    else callback(options.error ?? null, options.output ?? '  Model output  ', options.stderr ?? '');
+  processBoundary.execFile.mockImplementation((_command, _args, _options, callback) => {
+    callback(options.error ?? null, options.output ?? '  Model output  ', options.stderr ?? '');
     return { stdin: options.stdin === false ? null : stdin };
   });
-  return stdin;
+  return { stdin, bin };
 }
 
 describe('CLI inference process boundary', () => {
   const backend = () => createCliBackend({ id: 'fixture', name: 'Fixture CLI', command: 'tool', setupHint: 'Install it.', args: () => ['--model', 'safe-model'] });
   it('resolves a directly executable binary and streams prompts through stdin', async () => {
-    const stdin = mockProcess();
+    const { stdin, bin } = mockProcess();
     expect(await backend().isAvailable()).toBe(true);
     expect(await backend().run(request)).toEqual({ ok: true, text: 'Model output' });
     expect(stdin.end).toHaveBeenCalledWith(request.prompt);
-    expect(processBoundary.execFile).toHaveBeenLastCalledWith('tool.exe', ['--model', 'safe-model'], expect.objectContaining({ cwd: request.cwd, timeout: 100, windowsHide: true }), expect.any(Function));
+    expect(processBoundary.execFile).toHaveBeenLastCalledWith(path.join(bin, `tool${NATIVE}`), ['--model', 'safe-model'], expect.objectContaining({ cwd: agentWorkspace(), timeout: 100, windowsHide: true }), expect.any(Function));
   });
-  it('uses the Unix command lookup boundary', async () => {
-    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { ...descriptor, value: 'linux' });
-    try { mockProcess({ path: '/usr/bin/tool' }); expect(await resolveCommand('tool')).toBe('/usr/bin/tool'); }
-    finally { Object.defineProperty(process, 'platform', descriptor); }
-    expect(processBoundary.execFile).toHaveBeenCalledWith('which', ['tool'], expect.any(Object), expect.any(Function));
+  it('runs in an empty folder of its own, never in the repository', async () => {
+    mockProcess();
+    await backend().run({ ...request, cwd: temporaryFolder() });
+    const { cwd } = processBoundary.execFile.mock.calls[0]![2] as { cwd: string };
+    expect(cwd.startsWith(os.homedir())).toBe(true);
+    expect(fs.readdirSync(cwd)).toEqual([]);
+  });
+  it('never runs a program the repository supplies', async () => {
+    const { bin } = mockProcess();
+    expect(resolveCommand('tool', bin)).toBeUndefined();
+    expect(await backend().run({ ...request, cwd: bin })).toMatchObject({ ok: false, reason: expect.stringContaining('not on PATH') });
+    expect(processBoundary.execFile).not.toHaveBeenCalled();
   });
   it('reports missing executables before spawning inference', async () => {
-    mockProcess({ probeError: new Error('not found') });
+    mockProcess({ missing: true });
     expect(await backend().isAvailable()).toBe(false);
-    expect(await backend().run(request)).toEqual({ ok: false, reason: 'tool is not on PATH' });
+    expect(await backend().run(request)).toMatchObject({ ok: false, reason: expect.stringContaining('tool is not on PATH') });
   });
   it('rejects shell metacharacters from model arguments', async () => {
     mockProcess();
     const unsafe = createCliBackend({ id: 'unsafe', name: 'Unsafe', command: 'tool', setupHint: '', args: () => ['model&delete'] });
     expect(await unsafe.run(request)).toMatchObject({ ok: false, reason: expect.stringContaining('not safe') });
-    expect(processBoundary.execFile).toHaveBeenCalledTimes(1);
+    expect(processBoundary.execFile).not.toHaveBeenCalled();
   });
   it.each([
     { output: '', expected: 'returned no output' },
@@ -64,23 +89,18 @@ describe('CLI inference process boundary', () => {
     mockProcess(options);
     expect(await backend().run(request)).toMatchObject({ ok: false, reason: expect.stringContaining(expected) });
   });
-  it('runs Windows shims verbatim and supports a process without stdin', async () => {
-    mockProcess({ path: 'tool.cmd', stdin: false, output: '{"text":"Card"}' });
+  it.runIf(process.platform === 'win32')('runs Windows shims verbatim and supports a process without stdin', async () => {
+    const { bin } = mockProcess({ extension: '.cmd', stdin: false, output: '{"text":"Card"}' });
     const parsed = createCliBackend({ id: 'parsed', name: 'Parsed', command: 'tool', setupHint: '', args: () => [], parseOutput: (text) => (JSON.parse(text) as { text: string }).text });
     expect(await parsed.run(request)).toEqual({ ok: true, text: 'Card' });
-    expect(processBoundary.execFile).toHaveBeenLastCalledWith(expect.any(String), ['/d', '/s', '/c', '""tool.cmd""'], expect.objectContaining({ windowsVerbatimArguments: true }), expect.any(Function));
+    expect(processBoundary.execFile).toHaveBeenLastCalledWith(expect.any(String), ['/d', '/s', '/c', `""${path.join(bin, 'tool.cmd')}""`], expect.objectContaining({ windowsVerbatimArguments: true }), expect.any(Function));
   });
-  it('selects shell invocation defaults and executable candidates deterministically', () => {
+  it('selects shell invocation defaults', () => {
     vi.stubEnv('COMSPEC', undefined);
     expect(buildInvocation('tool.bat', ['-p']).command).toBe('cmd.exe');
     vi.stubEnv('COMSPEC', 'custom-shell.exe');
     expect(buildInvocation('tool.cmd', []).command).toBe('custom-shell.exe');
     expect(buildInvocation('tool.exe', ['-p'])).toEqual({ command: 'tool.exe', args: ['-p'], verbatim: false });
-    expect(pickExecutable(' tool\n tool.cmd\n TOOL.EXE\n', 'win32')).toBe('TOOL.EXE');
-    expect(pickExecutable('tool\n', 'win32')).toBeUndefined();
-    expect(pickExecutable('tool.cmd\n', 'win32')).toBe('tool.cmd');
-    expect(pickExecutable('\n', 'linux')).toBeUndefined();
-    expect(pickExecutable('/usr/bin/tool\n', 'linux')).toBe('/usr/bin/tool');
   });
 });
 
@@ -124,14 +144,15 @@ describe('backend policy selection', () => {
     expect(() => getBackend('missing' as AgentId)).toThrow("Unknown agent backend 'missing'");
   });
   it('tells the user how to trust the directory when Cursor Agent refuses an untrusted one', async () => {
-    mockProcess({ path: 'cursor-agent.exe', error: new Error('Command failed'), stderr: '⚠ Workspace Trust Required\n  Pass --trust, --yolo, or -f if you trust this directory' });
+    mockProcess({ error: new Error('Command failed'), stderr: '⚠ Workspace Trust Required\n  Pass --trust, --yolo, or -f if you trust this directory' });
     const outcome = await getBackend('cursor').run(request);
     const reason = outcome.ok ? '' : outcome.reason;
     expect(reason).toContain('run `agent` once');
+    expect(reason).toContain(agentWorkspace());
     expect(reason).toContain('never passes --trust');
   });
   it('adds no trust advice to an unrelated Cursor Agent failure', async () => {
-    mockProcess({ path: 'cursor-agent.exe', error: new Error('Command failed'), stderr: 'usage limit reached' });
+    mockProcess({ error: new Error('Command failed'), stderr: 'usage limit reached' });
     const outcome = await getBackend('cursor').run(request);
     expect(outcome.ok ? '' : outcome.reason).not.toContain('trust');
   });
@@ -143,15 +164,30 @@ describe('backend policy selection', () => {
     await backend.run({ ...request, model: 'model-id' });
     expect(processBoundary.execFile.mock.calls.some((call) => (call[1] as string[]).includes('model-id'))).toBe(true);
   });
+  it('gives Claude Code no tools, no MCP servers and no repository settings', async () => {
+    mockProcess();
+    await getBackend('claude').run(request);
+    const args = processBoundary.execFile.mock.calls[0]![1] as string[];
+    expect(args[args.indexOf('--tools') + 1]).toBe('');
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('user');
+    expect(args).toContain('--strict-mcp-config');
+  });
+  it('turns the Codex shell off and holds it to a read-only sandbox', async () => {
+    mockProcess();
+    await getBackend('codex').run(request);
+    const args = (processBoundary.execFile.mock.calls[0]![1] as string[]).join(' ');
+    expect(args).toContain('--sandbox read-only');
+    expect(args).toContain('--disable shell_tool');
+  });
   it('selects the first available permitted provider', async () => {
     mockProcess();
     expect((await resolveBackend('auto', ['codex', 'cursor'])).id).toBe('codex');
-    mockProcess({ probeError: new Error('not installed') });
+    mockProcess({ missing: true });
     expect((await resolveBackend('auto')).id).toBe('api');
     expect(getBackends()).toHaveLength(4);
   });
   it('reports unavailable explicit providers and fully blocked policies', async () => {
-    mockProcess({ probeError: new Error('not installed') });
+    mockProcess({ missing: true });
     await expect(resolveBackend('claude')).rejects.toThrow('not available');
     await expect(resolveBackend('claude', ['codex'])).rejects.toThrow('not allowed');
     await expect(resolveBackend('claude', [])).rejects.toMatchObject({ remedy: expect.stringContaining('local-only policy blocks inference') });

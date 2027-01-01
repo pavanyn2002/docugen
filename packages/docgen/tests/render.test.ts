@@ -119,7 +119,8 @@ describe('front matter', () => {
 
     for (const file of files.filter((candidate) => candidate.path.endsWith('.md'))) {
       expect(file.contents).toMatch(/^---\ngenerated: true\n/);
-      expect(file.contents).toContain('confidence: verified');
+      // A page that found nothing has verified nothing.
+      expect(file.contents).toContain(/docgen found no/.test(file.contents) ? 'confidence: unknown' : 'confidence: verified');
       expect(file.contents).toContain('engine_version:');
       expect(file.contents).toContain(GENERATED_MARKER);
     }
@@ -243,7 +244,7 @@ describe('empty sections state why they are empty', () => {
     const files = renderAll(await runOn(path.join(FIXTURES, 'prisma-app')));
     const jobs = fileNamed(files, 'jobs.md');
 
-    expect(jobs).toContain('No jobs were found in this repository');
+    expect(jobs).toContain('docgen found no background jobs it can read');
     expect(jobs).toContain('No queue consumer, cron schedule, scheduled workflow');
   });
 

@@ -102,7 +102,7 @@ If every surface fails, the command exits `1` (`inference-failed`) after listing
 warn    health — Cursor Agent failed: … Workspace Trust Required … Do you trust the contents of this directory?
 ```
 
-Cursor Agent refuses to work in a directory it has not trusted before. Run `agent` once in the repository and choose to trust it, then run docgen again. docgen never passes `--trust` for you, because that lets Cursor Agent execute code in your repository. A project you have already opened in Cursor is normally trusted already.
+Cursor Agent refuses to work in a directory it has not trusted before. docgen runs it in an empty folder, `.docugen/agent-workspace` in your home folder, never in your repository. Run `agent` once in that folder and choose to trust it, then run docgen again. docgen never passes `--trust` for you. A project you have already opened in Cursor is normally trusted already.
 
 ## `docgen check` fails and I did not touch the docs
 

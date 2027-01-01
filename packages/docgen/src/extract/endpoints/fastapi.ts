@@ -341,9 +341,9 @@ function topLevelElements(inside: string): readonly string[] {
   return elements;
 }
 
-export function analyseFastApiFile(file: string, rawContents: string): FileAnalysis {
+export function analyseFastApiFile(file: string, rawContents: string, settings: ReadonlyMap<string, string> = new Map()): FileAnalysis {
   const contents = stripPythonComments(rawContents);
-  const constants = moduleStringConstants(contents);
+  const constants = new Map([...settings, ...moduleStringConstants(contents)]);
   const unresolvedPaths: { variable: string; expression: string; line: number }[] = [];
   const unresolvedMethods: { variable: string; expression: string; line: number }[] = [];
 
@@ -559,6 +559,58 @@ export function analyseFastApiFile(file: string, rawContents: string): FileAnaly
   return { file, routers, registrations, includes, imports: readPythonImports(contents), unresolvedPaths, unresolvedMethods };
 }
 
+/**
+ * String defaults of settings objects a file imports, by the name it uses:
+ * `settings.API_V1_STR` -> `/api/v1`. The official FastAPI template mounts its
+ * whole API at a prefix kept on a pydantic `Settings` class, in another module.
+ */
+async function settingsDefaults(root: string, file: string, contents: string, files: ReadonlySet<string>): Promise<ReadonlyMap<string, string>> {
+  const values = new Map<string, string>();
+  for (const [name, specifier] of readPythonImports(contents)) {
+    if (!new RegExp(`\\b${name}\\.\\w`).test(contents)) continue;
+    const exported = specifier.split('.').pop() as string;
+    const module = resolvePythonModule(file, stripLastSegment(specifier), files);
+    if (module === undefined) continue;
+    let text: string;
+    try {
+      text = stripPythonComments(await readRepoText(path.join(root, module)));
+    } catch {
+      continue;
+    }
+    const created = new RegExp(`^${exported}[ \\t]*(?::[^=\\n]+)?=[ \\t]*(\\w+)\\(([^\\n]*)`, 'm').exec(text);
+    if (created === null) continue;
+    const header = new RegExp(`^class[ \\t]+${created[1] as string}\\b[^\\n]*:[ \\t]*$`, 'm').exec(text);
+    if (header === null) continue;
+    const rest = text.slice(header.index + header[0].length).replace(/^\r?\n/, '');
+    const body = rest.slice(0, /^\S/m.exec(rest)?.index ?? rest.length);
+    const indent = /^[ \t]+(?=\S)/m.exec(body)?.[0];
+    if (indent === undefined) continue;
+    const fields = moduleStringConstants(body.split(/\r?\n/).map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line)).join('\n'));
+    for (const [field, value] of fields) {
+      // Given to the constructor or assigned in a method: the default is not what is used.
+      if (new RegExp(`\\b${field}[ \\t]*=`).test(created[2] as string) || new RegExp(`\\bself\\.${field}[ \\t]*=(?!=)`).test(body)) continue;
+      values.set(`${name}.${field}`, value);
+    }
+  }
+  return values;
+}
+
+/** A settings default can be replaced by the environment, so each prefix read from one says so. */
+function settingsPrefixGaps(file: string, contents: string, settings: ReadonlyMap<string, string>): readonly Gap[] {
+  const gaps: Gap[] = [];
+  for (const [name, value] of settings) {
+    const use = new RegExp(`\\bprefix[ \\t]*=[^,)\\n]*\\b${name.replace('.', '\\.')}\\b`).exec(contents);
+    if (use === null) continue;
+    gaps.push({
+      extractor: 'endpoints',
+      kind: 'fastapi-prefix-from-settings',
+      message: `A prefix is taken from ${name}. Its default in the code, '${value}', is used in the paths listed; the environment can change it.`,
+      source: { file, line: lineOf(contents, use.index) },
+    });
+  }
+  return gaps;
+}
+
 export async function extractFastApiEndpoints(args: {
   root: string;
   exclude: readonly string[];
@@ -572,6 +624,7 @@ export async function extractFastApiEndpoints(args: {
   if (files.length === 0) return EMPTY;
 
   const fileSet = new Set(files);
+  const gaps: Gap[] = [];
   const analyses = new Map<string, FileAnalysis>();
   const routerClasses = new RouterClassResolver(args.root, fileSet);
 
@@ -591,15 +644,15 @@ export async function extractFastApiEndpoints(args: {
     const importsFastApi = FASTAPI_IMPORT.test(contents);
     if (!importsFastApi && !/\w+Router\s*\(|\.include_router\s*\(/.test(contents)) continue;
 
-    const raw = analyseFastApiFile(relative, contents);
+    const settings = await settingsDefaults(args.root, relative, contents, fileSet);
+    const raw = analyseFastApiFile(relative, contents, settings);
     const analysis = await confirmRouters(raw, importsFastApi, routerClasses);
     if (analysis.routers.size === 0 && analysis.registrations.length === 0) continue;
     analyses.set(relative, analysis);
+    gaps.push(...settingsPrefixGaps(relative, contents, settings));
   }
 
   if (analyses.size === 0) return EMPTY;
-
-  const gaps: Gap[] = [];
 
   /**
    * Where each (file, router variable) is mounted — the prefix contributed by

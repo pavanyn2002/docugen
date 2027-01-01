@@ -19,6 +19,7 @@
     "COMSPEC": {"name":"COMSPEC","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false,"default":"'cmd.exe'"},
     "DOCGEN_GLOB_VERIFY": {"name":"DOCGEN_GLOB_VERIFY","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false},
     "DOCGEN_NO_CONFIG_EXEC": {"name":"DOCGEN_NO_CONFIG_EXEC","kind":"env","secretLike":false,"declared":false},
+    "PATH": {"name":"PATH","kind":"env","workspace":"packages/docgen","secretLike":false,"declared":false},
     "PYTHON": {"name":"PYTHON","kind":"env","secretLike":false,"declared":false,"default":"'python3'"}
   },
   "jobs": {},

@@ -4,7 +4,7 @@ Measured numbers only. Each table says what was run, on what and when. Do not
 compare numbers across environments. Re-measure on the same machine before and
 after a change that claims to make something faster.
 
-## 2.1 (unreleased), 2026-12-28
+## 2.1, 2026-12-28
 
 Before is the published 2.0.0 package from npm. After is this branch. Both ran on
 the same container (4 vCPU, Node 22.23.5), with the same clones, truth and

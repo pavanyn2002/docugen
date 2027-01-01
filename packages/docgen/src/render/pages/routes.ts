@@ -1,7 +1,7 @@
 import type { GenerationContext } from '../../types/core.js';
 import type { RouteEntry, RoutesResult } from '../../types/entries.js';
 import type { StackReport } from '../../detect/stack.js';
-import { renderGaps, renderInapplicable, renderProvenance, renderUnsupportedForPage } from '../common.js';
+import { laneOf, renderGaps, renderInapplicable, renderProvenance, renderUnsupportedForPage } from '../common.js';
 import { certaintyBadge, cell, code, renderFrontMatter, section, sourceLink, table, warning } from '../markdown.js';
 
 /**
@@ -18,10 +18,10 @@ export function renderRoutesPage(args: {
   outDir: string;
 }): string {
   const { result, stack, context, outDir } = args;
-  const head = renderFrontMatter({ title: 'Routes', confidence: 'verified', context });
+  const head = renderFrontMatter({ title: 'Routes', confidence: laneOf(result), context });
 
   if (!result.applicable) {
-    return `${head}# Routes and screens\n\n${renderInapplicable(result, stack)}`;
+    return `${head}# Routes and screens\n\n${renderInapplicable(result, stack, outDir)}`;
   }
 
   const screens = result.entries.filter(

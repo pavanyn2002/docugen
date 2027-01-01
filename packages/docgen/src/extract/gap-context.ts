@@ -17,7 +17,7 @@ const FRAMEWORKS: Readonly<Record<string, string>> = {
   symfony: 'symfony', doctrine: 'doctrine', laravel: 'laravel', rails: 'rails',
   flask: 'flask', fastapi: 'fastapi', drf: 'django-rest-framework', django: 'django', urlconf: 'django', channels: 'django-channels',
   sqlalchemy: 'sqlalchemy', celery: 'celery', rq: 'rq', apscheduler: 'apscheduler',
-  nest: 'nestjs', trpc: 'trpc', fastify: 'fastify', mikro: 'mikro-orm', drizzle: 'drizzle', knex: 'knex', next: 'nextjs',
+  nest: 'nestjs', trpc: 'trpc', fastify: 'fastify', mikro: 'mikro-orm', drizzle: 'drizzle', knex: 'knex', kysely: 'kysely', next: 'nextjs',
   go: 'go', gorm: 'gorm', ent: 'ent', grpc: 'grpc', graphql: 'graphql',
 };
 

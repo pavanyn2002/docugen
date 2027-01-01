@@ -14,7 +14,7 @@ import { extractFastApiEndpoints } from '../src/extract/endpoints/fastapi.js';
 import { extractDjangoEndpoints } from '../src/extract/endpoints/django.js';
 import { extractNestEndpoints } from '../src/extract/endpoints/nest.js';
 import { crossCheckAgainstSpec } from '../src/extract/endpoints/openapi.js';
-import { configExtractor, collectEnvReads, collectPythonEnvReads, collectEnvDeclarations } from '../src/extract/config/index.js';
+import { configExtractor, collectEnvReads, collectOtherEnvReads, collectEnvDeclarations } from '../src/extract/config/index.js';
 import { depsExtractor, findCycles, packageNameOf } from '../src/extract/deps/index.js';
 import { enrichGraphWithTypeScriptSymbols } from '../src/graph/symbols.js';
 import { enrichGraphWithPythonSymbols } from '../src/graph/python-symbols.js';
@@ -93,7 +93,7 @@ describe('environment, dependency and route-table boundaries', () => {
     expect([...defaults.entries()]).toEqual([['PORT', "'3000'"], ['BRACKET', "'safe'"], ['MODE', "'production'"], ['RIGHT', "'fallback'"]]);
     expect(reads.has('lowercase')).toBe(false);
     const python = new Map<string, SourceRef[]>();
-    collectPythonEnvReads('env.py', "os.getenv('SAME'); os.getenv('SAME'); os.environ.get('OTHER'); os.environ['LAST']", python);
+    collectOtherEnvReads('env.py', "os.getenv('SAME'); os.getenv('SAME'); os.environ.get('OTHER'); os.environ['LAST']", python);
     expect(python.get('SAME')).toHaveLength(2);
     const declarations = new Map<string, SourceRef[]>();
     collectEnvDeclarations('.env', 'export PORT=3000\nPORT=4000\ninvalid text\n#ignored', declarations);

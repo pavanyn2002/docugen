@@ -1,4 +1,4 @@
-import type { ExtractResult, ExtractorId, Gap } from '../types/core.js';
+import type { ExtractResult, ExtractorId, Gap, TrustLane } from '../types/core.js';
 import type { StackReport } from '../detect/stack.js';
 import { note, section, sourceLink, table, warning } from './markdown.js';
 
@@ -10,12 +10,22 @@ import { note, section, sourceLink, table, warning } from './markdown.js';
  * indistinguishable unless stated. Every page therefore says which one applies.
  */
 
+/** An empty page proves nothing: what it would list may be written in a way docgen does not read. */
+export function laneOf(result: ExtractResult): TrustLane {
+  return result.entries.length === 0 ? 'unknown' : 'verified';
+}
+
+const SUBJECT: Readonly<Record<ExtractorId, string>> = {
+  routes: 'screens', schema: 'tables or collections', deps: 'module dependencies',
+  endpoints: 'API endpoints', jobs: 'background jobs', config: 'environment variables',
+};
+
 /** Explains an empty page, rather than leaving it to be read as "nothing here". */
-export function renderInapplicable(result: ExtractResult, stack: StackReport): string {
+export function renderInapplicable(result: ExtractResult, stack: StackReport, outDir: string): string {
   const reasons = result.skips.map((skip) => `- ${skip.message}`);
   const relevant = stack.unsupported.filter((tech) => tech.covers.length === 0);
 
-  let body = `No ${result.extractor} were found in this repository.\n\n`;
+  let body = `docgen found no ${SUBJECT[result.extractor]} it can read. That is not proof that there are none.\n\n`;
   if (reasons.length > 0) body += `${reasons.join('\n')}\n\n`;
 
   if (relevant.length > 0) {
@@ -36,7 +46,7 @@ export function renderInapplicable(result: ExtractResult, stack: StackReport): s
     ]);
   }
 
-  return body;
+  return body + renderGaps(result.gaps, outDir);
 }
 
 /**

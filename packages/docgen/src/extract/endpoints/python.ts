@@ -251,7 +251,7 @@ export function evaluatePythonString(expression: string, constants: ReadonlyMap<
           if (whole === '{{') return '{';
           if (whole === '}}') return '}';
           const name = (field ?? '').trim();
-          const known = /^[A-Za-z_]\w*$/.test(name) ? constants.get(name) : undefined;
+          const known = constants.get(name);
           if (known === undefined) failed = true;
           return known ?? '';
         });
@@ -259,7 +259,7 @@ export function evaluatePythonString(expression: string, constants: ReadonlyMap<
       out += value;
       continue;
     }
-    const known = /^[A-Za-z_]\w*$/.test(part) ? constants.get(part) : undefined;
+    const known = constants.get(part);
     if (known === undefined) return undefined;
     out += known;
   }

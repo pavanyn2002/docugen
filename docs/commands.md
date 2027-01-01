@@ -19,7 +19,7 @@ updates. `sync` and `check` validate these guides offline. See
 
 Every command, every flag.
 
-**Cost:** only `bootstrap` calls a model. Everything else is free, makes no network call, and is safe to run in a loop or across a whole fleet.
+**Cost:** only `bootstrap`, `document` and `audit-docs` call a model. Everything else is free, makes no network call, and is safe to run in a loop or across a whole fleet.
 
 ## Global options
 
@@ -316,7 +316,7 @@ Always exits 0. Findings are observations for a human to judge, not failures. Th
 **One of the three commands that call a model**, with `document` and `audit-docs`. Infers a feature card per surface using a coding CLI you have already signed in to.
 
 ```bash
-docgen bootstrap --dry-run     # what would run, and which backends exist
+docgen bootstrap --dry-run     # what would run, and about how many tokens
 docgen bootstrap --limit 5     # bounded first run
 docgen bootstrap               # all surfaces
 docgen bootstrap --force       # ignore the cache
@@ -324,10 +324,13 @@ docgen bootstrap --force       # ignore the cache
 
 | Flag | Effect |
 |---|---|
-| `--dry-run` | Report surfaces and available backends. No model call, nothing written. |
+| `--dry-run` | Report surfaces, the estimated input tokens and available backends. No model call, nothing written. |
+| `--yes` | Proceed when the estimate is above `document.confirmAboveTokens`. |
 | `--limit <n>` | Only process the first N surfaces. |
 | `--force` | Regenerate every surface, even ones whose inputs are unchanged. |
 | `--no-verify` | Skip the second pass that re-checks every card statement. Halves the cost. |
+
+**Cost control.** The number of model calls and an input-token estimate are printed before anything is sent. A run estimated above `document.confirmAboveTokens` (400,000 by default) stops with `bootstrap-cost-unconfirmed` until you pass `--yes`, `--limit`, `--only` or `--no-verify`.
 
 **Caching.** A surface is re-inferred only when its code or its recorded answers changed, or when the prompt version changed. Everything else is reused for free. This is what makes it affordable to run repeatedly.
 
@@ -369,6 +372,8 @@ Note that the cache key does **not** include the backend, so switching from Code
 | `codex` | `codex exec` | Install the Codex CLI and run `codex login`. |
 | `cursor` | `cursor-agent -p` | Install cursor-agent and sign in to Cursor. |
 | `api` | Anthropic API | `npm i @anthropic-ai/sdk` and set `ANTHROPIC_API_KEY`. For CI, where no interactive CLI is signed in. |
+
+Each CLI is started in an empty folder (`.docugen/agent-workspace` in your home folder), never in your repository, so hooks, settings and instructions committed to a repository are not loaded. A copy of a CLI, or of `git`, inside the repository is never run.
 
 An explicitly configured backend that is unavailable is an error, never a silent downgrade — switching models changes both what the documentation says and what it costs.
 

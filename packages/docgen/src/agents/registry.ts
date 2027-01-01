@@ -1,4 +1,4 @@
-import { createCliBackend } from './cli-backend.js';
+import { agentWorkspace, createCliBackend } from './cli-backend.js';
 import { createApiBackend } from './api.js';
 import { DocgenError } from '../util/errors.js';
 import type { AgentBackend, AgentId } from './types.js';
@@ -16,6 +16,10 @@ import { AGENT_IDS } from './types.js';
  * `claude -p` prints the assistant's text to stdout and exits.
  * `--output-format text` pins that, so a future default change cannot start
  * feeding us JSON that the card parser would reject as unreadable.
+ *
+ * The rest makes it a plain text model: no tools, no MCP servers, and only the
+ * user's own settings. Source code in the prompt may carry instructions meant
+ * for the model, so it is given nothing to act with.
  */
 const claudeBackend = createCliBackend({
   id: 'claude',
@@ -25,21 +29,37 @@ const claudeBackend = createCliBackend({
     '-p',
     '--output-format',
     'text',
+    '--tools',
+    '',
+    '--strict-mcp-config',
+    '--setting-sources',
+    'user',
     ...(request.model === undefined ? [] : ['--model', request.model]),
   ],
   setupHint: 'Install Claude Code and run `claude` once to sign in.',
+  hint: (output) =>
+    /unknown option/i.test(output) ? 'To fix: update Claude Code (`claude update`), then run docgen again.' : undefined,
 });
 
+// Its shell tool is turned off, and the sandbox is read-only if that ever fails. The
+// folder it runs in is empty and not a Git checkout, which it otherwise refuses.
 const codexBackend = createCliBackend({
   id: 'codex',
   name: 'Codex CLI',
   command: 'codex',
   args: (request) => [
     'exec',
+    '--sandbox',
+    'read-only',
+    '--skip-git-repo-check',
+    '--disable',
+    'shell_tool',
     ...(request.model === undefined ? [] : ['--model', request.model]),
     '-',
   ],
   setupHint: 'Install the Codex CLI and run `codex login`.',
+  hint: (output) =>
+    /unknown feature flag|unexpected argument/i.test(output) ? 'To fix: update the Codex CLI, then run docgen again.' : undefined,
 });
 
 const cursorBackend = createCliBackend({
@@ -53,8 +73,8 @@ const cursorBackend = createCliBackend({
   setupHint: 'Install cursor-agent and sign in to Cursor.',
   hint: (output) =>
     /workspace trust required/i.test(output)
-      ? 'To fix: run `agent` once in this directory and choose to trust it, then run docgen again. ' +
-        'docgen never passes --trust, because that lets Cursor Agent execute code in your repository.'
+      ? `To fix: run \`agent\` once in the empty folder ${agentWorkspace()} and choose to trust it, then run docgen again. ` +
+        'docgen runs Cursor Agent there, not in your repository, and never passes --trust itself.'
       : undefined,
 });
 

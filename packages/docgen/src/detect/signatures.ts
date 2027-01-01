@@ -411,6 +411,14 @@ export const TECH_SIGNATURES: readonly TechSignature[] = Object.freeze([
     unsupportedNote: 'Python routes and endpoints are not extracted.',
   },
   {
+    id: 'kysely',
+    name: 'Kysely',
+    category: 'orm',
+    dependencies: ['kysely'],
+    covers: [],
+    unsupportedNote: 'Migrations and table types are not extracted; the tables they define will be missing.',
+  },
+  {
     id: 'python-orm-other',
     name: 'Peewee / Tortoise ORM',
     category: 'orm',
@@ -560,6 +568,7 @@ export const SIGNATURE_ECOSYSTEM: Readonly<Record<string, Ecosystem>> = Object.f
   'mikro-orm': 'npm',
   drizzle: 'npm',
   knex: 'npm',
+  kysely: 'npm',
   'tanstack-router': 'npm',
   'vue-router': 'npm',
   angular: 'npm',

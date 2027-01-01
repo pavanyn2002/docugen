@@ -11,8 +11,9 @@ vi.mock('node:child_process', async () => {
   const nativeAsync = promisify(actual.execFile);
   const execFile = vi.fn(actual.execFile);
   Object.defineProperty(execFile, promisify.custom, { value: async (...args: Parameters<typeof nativeAsync>) => {
-    const [command, argv] = args;
-    if (command === 'git' && Array.isArray(argv)) {
+    // Past `-c core.fsmonitor=false`.
+    const argv = Array.isArray(args[1]) ? args[1].slice(2) : undefined;
+    if (argv !== undefined) {
       if (boundary.failHead && argv[0] === 'show' && argv[1] === '-s') throw Object.assign(new Error('Git HEAD read timed out'), { code: 'ETIMEDOUT' });
       if (boundary.blankRemoteHead && argv[0] === 'symbolic-ref') return { stdout: '', stderr: '' };
     }

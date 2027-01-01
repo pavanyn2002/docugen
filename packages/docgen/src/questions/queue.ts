@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import type { FeatureCard, Unknown } from '../infer/types.js';
+import { execGit } from '../util/executable.js';
 import type { SurfaceAnswers } from './store.js';
 import { compareStrings } from '../util/sort.js';
 
-const execFileAsync = promisify(execFile);
 
 /**
  * The open question queue.
@@ -79,10 +77,8 @@ export function buildQueue(args: {
  */
 export async function lastAuthorOf(root: string, file: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['log', '-1', '--format=%ae', '--', file],
-      { cwd: root, timeout: 10_000, windowsHide: true },
+    const { stdout } = await execGit(root, ['log', '-1', '--format=%ae', '--', file],
+      { timeout: 10_000 },
     );
     const email = stdout.trim();
     return email.length > 0 ? email : undefined;
@@ -94,10 +90,8 @@ export async function lastAuthorOf(root: string, file: string): Promise<string |
 /** The current user's git email, so `--mine` can filter. */
 export async function currentGitEmail(root: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync('git', ['config', 'user.email'], {
-      cwd: root,
+    const { stdout } = await execGit(root, ['config', 'user.email'], {
       timeout: 5_000,
-      windowsHide: true,
     });
     const email = stdout.trim();
     return email.length > 0 ? email : undefined;

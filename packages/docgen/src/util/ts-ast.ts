@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import type { SourceRef } from '../types/core.js';
@@ -11,11 +12,51 @@ import type { SourceRef } from '../types/core.js';
  * enough for the 30-second budget.
  */
 
-/** Parse one file in isolation. Never throws: the TS parser recovers from syntax errors. */
+/**
+ * Parse one file in isolation. Never throws: the TS parser recovers from syntax
+ * errors, and a file nested deeper than a recursive walk can follow is read as
+ * empty and noted for {@link withDeepFiles}, so one such file cannot end a run.
+ */
 export function parseSourceFile(fileName: string, contents: string): ts.SourceFile {
-  const source = parse(fileName, contents);
-  const flat = withoutLongChains(source, contents);
-  return flat === undefined ? source : parse(fileName, flat);
+  try {
+    const source = parse(fileName, contents);
+    const flat = withoutLongChains(source, contents);
+    const usable = flat === undefined ? source : parse(fileName, flat);
+    if (!isDeeperThan(usable, MAX_DEPTH)) return usable;
+  } catch (error) {
+    // The parser itself recurses too.
+    if (!(error instanceof RangeError)) throw error;
+  }
+  noteDeepFile(fileName);
+  return parse(fileName, '');
+}
+
+/** Several times deeper than any code written by hand, and well within the default stack. */
+const MAX_DEPTH = 1_500;
+
+const deepFiles = new AsyncLocalStorage<Set<string>>();
+
+/** Record a file that nests too deeply to read. */
+export function noteDeepFile(file: string): void {
+  deepFiles.getStore()?.add(file);
+}
+
+/** Run `work`, and name the files it could not read because they nest too deeply. */
+export async function withDeepFiles<T>(work: () => Promise<T>): Promise<{ readonly result: T; readonly deep: readonly string[] }> {
+  const files = new Set<string>();
+  const result = await deepFiles.run(files, work);
+  return { result, deep: [...files].sort() };
+}
+
+function isDeeperThan(source: ts.SourceFile, limit: number): boolean {
+  let level: ts.Node[] = [source];
+  for (let depth = 0; level.length > 0; depth += 1) {
+    if (depth > limit) return true;
+    const next: ts.Node[] = [];
+    for (const node of level) ts.forEachChild(node, (child) => { next.push(child); });
+    level = next;
+  }
+  return false;
 }
 
 /** Longer than anything written by hand, and far below what a recursive walk can follow. */

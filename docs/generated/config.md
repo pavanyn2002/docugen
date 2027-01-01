@@ -1,7 +1,7 @@
 ---
 generated: true
-engine_version: 2.1.0
-evidence_fingerprint: sha256:e0be90213258025deeea241a2d59f8bdd4d77002c37cfee52e90dbd8dfd80b3e
+engine_version: 2.2.0
+evidence_fingerprint: sha256:b28859843c26f6d2c733e3ec634f494aca928c9b39fffa6699d580aa08974390
 confidence: verified
 ---
 
@@ -21,7 +21,7 @@ Read from `code`. Every row links to the code it came from.
 
 _None._
 
-## Read but never declared (4)
+## Read but never declared (5)
 
 These are read by the code but appear in no `.env` file. They may be supplied by the deployment environment, or they may be missing — docgen cannot tell which.
 
@@ -29,8 +29,9 @@ These are read by the code but appear in no `.env` file. They may be supplied by
 | --- | --- | --- | --- | --- |
 | `repo root` | `DOCGEN_NO_CONFIG_EXEC` | [bench/module-edges.mjs:36](../../bench/module-edges.mjs#L36) | **not declared** | — |
 | `repo root` | `PYTHON` | [bench/module-edges.mjs:30](../../bench/module-edges.mjs#L30) | **not declared** | `'python3'` |
-| `packages/docgen` | `COMSPEC` | [packages/docgen/src/agents/cli-backend.ts:145](../../packages/docgen/src/agents/cli-backend.ts#L145) | **not declared** | `'cmd.exe'` |
+| `packages/docgen` | `COMSPEC` | [packages/docgen/src/agents/cli-backend.ts:166](../../packages/docgen/src/agents/cli-backend.ts#L166) | **not declared** | `'cmd.exe'` |
 | `packages/docgen` | `DOCGEN_GLOB_VERIFY` | [packages/docgen/src/util/glob.ts:19](../../packages/docgen/src/util/glob.ts#L19) | **not declared** | — |
+| `packages/docgen` | `PATH` | [packages/docgen/src/util/executable.ts:25](../../packages/docgen/src/util/executable.ts#L25) | **not declared** | — |
 
 ## Not determined (1)
 
@@ -41,5 +42,5 @@ These are read by the code but appear in no `.env` file. They may be supplied by
 
 | Kind | Detail | Source |
 | --- | --- | --- |
-| `env-read-never-declared` | 4 variable(s) are read but declared in no .env file: repo root:DOCGEN_NO_CONFIG_EXEC, repo root:PYTHON, packages/docgen:COMSPEC, packages/docgen:DOCGEN_GLOB_VERIFY. These may be supplied by the deployment environment, or they may be missing. | — |
+| `env-read-never-declared` | 5 variable(s) are read but declared in no .env file: repo root:DOCGEN_NO_CONFIG_EXEC, repo root:PYTHON, packages/docgen:COMSPEC, packages/docgen:DOCGEN_GLOB_VERIFY, packages/docgen:PATH. These may be supplied by the deployment environment, or they may be missing. | — |
 

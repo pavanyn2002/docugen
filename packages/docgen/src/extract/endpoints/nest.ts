@@ -388,13 +388,13 @@ function decoratorArgumentNames(decorator: ts.CallExpression | undefined): reado
     .filter((name): name is string => name !== undefined);
 }
 
-interface Evaluation {
+export interface Evaluation {
   readonly files: ReadonlySet<string>;
   readonly aliases: readonly PathAlias[];
   readonly loadModule: (file: string) => Promise<StaticModule | undefined>;
 }
 
-async function staticEvaluation(root: string, files: readonly string[]): Promise<Evaluation> {
+export async function staticEvaluation(root: string, files: readonly string[]): Promise<Evaluation> {
   const cache = new Map<string, StaticModule | undefined>();
   return {
     files: new Set(files),
@@ -415,7 +415,7 @@ async function staticEvaluation(root: string, files: readonly string[]): Promise
 }
 
 /** A string expression's value when it is completely known, else undefined. */
-async function staticString(module: StaticModule, expression: ts.Expression, evaluation: Evaluation): Promise<string | undefined> {
+export async function staticString(module: StaticModule, expression: ts.Expression, evaluation: Evaluation): Promise<string | undefined> {
   const value = await evaluateStaticString({ module, expression, ...evaluation });
   return value.complete ? value.value : undefined;
 }

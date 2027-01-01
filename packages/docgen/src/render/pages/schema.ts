@@ -2,7 +2,7 @@ import type { GenerationContext } from '../../types/core.js';
 import type { SchemaEntry, SchemaField, SchemaRelationship, SchemaResult } from '../../types/entries.js';
 import { relationshipsOf } from '../../extract/schema/relationships.js';
 import type { StackReport } from '../../detect/stack.js';
-import { renderGaps, renderInapplicable, renderProvenance, renderUnsupportedForPage } from '../common.js';
+import { laneOf, renderGaps, renderInapplicable, renderProvenance, renderUnsupportedForPage } from '../common.js';
 import { certaintyBadge, cell, code, renderFrontMatter, note, section, sourceLink, table } from '../markdown.js';
 import { createHash } from 'node:crypto';
 import { workspaceLabel } from '../../detect/ownership.js';
@@ -15,10 +15,10 @@ export function renderSchemaPage(args: {
   outDir: string;
 }): string {
   const { result, stack, context, outDir } = args;
-  const head = renderFrontMatter({ title: 'Schema', confidence: 'verified', context });
+  const head = renderFrontMatter({ title: 'Schema', confidence: laneOf(result), context });
 
   if (!result.applicable) {
-    return `${head}# Database schema\n\n${renderInapplicable(result, stack)}`;
+    return `${head}# Database schema\n\n${renderInapplicable(result, stack, outDir)}`;
   }
 
   const relationRows = relationsByTable(result);
@@ -26,7 +26,7 @@ export function renderSchemaPage(args: {
   let body = `${head}# Database schema\n\n`;
   body += renderProvenance(result);
   body += renderUnsupportedForPage(stack, 'schema', (id) =>
-    ['mikro-orm', 'drizzle', 'knex', 'gorm', 'medusa'].includes(id),
+    ['mikro-orm', 'drizzle', 'knex', 'gorm', 'medusa', 'kysely', 'python-orm-other', 'rust-orm'].includes(id),
   );
 
   const anchorOf = anchorsOf(result.entries);

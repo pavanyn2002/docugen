@@ -24,7 +24,7 @@ import { loadConfig } from '../src/config/load.js';
 
 const command = vi.hoisted(() => vi.fn<(args: readonly string[]) => string>());
 vi.mock('node:child_process', () => {
-  const execFile = Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: async (_file: string, args: string[]) => ({ stdout: command(args), stderr: '' }) });
+  const execFile = Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: async (_file: string, args: string[]) => /* past `-c core.fsmonitor=false` */ ({ stdout: command(args.slice(2)), stderr: '' }) });
   return { execFile };
 });
 const roots: string[] = [];

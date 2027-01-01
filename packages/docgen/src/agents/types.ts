@@ -11,7 +11,7 @@
 export interface AgentRequest {
   /** The full prompt. Backends must not modify it. */
   readonly prompt: string;
-  /** Repo root; CLI backends run with this as their working directory. */
+  /** Repo root. CLI backends never run in it, nor run a program found inside it. */
   readonly cwd: string;
   readonly timeoutMs: number;
   /** Model override, when the backend supports one. */

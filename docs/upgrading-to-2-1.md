@@ -7,7 +7,7 @@ changes once.
 ## Do this once, in a pull request of its own
 
 ```bash
-npx docgen sync
+npx @pavanyn/docugen@latest sync
 git add docs/ && git commit -m "docs: regenerate with docgen 2.1"
 ```
 

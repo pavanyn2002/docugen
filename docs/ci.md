@@ -223,8 +223,8 @@ generates a CycloneDX SBOM, and publishes through npm trusted publishing only.
 The job exchanges its GitHub OIDC token (`id-token: write`) for a short-lived
 publish credential. No long-lived npm token exists, and npm attaches
 provenance. The package's trusted publisher on npmjs.com must name this
-repository, `.github/workflows/release.yml` and the protected `npm`
-environment. The workflow pins npm 11.5.1, the minimum trusted-publishing
+repository, `.github/workflows/release.yml` and the `npm`
+environment, which waits for a maintainer's approval before each publish. The workflow pins npm 11.5.1, the minimum trusted-publishing
 client, and does not create tags or bypass release approval. The GitHub release
 notes are this version's section of `CHANGELOG.md`, from its `## <version>`
 heading to the next `## ` heading. A release without that section fails.
