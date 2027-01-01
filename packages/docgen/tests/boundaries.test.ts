@@ -12,7 +12,7 @@ describe('static/LLM import boundary', () => {
   it('the real source tree has no violations', async () => {
     const violations = await findBoundaryViolations(SRC_ROOT);
     expect(violations).toEqual([]);
-  });
+  }, 30_000); // Parses every source file, which takes over 5 s on a busy CI runner.
 
   it('detects a static-lane module importing the LLM lane', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'docgen-boundary-'));
