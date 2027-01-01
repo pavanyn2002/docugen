@@ -2,7 +2,7 @@
 
 All notable changes to Docugen are documented here.
 
-## Unreleased
+## 2.2.0 — 2027-01-01
 
 Fixes from a review of 2.1.0 on repositories it had not seen. **Two are security
 fixes: upgrade before running Docugen on code you do not trust.** Generated pages

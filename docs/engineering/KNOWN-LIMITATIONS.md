@@ -1,6 +1,6 @@
 # Known limitations
 
-These limits hold at 2.1. Limits of an individual framework reader (for
+These limits hold at 2.2. Limits of an individual framework reader (for
 example, which Spring or Rails constructs become gaps) are listed in
 [supported-stacks.md § Known limits of the readers](../supported-stacks.md#known-limits-of-the-readers)
 and are not repeated here. This page covers limits that cut across readers.
